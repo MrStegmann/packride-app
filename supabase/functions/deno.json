@@ -1,7 +1,7 @@
 {
   "nodeModulesDir": "none",
   "imports": {
-    "@packride/shared-types": "../../packages/shared-types/src/index.ts",
+    "@packride/shared-types": "./_shared/shared-types/index.ts",
     "@packride/geo-core": "../../packages/geo-core/src/index.ts",
     "@packride/voice-intents": "../../packages/voice-intents/src/index.ts",
     "@packride/vehicle-catalog": "../../packages/vehicle-catalog/src/index.ts",

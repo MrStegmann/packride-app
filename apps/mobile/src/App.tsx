@@ -7,7 +7,10 @@ import { Alert, StyleSheet, View } from "react-native";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
-import { getSupabaseClient } from "./features/auth/services/supabase-client.ts";
+import {
+  getSupabaseClient,
+  isSupabaseConfigured,
+} from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
 import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
@@ -206,6 +209,29 @@ export default function App() {
   useEffect(() => {
     void useAuthStore.getState().bootstrap();
 
+    const authSubscription = isSupabaseConfigured()
+      ? getSupabaseClient().auth.onAuthStateChange((_event, session) => {
+          const sessionUser = session?.user;
+          if (!sessionUser?.id) {
+            return;
+          }
+          const current = useAuthStore.getState();
+          const isAnonymous = Boolean(sessionUser.is_anonymous);
+          if (
+            current.userId !== sessionUser.id ||
+            current.status === "Init" ||
+            current.status === "LocalOnly"
+          ) {
+            useAuthStore.setState({
+              status: isAnonymous ? "AnonReady" : "Registered",
+              userId: sessionUser.id,
+              email: sessionUser.email ?? null,
+              isAnonymous,
+            });
+          }
+        }).data.subscription
+      : null;
+
     const unsubscribe = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
       setIsOnline(online);
@@ -214,6 +240,7 @@ export default function App() {
     });
 
     return () => {
+      authSubscription?.unsubscribe();
       unsubscribe();
     };
   }, []);
