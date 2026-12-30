@@ -91,13 +91,14 @@ describe("error catalog and envelope", () => {
     INVALID_ROUTE_TRANSITION: 409,
     VALIDATION_ERROR: 422,
     GEO_OUT_OF_COVERAGE: 422,
+    RATE_LIMITED: 429,
     UPSTREAM_ROUTING_ERROR: 502,
     UPSTREAM_TIMEOUT: 504,
   };
 
-  it("exposes exactly the 11 canonical error codes and HTTP status mappings", () => {
+  it("exposes exactly the 12 canonical error codes and HTTP status mappings", () => {
     const codes = ErrorCodeSchema.options;
-    expect(codes).toHaveLength(11);
+    expect(codes).toHaveLength(12);
     expect(Object.keys(ERROR_HTTP_STATUS).sort()).toEqual(
       Object.keys(expectedStatuses).sort(),
     );

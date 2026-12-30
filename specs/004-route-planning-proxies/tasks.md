@@ -31,9 +31,9 @@ description: "Task list for feature 004-route-planning-proxies"
 
 **Purpose**: Dependencies, error code registration, and log-redaction foundation shared by all stories
 
-- [ ] T001 Add `@maplibre/maplibre-react-native` and `@packride/geo-core` (`workspace:*`) dependencies to `apps/mobile/package.json`
-- [ ] T002 [P] Add `RATE_LIMITED: 429` to `ERROR_HTTP_STATUS` and `ErrorCodeSchema` in `packages/shared-types/src/errors.ts`
-- [ ] T003 [P] Add `q` and `query` to `SENSITIVE_KEY_NAMES` in `supabase/functions/_shared/safe-logger.ts` so free-text search queries are structurally redacted (`CONST-SEC-004`)
+- [X] T001 Add `@maplibre/maplibre-react-native` and `@packride/geo-core` (`workspace:*`) dependencies to `apps/mobile/package.json`
+- [X] T002 [P] Add `RATE_LIMITED: 429` to `ERROR_HTTP_STATUS` and `ErrorCodeSchema` in `packages/shared-types/src/errors.ts`
+- [X] T003 [P] Add `q` and `query` to `SENSITIVE_KEY_NAMES` in `supabase/functions/_shared/safe-logger.ts` so free-text search queries are structurally redacted (`CONST-SEC-004`)
 
 ---
 
@@ -43,15 +43,15 @@ description: "Task list for feature 004-route-planning-proxies"
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
-- [ ] T004 [P] Create Zod DTOs and proxy schemas (`RouteOptionsSchema`, `RoutePointSchema`, `RouteWaypointDTOSchema`, `RoutingProviderSchema`, `ExclusionKeySchema`, `GroupRouteDTOSchema`, `RoutingProxyRequestSchema`, `RoutingProxyResponseSchema`, `GeocodingProxyQuerySchema`, `GeocodingSuggestionSchema`, `GeocodingProxyResponseSchema`) in `packages/shared-types/src/route.ts` citing `data-model.md` (`public.group_routes.options`, `public.group_routes.origin`, `public.group_routes.destination`, `public.group_routes.waypoints`, `public.group_routes.polyline`, `public.group_routes.distance_m`, `public.group_routes.eta_sec`, `public.group_routes.degraded`, `public.group_routes.unapplied_exclusions`, `public.group_routes.provider`, `public.group_routes.status`)
-- [ ] T005 Re-export all new route and proxy schemas/types from `packages/shared-types/src/index.ts` (depends on T004)
-- [ ] T006 [P] Implement `encodePolyline6` and `decodePolyline6` in `packages/geo-core/src/polyline.ts`
-- [ ] T007 [P] Implement `computeCorridorBounds` (`± 2000 m` segmented corridor bounding boxes for MapLibre offline packs) in `packages/geo-core/src/corridor.ts`
-- [ ] T008 Export `encodePolyline6`, `decodePolyline6`, and `computeCorridorBounds` from `packages/geo-core/src/index.ts` (depends on T006, T007)
-- [ ] T009 [P] Create unit and contract tests for route/proxy Zod schemas in `packages/shared-types/src/__tests__/route-schemas.test.ts` (depends on T004)
-- [ ] T010 [P] Create Vitest suite for polyline6 encoding/decoding and `computeCorridorBounds` (targeting ≥ 85% line/branch coverage per `CONST-QA-002`) in `packages/geo-core/src/__tests__/corridor.test.ts` (depends on T008)
-- [ ] T011 Create migration `supabase/migrations/20261230030000_route_planning_proxies.sql` defining `public.group_routes`, `public.proxy_cache`, and `public.proxy_rate_limits` with all indexes, RLS policies, Realtime publication entry, trigger `trg_group_routes_before_write`, atomic RPCs (`start_group_route`, `check_and_increment_proxy_rate_limit`, `get_proxy_cache`, `set_proxy_cache`), and `pg_cron` cleanup jobs per `data-model.md` (`public.group_routes.id`, `public.group_routes.group_id`, `public.group_routes.status`, `public.group_routes.options`, `public.group_routes.origin`, `public.group_routes.destination`, `public.group_routes.waypoints`, `public.group_routes.polyline`, `public.group_routes.distance_m`, `public.group_routes.eta_sec`, `public.group_routes.degraded`, `public.group_routes.unapplied_exclusions`, `public.group_routes.provider`, `public.group_routes.updated_by`, `public.group_routes.created_at`, `public.group_routes.updated_at`, `public.proxy_cache.cache_key`, `public.proxy_cache.endpoint`, `public.proxy_cache.payload`, `public.proxy_cache.expires_at`, `public.proxy_cache.created_at`, `public.proxy_rate_limits.user_id`, `public.proxy_rate_limits.endpoint`, `public.proxy_rate_limits.window_start`, `public.proxy_rate_limits.request_count`)
-- [ ] T012 [P] Create shared Edge Function utilities (deterministic SHA-256 cache key builder without plain `q`, `fetchWithTimeout`, JWT user extraction, normalized JSON error response helper) in `supabase/functions/_shared/proxy-utils.ts`
+- [X] T004 [P] Create Zod DTOs and proxy schemas (`RouteOptionsSchema`, `RoutePointSchema`, `RouteWaypointDTOSchema`, `RoutingProviderSchema`, `ExclusionKeySchema`, `GroupRouteDTOSchema`, `RoutingProxyRequestSchema`, `RoutingProxyResponseSchema`, `GeocodingProxyQuerySchema`, `GeocodingSuggestionSchema`, `GeocodingProxyResponseSchema`) in `packages/shared-types/src/route.ts` citing `data-model.md` (`public.group_routes.options`, `public.group_routes.origin`, `public.group_routes.destination`, `public.group_routes.waypoints`, `public.group_routes.polyline`, `public.group_routes.distance_m`, `public.group_routes.eta_sec`, `public.group_routes.degraded`, `public.group_routes.unapplied_exclusions`, `public.group_routes.provider`, `public.group_routes.status`)
+- [X] T005 Re-export all new route and proxy schemas/types from `packages/shared-types/src/index.ts` (depends on T004)
+- [X] T006 [P] Implement `encodePolyline6` and `decodePolyline6` in `packages/geo-core/src/polyline.ts`
+- [X] T007 [P] Implement `computeCorridorBounds` (`± 2000 m` segmented corridor bounding boxes for MapLibre offline packs) in `packages/geo-core/src/corridor.ts`
+- [X] T008 Export `encodePolyline6`, `decodePolyline6`, and `computeCorridorBounds` from `packages/geo-core/src/index.ts` (depends on T006, T007)
+- [X] T009 [P] Create unit and contract tests for route/proxy Zod schemas in `packages/shared-types/src/__tests__/route-schemas.test.ts` (depends on T004)
+- [X] T010 [P] Create Vitest suite for polyline6 encoding/decoding and `computeCorridorBounds` (targeting ≥ 85% line/branch coverage per `CONST-QA-002`) in `packages/geo-core/src/__tests__/corridor.test.ts` (depends on T008)
+- [X] T011 Create migration `supabase/migrations/20261230030000_route_planning_proxies.sql` defining `public.group_routes`, `public.proxy_cache`, and `public.proxy_rate_limits` with all indexes, RLS policies, Realtime publication entry, trigger `trg_group_routes_before_write`, atomic RPCs (`start_group_route`, `check_and_increment_proxy_rate_limit`, `get_proxy_cache`, `set_proxy_cache`), and `pg_cron` cleanup jobs per `data-model.md` (`public.group_routes.id`, `public.group_routes.group_id`, `public.group_routes.status`, `public.group_routes.options`, `public.group_routes.origin`, `public.group_routes.destination`, `public.group_routes.waypoints`, `public.group_routes.polyline`, `public.group_routes.distance_m`, `public.group_routes.eta_sec`, `public.group_routes.degraded`, `public.group_routes.unapplied_exclusions`, `public.group_routes.provider`, `public.group_routes.updated_by`, `public.group_routes.created_at`, `public.group_routes.updated_at`, `public.proxy_cache.cache_key`, `public.proxy_cache.endpoint`, `public.proxy_cache.payload`, `public.proxy_cache.expires_at`, `public.proxy_cache.created_at`, `public.proxy_rate_limits.user_id`, `public.proxy_rate_limits.endpoint`, `public.proxy_rate_limits.window_start`, `public.proxy_rate_limits.request_count`)
+- [X] T012 [P] Create shared Edge Function utilities (deterministic SHA-256 cache key builder without plain `q`, `fetchWithTimeout`, JWT user extraction, normalized JSON error response helper) in `supabase/functions/_shared/proxy-utils.ts`
 
 **Checkpoint**: Shared contracts, geometry helpers, database schema, and Edge utilities ready — user story implementation can proceed
 
@@ -65,22 +65,22 @@ description: "Task list for feature 004-route-planning-proxies"
 
 ### Tests for User Story 1
 
-- [ ] T013 [P] [US1] Create unit tests for `useRouteStore` (default `false` exclusions, waypoint add/remove/reorder, auto-save trigger state, degraded banner state; ≥ 70% coverage) in `apps/mobile/src/features/route-planning/__tests__/use-route-store.test.ts`
-- [ ] T014 [P] [US1] Create unit tests for `route-proxy-client` (Zod response validation, `422`/`429`/`502`/`504` normalized error handling, abort on new query) in `apps/mobile/src/features/route-planning/__tests__/route-proxy-client.test.ts`
+- [X] T013 [P] [US1] Create unit tests for `useRouteStore` (default `false` exclusions, waypoint add/remove/reorder, auto-save trigger state, degraded banner state; ≥ 70% coverage) in `apps/mobile/src/features/route-planning/__tests__/use-route-store.test.ts`
+- [X] T014 [P] [US1] Create unit tests for `route-proxy-client` (Zod response validation, `422`/`429`/`502`/`504` normalized error handling, abort on new query) in `apps/mobile/src/features/route-planning/__tests__/route-proxy-client.test.ts`
 
 ### Implementation for User Story 1
 
-- [ ] T015 [P] [US1] Implement `POST /functions/v1/routing-proxy` Edge Function (JWT auth, Zod validation per `contracts/edge-functions.md`, Valhalla primary routing with `4000 ms` timeout, `planning` and `detour_check` modes, `polyline6` output) in `supabase/functions/routing-proxy/index.ts` (depends on T004, T011, T012)
-- [ ] T016 [P] [US1] Implement `GET /functions/v1/geocoding-proxy` Edge Function (JWT auth, Zod validation for `q`/`lat`/`lng`/`limit`, `422 VALIDATION_ERROR`, Photon upstream with `3000 ms` timeout returning `504 UPSTREAM_TIMEOUT`, zero-log `q`) in `supabase/functions/geocoding-proxy/index.ts` (depends on T003, T004, T011, T012)
-- [ ] T017 [P] [US1] Create typed proxy client invoking `routing-proxy` and `geocoding-proxy` with user JWT and `AbortSignal` (zero external provider URLs) in `apps/mobile/src/features/route-planning/services/route-proxy-client.ts` (depends on T005)
-- [ ] T018 [P] [US1] Create `group-route-service.ts` for loading the active group route and auto-saving (`POST`/`PATCH`) every successful planning calculation to `public.group_routes` (citing `data-model.md` `public.group_routes.status`, `public.group_routes.options`, `public.group_routes.waypoints`, `public.group_routes.updated_by`) in `apps/mobile/src/features/route-planning/services/group-route-service.ts` (depends on T005, T011)
-- [ ] T019 [P] [US1] Create `group-route-realtime.ts` subscribing exclusively via Supabase Realtime **Postgres Changes** filtered by `group_id=eq.{id}` (`CONST-ARCH-004`) in `apps/mobile/src/features/route-planning/services/group-route-realtime.ts` (depends on T005, T011)
-- [ ] T020 [US1] Implement Zustand store `useRouteStore` (exclusions initialized to `false`, origin/destination/waypoints CRUD & reorder, preview metrics, auto-save wiring, `degraded` & `unapplied_exclusions` state, preserving last valid route on `502`) in `apps/mobile/src/features/route-planning/store/use-route-store.ts` (depends on T017, T018, T019)
-- [ ] T021 [P] [US1] Build `PlaceSearchBar.tsx` with `300 ms` debounce, in-flight request cancellation, recoverable `504` timeout feedback, and suggestion selection in `apps/mobile/src/features/route-planning/components/PlaceSearchBar.tsx` (depends on T017, T020)
-- [ ] T022 [P] [US1] Build `LongPressContextMenu.tsx` presenting the three actions (*Fijar origen*, *Fijar destino*, *Añadir parada*) in `apps/mobile/src/features/route-planning/components/LongPressContextMenu.tsx` (depends on T020)
-- [ ] T023 [P] [US1] Build `RouteOptionsPanel.tsx` with toggles for `avoid_tolls`/`avoid_highways`/`avoid_expressways`, waypoint list with delete and reorder controls, distance/ETA summary, and visible warning banner for `degraded`/`unapplied_exclusions` in `apps/mobile/src/features/route-planning/components/RouteOptionsPanel.tsx` (depends on T020)
-- [ ] T024 [US1] Build `RoutePlanningScreen.tsx` (`P-05`) rendering MapLibre GL Native with GeoJSON route layer updated via decoded `polyline6`, origin/destination/waypoint markers, OpenFreeMap primary style, and composition of `PlaceSearchBar`, `LongPressContextMenu`, and `RouteOptionsPanel` in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` (depends on T008, T020, T021, T022, T023)
-- [ ] T025 [US1] Replace the `screen.name === "map"` placeholder in `apps/mobile/src/App.tsx` with `RoutePlanningScreen` passing active group context and navigation callback (depends on T024)
+- [X] T015 [P] [US1] Implement `POST /functions/v1/routing-proxy` Edge Function (JWT auth, Zod validation per `contracts/edge-functions.md`, Valhalla primary routing with `4000 ms` timeout, `planning` and `detour_check` modes, `polyline6` output) in `supabase/functions/routing-proxy/index.ts` (depends on T004, T011, T012)
+- [X] T016 [P] [US1] Implement `GET /functions/v1/geocoding-proxy` Edge Function (JWT auth, Zod validation for `q`/`lat`/`lng`/`limit`, `422 VALIDATION_ERROR`, Photon upstream with `3000 ms` timeout returning `504 UPSTREAM_TIMEOUT`, zero-log `q`) in `supabase/functions/geocoding-proxy/index.ts` (depends on T003, T004, T011, T012)
+- [X] T017 [P] [US1] Create typed proxy client invoking `routing-proxy` and `geocoding-proxy` with user JWT and `AbortSignal` (zero external provider URLs) in `apps/mobile/src/features/route-planning/services/route-proxy-client.ts` (depends on T005)
+- [X] T018 [P] [US1] Create `group-route-service.ts` for loading the active group route and auto-saving (`POST`/`PATCH`) every successful planning calculation to `public.group_routes` (citing `data-model.md` `public.group_routes.status`, `public.group_routes.options`, `public.group_routes.waypoints`, `public.group_routes.updated_by`) in `apps/mobile/src/features/route-planning/services/group-route-service.ts` (depends on T005, T011)
+- [X] T019 [P] [US1] Create `group-route-realtime.ts` subscribing exclusively via Supabase Realtime **Postgres Changes** filtered by `group_id=eq.{id}` (`CONST-ARCH-004`) in `apps/mobile/src/features/route-planning/services/group-route-realtime.ts` (depends on T005, T011)
+- [X] T020 [US1] Implement Zustand store `useRouteStore` (exclusions initialized to `false`, origin/destination/waypoints CRUD & reorder, preview metrics, auto-save wiring, `degraded` & `unapplied_exclusions` state, preserving last valid route on `502`) in `apps/mobile/src/features/route-planning/store/use-route-store.ts` (depends on T017, T018, T019)
+- [X] T021 [P] [US1] Build `PlaceSearchBar.tsx` with `300 ms` debounce, in-flight request cancellation, recoverable `504` timeout feedback, and suggestion selection in `apps/mobile/src/features/route-planning/components/PlaceSearchBar.tsx` (depends on T017, T020)
+- [X] T022 [P] [US1] Build `LongPressContextMenu.tsx` presenting the three actions (*Fijar origen*, *Fijar destino*, *Añadir parada*) in `apps/mobile/src/features/route-planning/components/LongPressContextMenu.tsx` (depends on T020)
+- [X] T023 [P] [US1] Build `RouteOptionsPanel.tsx` with toggles for `avoid_tolls`/`avoid_highways`/`avoid_expressways`, waypoint list with delete and reorder controls, distance/ETA summary, and visible warning banner for `degraded`/`unapplied_exclusions` in `apps/mobile/src/features/route-planning/components/RouteOptionsPanel.tsx` (depends on T020)
+- [X] T024 [US1] Build `RoutePlanningScreen.tsx` (`P-05`) rendering MapLibre GL Native with GeoJSON route layer updated via decoded `polyline6`, origin/destination/waypoint markers, OpenFreeMap primary style, and composition of `PlaceSearchBar`, `LongPressContextMenu`, and `RouteOptionsPanel` in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` (depends on T008, T020, T021, T022, T023)
+- [X] T025 [US1] Replace the `screen.name === "map"` placeholder in `apps/mobile/src/App.tsx` with `RoutePlanningScreen` passing active group context and navigation callback (depends on T024)
 
 **Checkpoint**: User Story 1 is fully functional and independently testable (MVP ready)
 
@@ -94,12 +94,12 @@ description: "Task list for feature 004-route-planning-proxies"
 
 ### Tests for User Story 2
 
-- [ ] T026 [P] [US2] Create `pgTAP` database test suite covering `group_routes` RLS (member `SELECT`, non-member denial, non-leader/copilot `INSERT`/`UPDATE` rejection with `403 FORBIDDEN_NOT_LEADER`), zero client access to `proxy_cache` and `proxy_rate_limits`, active-route uniqueness, and `409 INVALID_ROUTE_TRANSITION` rules in `supabase/tests/database/003_group_routes_rls.test.sql` (depends on T011)
+- [X] T026 [P] [US2] Create `pgTAP` database test suite covering `group_routes` RLS (member `SELECT`, non-member denial, non-leader/copilot `INSERT`/`UPDATE` rejection with `403 FORBIDDEN_NOT_LEADER`), zero client access to `proxy_cache` and `proxy_rate_limits`, active-route uniqueness, and `409 INVALID_ROUTE_TRANSITION` rules in `supabase/tests/database/003_group_routes_rls.test.sql` (depends on T011)
 
 ### Implementation for User Story 2
 
-- [ ] T027 [US2] Enforce role-based read-only mode in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` and `apps/mobile/src/features/route-planning/components/RouteOptionsPanel.tsx` (hide/disable search, long-press menu, exclusion toggles, waypoint editing, and *"Iniciar viaje"* for `member` and `copilot`) (depends on T023, T024)
-- [ ] T028 [US2] Handle `403 FORBIDDEN_NOT_LEADER` defensively in `apps/mobile/src/features/route-planning/services/group-route-service.ts` and `apps/mobile/src/features/route-planning/store/use-route-store.ts` without corrupting local synced route state (depends on T018, T020)
+- [X] T027 [US2] Enforce role-based read-only mode in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` and `apps/mobile/src/features/route-planning/components/RouteOptionsPanel.tsx` (hide/disable search, long-press menu, exclusion toggles, waypoint editing, and *"Iniciar viaje"* for `member` and `copilot`) (depends on T023, T024)
+- [X] T028 [US2] Handle `403 FORBIDDEN_NOT_LEADER` defensively in `apps/mobile/src/features/route-planning/services/group-route-service.ts` and `apps/mobile/src/features/route-planning/store/use-route-store.ts` without corrupting local synced route state (depends on T018, T020)
 
 **Checkpoint**: Leader exclusivity and read-only group view verified across UI and PostgreSQL RLS
 
@@ -113,9 +113,9 @@ description: "Task list for feature 004-route-planning-proxies"
 
 ### Implementation for User Story 3
 
-- [ ] T029 [P] [US3] Implement `startGroupRoute(routeId)` RPC caller in `apps/mobile/src/features/route-planning/services/group-route-service.ts` surfacing `403 FORBIDDEN_NOT_LEADER` and `409 INVALID_ROUTE_TRANSITION` (depends on T011, T018)
-- [ ] T030 [P] [US3] Implement `offline-corridor.ts` background downloader using MapLibre `offlineManager.createPack` with `minZoom: 10`, `maxZoom: 15` over `computeCorridorBounds(polyline, 2000)` that swallows/logs non-fatal network errors without blocking or reverting `driving` state in `apps/mobile/src/features/route-planning/services/offline-corridor.ts` (depends on T008)
-- [ ] T031 [US3] Wire the *"Iniciar viaje"* action in `apps/mobile/src/features/route-planning/store/use-route-store.ts` and `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` to invoke `startGroupRoute`, sync `driving` state, and trigger `downloadCorridorOffline` in the background (depends on T020, T024, T029, T030)
+- [X] T029 [P] [US3] Implement `startGroupRoute(routeId)` RPC caller in `apps/mobile/src/features/route-planning/services/group-route-service.ts` surfacing `403 FORBIDDEN_NOT_LEADER` and `409 INVALID_ROUTE_TRANSITION` (depends on T011, T018)
+- [X] T030 [P] [US3] Implement `offline-corridor.ts` background downloader using MapLibre `offlineManager.createPack` with `minZoom: 10`, `maxZoom: 15` over `computeCorridorBounds(polyline, 2000)` that swallows/logs non-fatal network errors without blocking or reverting `driving` state in `apps/mobile/src/features/route-planning/services/offline-corridor.ts` (depends on T008)
+- [X] T031 [US3] Wire the *"Iniciar viaje"* action in `apps/mobile/src/features/route-planning/store/use-route-store.ts` and `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` to invoke `startGroupRoute`, sync `driving` state, and trigger `downloadCorridorOffline` in the background (depends on T020, T024, T029, T030)
 
 **Checkpoint**: Trip start, real-time propagation, transition guards, and background offline corridor download complete
 
@@ -129,16 +129,16 @@ description: "Task list for feature 004-route-planning-proxies"
 
 ### Tests for User Story 4
 
-- [ ] T032 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `routing-proxy` (Valhalla success, `5xx`/timeout `> 4 s` fallback to OSRM with `degraded: true` and `unapplied_exclusions`, dual failure `502 UPSTREAM_ROUTING_ERROR`, cache `HIT`/`MISS`, rate limit `429 RATE_LIMITED` at `> 10 req/min`) in `supabase/functions/routing-proxy/routing-proxy.test.ts` (depends on T015)
-- [ ] T033 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `geocoding-proxy` (`422 VALIDATION_ERROR` on empty `q` or `limit > 10`, `504 UPSTREAM_TIMEOUT` at `> 3 s`, cache `HIT`/`MISS`, rate limit `429 RATE_LIMITED` at `> 20 req/min`, zero appearance of `q` in captured logs) in `supabase/functions/geocoding-proxy/geocoding-proxy.test.ts` (depends on T016)
-- [ ] T034 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `map-tile-proxy` (auth `401`, `/style` URL rewrite with zero API key leak, `/tiles/{z}/{x}/{y}.pbf` forwarding, `/resource` allowlist SSRF guard) in `supabase/functions/map-tile-proxy/map-tile-proxy.test.ts` (depends on T036)
+- [X] T032 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `routing-proxy` (Valhalla success, `5xx`/timeout `> 4 s` fallback to OSRM with `degraded: true` and `unapplied_exclusions`, dual failure `502 UPSTREAM_ROUTING_ERROR`, cache `HIT`/`MISS`, rate limit `429 RATE_LIMITED` at `> 10 req/min`) in `supabase/functions/routing-proxy/routing-proxy.test.ts` (depends on T015)
+- [X] T033 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `geocoding-proxy` (`422 VALIDATION_ERROR` on empty `q` or `limit > 10`, `504 UPSTREAM_TIMEOUT` at `> 3 s`, cache `HIT`/`MISS`, rate limit `429 RATE_LIMITED` at `> 20 req/min`, zero appearance of `q` in captured logs) in `supabase/functions/geocoding-proxy/geocoding-proxy.test.ts` (depends on T016)
+- [X] T034 [P] [US4] Create `Deno Test` suite with TB-3 mocks for `map-tile-proxy` (auth `401`, `/style` URL rewrite with zero API key leak, `/tiles/{z}/{x}/{y}.pbf` forwarding, `/resource` allowlist SSRF guard) in `supabase/functions/map-tile-proxy/map-tile-proxy.test.ts` (depends on T036)
 
 ### Implementation for User Story 4
 
-- [ ] T035 [US4] Add OSRM automatic fallback (timeout `4000 ms`, `degraded: true`, `unapplied_exclusions` calculation), dual-failure `502 UPSTREAM_ROUTING_ERROR`, PostgreSQL TTL `15 min` cache (`get_proxy_cache`/`set_proxy_cache` + `X-Cache` header), and `10 req/min` rate limiting (`check_and_increment_proxy_rate_limit` + `429` + `Retry-After`) to `supabase/functions/routing-proxy/index.ts` (depends on T015)
-- [ ] T036 [US4] Implement `GET /functions/v1/map-tile-proxy` Edge Function (`/style` URL rewriting, `/tiles/{z}/{x}/{y}.pbf` with `Cache-Control: public, max-age=86400`, SSRF-safe `/resource` allowlist for `api.maptiler.com`, reading `MAPTILER_API_KEY` exclusively from `Deno.env`) in `supabase/functions/map-tile-proxy/index.ts` (depends on T012)
-- [ ] T037 [US4] Add PostgreSQL TTL `15 min` cache (`X-Cache` header) and `20 req/min` rate limiting (`429 RATE_LIMITED` + `Retry-After`) to `supabase/functions/geocoding-proxy/index.ts` (depends on T016)
-- [ ] T038 [US4] Wire OpenFreeMap -> `map-tile-proxy/style` automatic fallback on map style load error in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` (injecting/refreshing `Authorization: Bearer <JWT>` via `MapLibreGL.addCustomHeader` only while the fallback style is active and clearing it when restoring OpenFreeMap) with zero third-party API keys in client code (depends on T024, T036)
+- [X] T035 [US4] Add OSRM automatic fallback (timeout `4000 ms`, `degraded: true`, `unapplied_exclusions` calculation), dual-failure `502 UPSTREAM_ROUTING_ERROR`, PostgreSQL TTL `15 min` cache (`get_proxy_cache`/`set_proxy_cache` + `X-Cache` header), and `10 req/min` rate limiting (`check_and_increment_proxy_rate_limit` + `429` + `Retry-After`) to `supabase/functions/routing-proxy/index.ts` (depends on T015)
+- [X] T036 [US4] Implement `GET /functions/v1/map-tile-proxy` Edge Function (`/style` URL rewriting, `/tiles/{z}/{x}/{y}.pbf` with `Cache-Control: public, max-age=86400`, SSRF-safe `/resource` allowlist for `api.maptiler.com`, reading `MAPTILER_API_KEY` exclusively from `Deno.env`) in `supabase/functions/map-tile-proxy/index.ts` (depends on T012)
+- [X] T037 [US4] Add PostgreSQL TTL `15 min` cache (`X-Cache` header) and `20 req/min` rate limiting (`429 RATE_LIMITED` + `Retry-After`) to `supabase/functions/geocoding-proxy/index.ts` (depends on T016)
+- [X] T038 [US4] Wire OpenFreeMap -> `map-tile-proxy/style` automatic fallback on map style load error in `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` (injecting/refreshing `Authorization: Bearer <JWT>` via `MapLibreGL.addCustomHeader` only while the fallback style is active and clearing it when restoring OpenFreeMap) with zero third-party API keys in client code (depends on T024, T036)
 
 **Checkpoint**: All proxy resilience, caching, rate-limiting, privacy, and secret-free map fallback requirements verified
 
@@ -148,7 +148,7 @@ description: "Task list for feature 004-route-planning-proxies"
 
 **Purpose**: Verification gates across the whole monorepo and alignment with `quickstart.md`
 
-- [ ] T039 [P] Verify zero direct calls to Valhalla/OSRM/Photon and zero `EXPO_PUBLIC_MAPTILER_API_KEY` references across `apps/mobile/src/`
+- [X] T039 [P] Verify zero direct calls to Valhalla/OSRM/Photon and zero `EXPO_PUBLIC_MAPTILER_API_KEY` references across `apps/mobile/src/`
 - [ ] T040 Run `quickstart.md` validation commands (`pnpm --filter @packride/shared-types test:coverage`, `pnpm --filter @packride/geo-core test:coverage`, `pnpm --filter @packride/mobile test:coverage`, `deno test --allow-env --allow-net supabase/functions/`, `supabase db reset`, `supabase test db`, `pnpm typecheck`, `pnpm lint`)
 
 ---

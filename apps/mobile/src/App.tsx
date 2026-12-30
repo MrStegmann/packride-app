@@ -3,7 +3,7 @@ import NetInfo from "@react-native-community/netinfo";
 import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, View } from "react-native";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
@@ -16,6 +16,12 @@ import { QrScannerScreen } from "./features/groups/components/QrScannerScreen.ts
 import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
+import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
+import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
+import { createSupabaseGroupRouteService } from "./features/route-planning/services/group-route-service.ts";
+import { downloadCorridorOffline } from "./features/route-planning/services/offline-corridor.ts";
+import { createSupabaseRouteProxyClient } from "./features/route-planning/services/route-proxy-client.ts";
+import { createRouteStore } from "./features/route-planning/store/use-route-store.ts";
 import {
   LocalRepository,
   type SqliteExecutor,
@@ -94,6 +100,9 @@ const localRepo = new LocalRepository(createSqliteExecutor());
 const authService = createSupabaseAuthService();
 const groupService = createSupabaseGroupService();
 const groupRealtimeManager = createSupabaseGroupRealtimeManager();
+const routeProxyClient = createSupabaseRouteProxyClient();
+const groupRouteService = createSupabaseGroupRouteService();
+const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
 
 const syncEngine = new SyncEngine({
   localRepo,
@@ -123,6 +132,14 @@ export const useGroupStore = createGroupStore({
   groupService,
   localRepo,
   realtimeManager: groupRealtimeManager,
+});
+
+export const useRouteStore = createRouteStore({
+  proxyClient: routeProxyClient,
+  routeService: groupRouteService,
+  realtimeManager: groupRouteRealtimeManager,
+  downloadOfflineCorridor: (polyline, routeId) =>
+    downloadCorridorOffline(polyline, routeId),
 });
 
 type Screen =
@@ -288,20 +305,21 @@ export default function App() {
       />
     );
   } else if (screen.name === "map") {
+    const activeGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id === screen.groupId);
+    const isLeader = Boolean(
+      activeGroup && currentUserId && activeGroup.leader_id === currentUserId,
+    );
     content = (
-      <View style={styles.mapPlaceholder}>
-        <Text style={styles.mapTitle}>Mapa del grupo</Text>
-        <Text style={styles.mapSubtitle}>
-          Vista de mapa y ruta compartida (FEAT-004 / FEAT-005).
-        </Text>
-        <Pressable
-          style={styles.backLobbyBtn}
-          onPress={() => setScreen({ name: "lobby", groupId: screen.groupId })}
-          accessibilityRole="button"
-        >
-          <Text style={styles.backLobbyText}>Volver al Lobby</Text>
-        </Pressable>
-      </View>
+      <RoutePlanningScreen
+        groupId={screen.groupId}
+        currentUserId={currentUserId}
+        isLeader={isLeader}
+        useRouteStore={useRouteStore}
+        proxyClient={routeProxyClient}
+        onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
+      />
     );
   }
 
@@ -329,34 +347,5 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-  },
-  mapPlaceholder: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 24,
-    backgroundColor: "#f9fafb",
-  },
-  mapTitle: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  mapSubtitle: {
-    marginTop: 8,
-    fontSize: 14,
-    color: "#6b7280",
-    textAlign: "center",
-  },
-  backLobbyBtn: {
-    marginTop: 20,
-    backgroundColor: "#111827",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 10,
-  },
-  backLobbyText: {
-    color: "#ffffff",
-    fontWeight: "600",
   },
 });
