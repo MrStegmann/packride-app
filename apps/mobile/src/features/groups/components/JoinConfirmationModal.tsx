@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import type { GroupInvitationPreviewDTO } from "@packride/shared-types";
 
@@ -25,6 +25,11 @@ export function JoinConfirmationModal({
 }: JoinConfirmationModalProps) {
   const [selectedSeatId, setSelectedSeatId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState(defaultDisplayName);
+
+  useEffect(() => {
+    setSelectedSeatId(null);
+    setDisplayName(defaultDisplayName);
+  }, [preview?.group_id, defaultDisplayName]);
 
   if (!preview) {
     return null;

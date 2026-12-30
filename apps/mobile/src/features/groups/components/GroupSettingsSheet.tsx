@@ -9,7 +9,15 @@ import {
   TextInput,
   View,
 } from "react-native";
-import type { GroupDTO, GroupSettingsDTO } from "@packride/shared-types";
+import type { GroupDTO, GroupSettingsDTO, PoiCategory } from "@packride/shared-types";
+
+const POI_CATEGORY_OPTIONS: { value: PoiCategory; label: string }[] = [
+  { value: "fuel", label: "Gasolineras" },
+  { value: "rest_area", label: "Descanso" },
+  { value: "lodging", label: "Alojamiento" },
+  { value: "restaurant", label: "Restaurantes" },
+  { value: "tourism", label: "Turismo" },
+];
 
 export interface GroupSettingsSheetProps {
   visible: boolean;
@@ -39,6 +47,9 @@ export function GroupSettingsSheet({
   const [lagMin, setLagMin] = useState(String(group.settings.lagging_threshold_min));
   const [offRouteKm, setOffRouteKm] = useState(String(group.settings.off_route_leader_alert_km));
   const [voteTimeout, setVoteTimeout] = useState(String(group.settings.vote_timeout_sec));
+  const [defaultPoiCategories, setDefaultPoiCategories] = useState<PoiCategory[]>(
+    group.settings.default_poi_categories,
+  );
   const [budgetNote, setBudgetNote] = useState(group.budget_note ?? "");
   const [isSaving, setIsSaving] = useState(false);
 
@@ -53,11 +64,21 @@ export function GroupSettingsSheet({
       setLagMin(String(group.settings.lagging_threshold_min));
       setOffRouteKm(String(group.settings.off_route_leader_alert_km));
       setVoteTimeout(String(group.settings.vote_timeout_sec));
+      setDefaultPoiCategories(group.settings.default_poi_categories);
       setBudgetNote(group.budget_note ?? "");
     }
   }, [visible, group]);
 
   const canEdit = isLeader && group.status !== "archived";
+
+  const togglePoiCategory = (category: PoiCategory) => {
+    if (!canEdit) {
+      return;
+    }
+    setDefaultPoiCategories((prev) =>
+      prev.includes(category) ? prev.filter((item) => item !== category) : [...prev, category],
+    );
+  };
 
   const handleSave = async () => {
     if (!canEdit || isSaving) {
@@ -75,6 +96,7 @@ export function GroupSettingsSheet({
       lagging_threshold_min: Math.max(0.1, parseFloat(lagMin) || 2),
       off_route_leader_alert_km: Math.max(0.1, parseFloat(offRouteKm) || 3),
       vote_timeout_sec: Math.max(1, parseInt(voteTimeout, 10) || 10),
+      default_poi_categories: defaultPoiCategories,
     };
     const ok = await onSave({
       settings: nextSettings,
@@ -190,6 +212,31 @@ export function GroupSettingsSheet({
               value={voteTimeout}
               onChangeText={setVoteTimeout}
             />
+
+            <Text style={styles.label}>Categorías de parada predeterminadas</Text>
+            <View style={styles.chipGroup}>
+              {POI_CATEGORY_OPTIONS.map((option) => {
+                const selected = defaultPoiCategories.includes(option.value);
+                return (
+                  <Pressable
+                    key={option.value}
+                    style={[
+                      styles.chip,
+                      selected && styles.chipSelected,
+                      !canEdit && styles.disabled,
+                    ]}
+                    disabled={!canEdit}
+                    onPress={() => togglePoiCategory(option.value)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
+                      {option.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
           </ScrollView>
 
           {canEdit ? (
@@ -281,5 +328,31 @@ const styles = StyleSheet.create({
   },
   disabled: {
     opacity: 0.5,
+  },
+  chipGroup: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 4,
+  },
+  chip: {
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: "#f9fafb",
+  },
+  chipSelected: {
+    borderColor: "#111827",
+    backgroundColor: "#111827",
+  },
+  chipText: {
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#374151",
+  },
+  chipTextSelected: {
+    color: "#ffffff",
   },
 });

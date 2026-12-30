@@ -66,6 +66,8 @@ export function GroupLobbyScreen({
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
   const [newSeatName, setNewSeatName] = useState("");
   const [copiedFeedback, setCopiedFeedback] = useState(false);
+  const [copilotTargetMember, setCopilotTargetMember] = useState<GroupLobbyMemberDTO | null>(null);
+  const [selectedCopilotVehicleId, setSelectedCopilotVehicleId] = useState<string | null>(null);
 
   useEffect(() => {
     void openLobby(groupId);
@@ -89,8 +91,20 @@ export function GroupLobbyScreen({
       m.user_id !== currentUserId,
   );
 
-  const leaderVehicleFallbackId =
-    lobbyMembers.find((m) => m.role === "leader")?.vehicle_id ?? null;
+  const availableVehicles = Array.from(
+    lobbyMembers.reduce((map, member) => {
+      if (member.vehicle_id && !map.has(member.vehicle_id)) {
+        const modelLabel = member.vehicle_model_name?.trim();
+        map.set(member.vehicle_id, {
+          vehicleId: member.vehicle_id,
+          label: modelLabel
+            ? `${modelLabel} (${member.display_name})`
+            : `Vehículo de ${member.display_name}`,
+        });
+      }
+      return map;
+    }, new Map<string, { vehicleId: string; label: string }>()),
+  ).map(([, value]) => value);
 
   const handleCopyLink = async () => {
     await Clipboard.setStringAsync(inviteUrl);
@@ -147,19 +161,41 @@ export function GroupLobbyScreen({
 
   const handleToggleCopilot = (member: GroupLobbyMemberDTO) => {
     const nextIsCopilot = !member.is_copilot;
-    const targetVehicleId = member.vehicle_id ?? leaderVehicleFallbackId;
-    if (nextIsCopilot && !targetVehicleId) {
+    if (!nextIsCopilot) {
+      void setMemberCopilot({
+        groupId,
+        memberId: member.id,
+        vehicleId: member.vehicle_id,
+        isCopilot: false,
+      });
+      return;
+    }
+
+    if (availableVehicles.length === 0) {
       Alert.alert(
         "Vehículo requerido",
-        "Asocia primero un vehículo al miembro o al líder antes de vincular un Copiloto.",
+        "Asocia primero un vehículo a algún miembro antes de vincular un Copiloto.",
       );
       return;
     }
+
+    const defaultVehicleId = member.vehicle_id ?? availableVehicles[0]?.vehicleId ?? null;
+    setSelectedCopilotVehicleId(defaultVehicleId);
+    setCopilotTargetMember(member);
+  };
+
+  const handleConfirmLinkCopilot = () => {
+    if (!copilotTargetMember || !selectedCopilotVehicleId) {
+      return;
+    }
+    const targetMemberId = copilotTargetMember.id;
+    const targetVehicleId = selectedCopilotVehicleId;
+    setCopilotTargetMember(null);
     void setMemberCopilot({
       groupId,
-      memberId: member.id,
+      memberId: targetMemberId,
       vehicleId: targetVehicleId,
-      isCopilot: nextIsCopilot,
+      isCopilot: true,
     });
   };
 
@@ -426,6 +462,63 @@ export function GroupLobbyScreen({
             >
               <Text style={styles.closeQrText}>Cerrar</Text>
             </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Copilot Vehicle Selector Modal (FR-014) */}
+      <Modal
+        visible={copilotTargetMember !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setCopilotTargetMember(null)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.qrCard}>
+            <Text style={styles.qrTitle}>Vincular Copiloto</Text>
+            <Text style={styles.qrSubtitle}>
+              Selecciona el vehículo para {copilotTargetMember?.display_name ?? ""}
+            </Text>
+            <View style={styles.vehicleList}>
+              {availableVehicles.map((vehicle) => {
+                const selected = selectedCopilotVehicleId === vehicle.vehicleId;
+                return (
+                  <Pressable
+                    key={vehicle.vehicleId}
+                    style={[styles.vehicleOption, selected && styles.vehicleOptionSelected]}
+                    onPress={() => setSelectedCopilotVehicleId(vehicle.vehicleId)}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected }}
+                  >
+                    <Text
+                      style={[
+                        styles.vehicleOptionText,
+                        selected && styles.vehicleOptionTextSelected,
+                      ]}
+                    >
+                      {vehicle.label}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View style={styles.vehicleModalActions}>
+              <Pressable
+                style={styles.smallBtn}
+                onPress={() => setCopilotTargetMember(null)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.smallBtnText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[styles.confirmVehicleBtn, !selectedCopilotVehicleId && styles.disabled]}
+                disabled={!selectedCopilotVehicleId}
+                onPress={handleConfirmLinkCopilot}
+                accessibilityRole="button"
+              >
+                <Text style={styles.closeQrText}>Confirmar</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </Modal>
@@ -748,5 +841,42 @@ const styles = StyleSheet.create({
   closeQrText: {
     color: "#ffffff",
     fontWeight: "600",
+  },
+  vehicleList: {
+    width: "100%",
+    gap: 8,
+    marginBottom: 16,
+  },
+  vehicleOption: {
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  vehicleOptionSelected: {
+    borderColor: "#111827",
+    backgroundColor: "#f3f4f6",
+  },
+  vehicleOptionText: {
+    fontSize: 14,
+    color: "#374151",
+  },
+  vehicleOptionTextSelected: {
+    fontWeight: "700",
+    color: "#111827",
+  },
+  vehicleModalActions: {
+    flexDirection: "row",
+    gap: 10,
+    width: "100%",
+    justifyContent: "flex-end",
+    alignItems: "center",
+  },
+  confirmVehicleBtn: {
+    backgroundColor: "#111827",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 18,
   },
 });

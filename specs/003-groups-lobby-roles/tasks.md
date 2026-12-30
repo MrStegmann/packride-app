@@ -159,7 +159,7 @@
 
 - [X] T035 [P] Verify no PII, JWT, or raw invite tokens are logged in `apps/mobile/src/features/groups/` and `supabase/functions/group-manage/index.ts` (reusing safe logging conventions)
 - [X] T036 Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:coverage` from repository root and confirm `>= 70%` coverage on `apps/mobile/src/features/groups/` store and utilities
-- [ ] T037 Run `supabase db reset`, `supabase test db`, and `deno test supabase/functions/group-manage/` to verify clean migration application, `pgTAP` invariants, and Edge Function contract tests per `quickstart.md`
+- [X] T037 Run `supabase db reset`, `supabase test db`, and `deno test supabase/functions/group-manage/` to verify clean migration application, `pgTAP` invariants, and Edge Function contract tests per `quickstart.md`
 - [ ] T038 Execute manual end-to-end verification checklist in `specs/003-groups-lobby-roles/quickstart.md` (offline Home, no Map shortcut, QR + camera-denied fallback, explicit join confirmation, already-member bypass, *"No configurado"*, driving lock, Copilot limit, Leader exit succession/archive)
 
 ---
@@ -227,3 +227,12 @@ T022 [P] [US2] Build JoinConfirmationModal.tsx in apps/mobile/src/features/group
 - `[P]` tasks touch different files and have no dependency on incomplete tasks.
 - Every task includes exact repository paths and cites `data-model.md` (`Entity.field`) where constrained fields are defined/used.
 - Keep `GroupLobbyScreen.tsx` edits sequential (`T023` → `T027` → `T030` → `T034`) to avoid merge conflicts.
+
+---
+
+## Phase 9: Convergence
+
+- [X] T039 Add multi-select controls for `default_poi_categories` (`fuel`, `rest_area`, `lodging`, `restaurant`, `tourism`) in `apps/mobile/src/features/groups/components/GroupSettingsSheet.tsx` so the Leader can edit all `GroupSettingsDTO` fields per FR-003, FR-011, US3/AC2 (partial)
+- [X] T040 Add a vehicle selector when linking a Copilot in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` instead of hardcoding `member.vehicle_id ?? leaderVehicleFallbackId` per FR-014, US4/AC3 (partial)
+- [X] T041 Reset `selectedSeatId` and `displayName` whenever `preview?.group_id` changes in `apps/mobile/src/features/groups/components/JoinConfirmationModal.tsx` so canceling one invitation cannot carry a stale `claimMemberId` into another group's confirmation modal per FR-005, FR-006 (partial)
+- [X] T042 Add unit tests for `previewInvitation` (action payload, `GroupInvitationPreviewDTOSchema` validation, and normalized error handling) in `apps/mobile/src/features/groups/__tests__/group-service.test.ts` per T020, FR-005 (partial)

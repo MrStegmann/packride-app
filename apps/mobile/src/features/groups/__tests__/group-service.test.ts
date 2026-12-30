@@ -1,12 +1,29 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const invokeMock = vi.fn();
 
 vi.mock("../../auth/services/supabase-client.ts", () => ({
-  getSupabaseClient: () => ({}),
+  getSupabaseClient: () => ({
+    functions: {
+      invoke: invokeMock,
+    },
+  }),
 }));
 
-import { parseNormalizedError } from "../services/group-service.ts";
+import {
+  createSupabaseGroupService,
+  GroupServiceError,
+  parseNormalizedError,
+} from "../services/group-service.ts";
+
+const GROUP_ID = "11111111-1111-4111-8111-111111111111";
+const SEAT_ID = "22222222-2222-4222-8222-222222222222";
 
 describe("group-service error normalization (FEAT-003)", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
   it("passes through normalized ErrorResponse payloads", () => {
     const err = parseNormalizedError({
       error: {
@@ -34,5 +51,91 @@ describe("group-service error normalization (FEAT-003)", () => {
     );
     expect(parseNormalizedError({ message: "UNAUTHORIZED: bad jwt" }).code).toBe("UNAUTHORIZED");
     expect(parseNormalizedError("unknown").code).toBe("VALIDATION_ERROR");
+  });
+
+  it("sends preview_invitation action and validates GroupInvitationPreviewDTO response", async () => {
+    const validPreview = {
+      group_id: GROUP_ID,
+      name: "Ruta Sierra Norte",
+      status: "planning",
+      leader_display_name: "Ana",
+      unclaimed_seats: [
+        {
+          id: SEAT_ID,
+          display_name: "Invitado 1",
+          marker_color: "#1E88E5",
+        },
+      ],
+      is_already_member: false,
+    };
+
+    invokeMock.mockResolvedValueOnce({ data: validPreview, error: null });
+    const service = createSupabaseGroupService();
+
+    const result = await service.previewInvitation(GROUP_ID);
+
+    expect(invokeMock).toHaveBeenCalledWith("group-manage", {
+      body: {
+        action: "preview_invitation",
+        group_id: GROUP_ID,
+      },
+    });
+    expect(result).toEqual(validPreview);
+  });
+
+  it("rejects previewInvitation responses that fail GroupInvitationPreviewDTOSchema", async () => {
+    invokeMock.mockResolvedValueOnce({
+      data: {
+        group_id: "not-a-uuid",
+        name: "Ruta Inválida",
+      },
+      error: null,
+    });
+    const service = createSupabaseGroupService();
+
+    await expect(service.previewInvitation(GROUP_ID)).rejects.toThrow();
+  });
+
+  it("throws normalized GroupServiceError when previewInvitation returns an error context", async () => {
+    invokeMock.mockResolvedValueOnce({
+      data: null,
+      error: {
+        context: {
+          json: async () => ({
+            error: {
+              code: "UNAUTHORIZED",
+              message: "Sesión requerida.",
+              details: {},
+            },
+          }),
+        },
+      },
+    });
+    const service = createSupabaseGroupService();
+
+    await expect(service.previewInvitation(GROUP_ID)).rejects.toMatchObject({
+      name: "GroupServiceError",
+      code: "UNAUTHORIZED",
+      message: "Sesión requerida.",
+    });
+  });
+
+  it("throws GroupServiceError when previewInvitation returns ErrorResponse in data", async () => {
+    invokeMock.mockResolvedValueOnce({
+      data: {
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Grupo no encontrado.",
+          details: {},
+        },
+      },
+      error: null,
+    });
+    const service = createSupabaseGroupService();
+
+    const err = await service.previewInvitation(GROUP_ID).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(GroupServiceError);
+    expect((err as GroupServiceError).code).toBe("VALIDATION_ERROR");
+    expect((err as GroupServiceError).message).toBe("Grupo no encontrado.");
   });
 });
