@@ -67,6 +67,9 @@ export type Top3Layout = z.infer<typeof Top3LayoutSchema>;
 export const TripStatusSchema = z.enum(["planning", "driving", "completed"]);
 export type TripStatus = z.infer<typeof TripStatusSchema>;
 
+export const GroupStatusSchema = z.enum(["planning", "driving", "archived"]);
+export type GroupStatus = z.infer<typeof GroupStatusSchema>;
+
 export const ProposalStatusSchema = z.enum([
   "pending",
   "approved",

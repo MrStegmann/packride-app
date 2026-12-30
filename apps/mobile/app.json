@@ -8,10 +8,30 @@
     "newArchEnabled": true,
     "ios": {
       "supportsTablet": false,
-      "bundleIdentifier": "com.packride.app"
+      "bundleIdentifier": "com.packride.app",
+      "associatedDomains": [
+        "applinks:packride.app"
+      ]
     },
     "android": {
-      "package": "com.packride.app"
+      "package": "com.packride.app",
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "https",
+              "host": "packride.app",
+              "pathPrefix": "/join/"
+            }
+          ],
+          "category": [
+            "BROWSABLE",
+            "DEFAULT"
+          ]
+        }
+      ]
     },
     "plugins": []
   }

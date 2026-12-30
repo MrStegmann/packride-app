@@ -21,9 +21,9 @@
 
 **Purpose**: Install mobile dependencies, configure Universal/App Links, and scaffold the feature-first module directory.
 
-- [ ] T001 Install `expo-camera`, `expo-linking`, `expo-clipboard`, `react-native-svg`, and `react-native-qrcode-svg` in `apps/mobile/package.json`
-- [ ] T002 [P] Configure iOS `associatedDomains` (`applinks:packride.app`) and Android `intentFilters` for `https://packride.app/join/*` in `apps/mobile/app.json`
-- [ ] T003 [P] Create feature-first directory layout under `apps/mobile/src/features/groups/` (`components/`, `services/`, `store/`, `__tests__/`)
+- [X] T001 Install `expo-camera`, `expo-linking`, `expo-clipboard`, `react-native-svg`, and `react-native-qrcode-svg` in `apps/mobile/package.json`
+- [X] T002 [P] Configure iOS `associatedDomains` (`applinks:packride.app`) and Android `intentFilters` for `https://packride.app/join/*` in `apps/mobile/app.json`
+- [X] T003 [P] Create feature-first directory layout under `apps/mobile/src/features/groups/` (`components/`, `services/`, `store/`, `__tests__/`)
 
 ---
 
@@ -33,21 +33,21 @@
 
 **⚠️ CRITICAL**: No user story phase can begin until this phase is complete.
 
-- [ ] T004 [P] Extend `ERROR_HTTP_STATUS` and `ErrorCodeSchema` with `COPILOT_LIMIT_REACHED: 409` in `packages/shared-types/src/errors.ts` per `data-model.md` (`ErrorCode`)
-- [ ] T005 [P] Add `GroupStatusSchema` (`planning | driving | archived`) in `packages/shared-types/src/enums.ts` per `data-model.md` (`GroupStatus`)
-- [ ] T006 Create `packages/shared-types/src/group.ts` defining: `GroupSettingsDTOSchema` with v1 defaults (`GroupSettingsDTO.stop_frequency_km`, `GroupSettingsDTO.auto_suggest_fuel_on_limit`, `GroupSettingsDTO.snooze_interval_km`, `GroupSettingsDTO.snooze_interval_min`, `GroupSettingsDTO.max_snoozes`, `GroupSettingsDTO.lagging_threshold_km`, `GroupSettingsDTO.lagging_threshold_min`, `GroupSettingsDTO.off_route_leader_alert_km`, `GroupSettingsDTO.vote_timeout_sec`, `GroupSettingsDTO.default_poi_categories`), `GroupDTOSchema` (`GroupDTO.id`, `GroupDTO.name`, `GroupDTO.status`, `GroupDTO.created_by`, `GroupDTO.leader_id`, `GroupDTO.budget_note`, `GroupDTO.settings`, `GroupDTO.created_at`, `GroupDTO.updated_at`), `GroupMemberDTOSchema` (`GroupMemberDTO.id`, `GroupMemberDTO.group_id`, `GroupMemberDTO.user_id`, `GroupMemberDTO.vehicle_id`, `GroupMemberDTO.display_name`, `GroupMemberDTO.role`, `GroupMemberDTO.claim_status`, `GroupMemberDTO.is_copilot`, `GroupMemberDTO.marker_color`, `GroupMemberDTO.is_hidden_on_map`, `GroupMemberDTO.joined_at`, `GroupMemberDTO.updated_at`), `GroupLobbyMemberDTOSchema` (`GroupLobbyMemberDTO.vehicle_model_name`, `GroupLobbyMemberDTO.avg_consumption_l_100km`, `GroupLobbyMemberDTO.tank_capacity_l`, `GroupLobbyMemberDTO.initial_fuel_pct`), `GroupInvitationPreviewDTOSchema` (`GroupInvitationPreviewDTO.group_id`, `GroupInvitationPreviewDTO.name`, `GroupInvitationPreviewDTO.status`, `GroupInvitationPreviewDTO.leader_display_name`, `GroupInvitationPreviewDTO.unclaimed_seats`, `GroupInvitationPreviewDTO.is_already_member`), `ParsedGroupInviteSchema` (`ParsedGroupInvite.group_id`, `ParsedGroupInvite.source`, `ParsedGroupInvite.normalized_url`), pure `parseGroupInviteUrl(raw: string)` validator, and discriminated-union request/response schemas for `group-manage` actions per `data-model.md` and `contracts/group-manage-api.md` (depends on T004, T005)
-- [ ] T007 Export all new group schemas, defaults, types, and `parseGroupInviteUrl` from `packages/shared-types/src/index.ts` (depends on T006)
-- [ ] T008 Create `supabase/migrations/20261230020000_groups_lobby_roles.sql` with:
+- [X] T004 [P] Extend `ERROR_HTTP_STATUS` and `ErrorCodeSchema` with `COPILOT_LIMIT_REACHED: 409` in `packages/shared-types/src/errors.ts` per `data-model.md` (`ErrorCode`)
+- [X] T005 [P] Add `GroupStatusSchema` (`planning | driving | archived`) in `packages/shared-types/src/enums.ts` per `data-model.md` (`GroupStatus`)
+- [X] T006 Create `packages/shared-types/src/group.ts` defining: `GroupSettingsDTOSchema` with v1 defaults (`GroupSettingsDTO.stop_frequency_km`, `GroupSettingsDTO.auto_suggest_fuel_on_limit`, `GroupSettingsDTO.snooze_interval_km`, `GroupSettingsDTO.snooze_interval_min`, `GroupSettingsDTO.max_snoozes`, `GroupSettingsDTO.lagging_threshold_km`, `GroupSettingsDTO.lagging_threshold_min`, `GroupSettingsDTO.off_route_leader_alert_km`, `GroupSettingsDTO.vote_timeout_sec`, `GroupSettingsDTO.default_poi_categories`), `GroupDTOSchema` (`GroupDTO.id`, `GroupDTO.name`, `GroupDTO.status`, `GroupDTO.created_by`, `GroupDTO.leader_id`, `GroupDTO.budget_note`, `GroupDTO.settings`, `GroupDTO.created_at`, `GroupDTO.updated_at`), `GroupMemberDTOSchema` (`GroupMemberDTO.id`, `GroupMemberDTO.group_id`, `GroupMemberDTO.user_id`, `GroupMemberDTO.vehicle_id`, `GroupMemberDTO.display_name`, `GroupMemberDTO.role`, `GroupMemberDTO.claim_status`, `GroupMemberDTO.is_copilot`, `GroupMemberDTO.marker_color`, `GroupMemberDTO.is_hidden_on_map`, `GroupMemberDTO.joined_at`, `GroupMemberDTO.updated_at`), `GroupLobbyMemberDTOSchema` (`GroupLobbyMemberDTO.vehicle_model_name`, `GroupLobbyMemberDTO.avg_consumption_l_100km`, `GroupLobbyMemberDTO.tank_capacity_l`, `GroupLobbyMemberDTO.initial_fuel_pct`), `GroupInvitationPreviewDTOSchema` (`GroupInvitationPreviewDTO.group_id`, `GroupInvitationPreviewDTO.name`, `GroupInvitationPreviewDTO.status`, `GroupInvitationPreviewDTO.leader_display_name`, `GroupInvitationPreviewDTO.unclaimed_seats`, `GroupInvitationPreviewDTO.is_already_member`), `ParsedGroupInviteSchema` (`ParsedGroupInvite.group_id`, `ParsedGroupInvite.source`, `ParsedGroupInvite.normalized_url`), pure `parseGroupInviteUrl(raw: string)` validator, and discriminated-union request/response schemas for `group-manage` actions per `data-model.md` and `contracts/group-manage-api.md` (depends on T004, T005)
+- [X] T007 Export all new group schemas, defaults, types, and `parseGroupInviteUrl` from `packages/shared-types/src/index.ts` (depends on T006)
+- [X] T008 Create `supabase/migrations/20261230020000_groups_lobby_roles.sql` with:
   - Tables `public.groups` (`groups.id`, `groups.name`, `groups.status`, `groups.created_by`, `groups.leader_id`, `groups.budget_note`, `groups.settings`, `groups.created_at`, `groups.updated_at`) and `public.group_members` (`group_members.id`, `group_members.group_id`, `group_members.user_id`, `group_members.vehicle_id`, `group_members.display_name`, `group_members.role`, `group_members.claim_status`, `group_members.is_copilot`, `group_members.marker_color`, `group_members.is_hidden_on_map`, `group_members.joined_at`, `group_members.updated_at`) with check constraints and partial unique indexes (`group_members_unique_user_per_group_idx`, `group_members_one_leader_per_group_idx`, `group_members_one_copilot_per_vehicle_idx`) per `data-model.md`
   - `BEFORE UPDATE`/`BEFORE DELETE` safety triggers blocking `claimed -> unclaimed`, blocking role/leader/copilot edits when `status = 'driving'`, blocking direct PostgREST `UPDATE` of privileged columns (`role`, `is_copilot`, `user_id`, `group_id`, `claim_status`, `is_hidden_on_map`) outside `SECURITY DEFINER` RPCs (only self-profile fields `display_name`, `vehicle_id`, `marker_color` are client-editable), blocking `claimed` member deletion, and enforcing `updated_at`
   - Non-recursive `STABLE SECURITY DEFINER SET search_path = ''` RLS helpers `public.is_group_member(uuid)` and `public.is_group_leader(uuid)` and strict RLS policies on `public.groups` and `public.group_members` per `data-model.md`
   - Atomic `SECURITY DEFINER SET search_path = ''` RPCs with `FOR UPDATE` locking: `create_group`, `get_group_invitation_preview`, `get_group_lobby_members`, `join_group` (rejecting `archived` groups with `VALIDATION_ERROR`), `transfer_leader`, `set_member_copilot`, and `leave_group` per `contracts/group-manage-api.md`
-- [ ] T009 Create thin Zod-validated Edge Function `supabase/functions/group-manage/index.ts` handling actions `create_group`, `preview_invitation`, `join_group`, `transfer_leader`, `set_member_copilot`, and `leave_group`, mapping PostgreSQL RPC errors (including unique-violation `23505` on `group_members_one_copilot_per_vehicle_idx` → `409 COPILOT_LIMIT_REACHED`) to normalized `{ error: { code, message, details } }` responses (`401`, `403`, `409`, `422`) with no PII/JWT logging per `contracts/group-manage-api.md` (depends on T007, T008)
-- [ ] T010 [P] Add `groups_cache` and `group_members_cache` tables and `group_members_cache_group_id_idx` index in `apps/mobile/src/features/sync/db/sqlite-schema.ts` per `data-model.md`
-- [ ] T011 Extend `apps/mobile/src/features/sync/db/local-repository.ts` with atomic read/write/replace helpers for `groups_cache` and `group_members_cache` (list cached groups, upsert group, replace group snapshot, remove group/member, list cached lobby members) (depends on T010)
-- [ ] T012 [P] Implement `apps/mobile/src/features/groups/services/group-service.ts` wrapping `group-manage` Edge Function invocations and guarded PostgREST operations (`listGroups`, `getLobbyMembers`, `updateGroup`, `addUnclaimedSeat`, `deleteUnclaimedSeat`) with Zod validation and normalized error parsing (depends on T007)
-- [ ] T013 [P] Implement `apps/mobile/src/features/groups/services/group-realtime.ts` managing Supabase Realtime Postgres Changes channel `group:{group_id}:state` for `public.groups` (`id=eq.{group_id}`) and `public.group_members` (`group_id=eq.{group_id}`) with clean unsubscribe per `contracts/realtime-and-local-cache.md`
-- [ ] T014 Implement segmented Zustand store `apps/mobile/src/features/groups/store/use-group-store.ts` coordinating cached Home groups, offline state, `isCreatingGroup` double-tap lock, active Lobby group/members, invitation preview/modal state, role/copilot mutations, and leave flow with SQLite cache sync (depends on T011, T012, T013)
+- [X] T009 Create thin Zod-validated Edge Function `supabase/functions/group-manage/index.ts` handling actions `create_group`, `preview_invitation`, `join_group`, `transfer_leader`, `set_member_copilot`, and `leave_group`, mapping PostgreSQL RPC errors (including unique-violation `23505` on `group_members_one_copilot_per_vehicle_idx` → `409 COPILOT_LIMIT_REACHED`) to normalized `{ error: { code, message, details } }` responses (`401`, `403`, `409`, `422`) with no PII/JWT logging per `contracts/group-manage-api.md` (depends on T007, T008)
+- [X] T010 [P] Add `groups_cache` and `group_members_cache` tables and `group_members_cache_group_id_idx` index in `apps/mobile/src/features/sync/db/sqlite-schema.ts` per `data-model.md`
+- [X] T011 Extend `apps/mobile/src/features/sync/db/local-repository.ts` with atomic read/write/replace helpers for `groups_cache` and `group_members_cache` (list cached groups, upsert group, replace group snapshot, remove group/member, list cached lobby members) (depends on T010)
+- [X] T012 [P] Implement `apps/mobile/src/features/groups/services/group-service.ts` wrapping `group-manage` Edge Function invocations and guarded PostgREST operations (`listGroups`, `getLobbyMembers`, `updateGroup`, `addUnclaimedSeat`, `deleteUnclaimedSeat`) with Zod validation and normalized error parsing (depends on T007)
+- [X] T013 [P] Implement `apps/mobile/src/features/groups/services/group-realtime.ts` managing Supabase Realtime Postgres Changes channel `group:{group_id}:state` for `public.groups` (`id=eq.{group_id}`) and `public.group_members` (`group_id=eq.{group_id}`) with clean unsubscribe per `contracts/realtime-and-local-cache.md`
+- [X] T014 Implement segmented Zustand store `apps/mobile/src/features/groups/store/use-group-store.ts` coordinating cached Home groups, offline state, `isCreatingGroup` double-tap lock, active Lobby group/members, invitation preview/modal state, role/copilot mutations, and leave flow with SQLite cache sync (depends on T011, T012, T013)
 
 **Checkpoint**: Foundation ready — shared contracts, DB invariants, Edge Function, SQLite cache, service layer, Realtime manager, and `useGroupStore` are in place. User story implementation can now proceed.
 
@@ -61,13 +61,13 @@
 
 ### Tests for User Story 1
 
-- [ ] T015 [P] [US1] Add Vitest contract tests for `GroupStatusSchema`, `GroupSettingsDTOSchema` v1 defaults, `GroupDTOSchema` (`budget_note` max 60 chars), and `GroupMemberDTOSchema` in `packages/shared-types/src/__tests__/group-schemas.test.ts`
-- [ ] T016 [P] [US1] Add Vitest store tests covering offline SQLite load, `isCreatingGroup` double-tap guard, and default-settings creation in `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts`
+- [X] T015 [P] [US1] Add Vitest contract tests for `GroupStatusSchema`, `GroupSettingsDTOSchema` v1 defaults, `GroupDTOSchema` (`budget_note` max 60 chars), and `GroupMemberDTOSchema` in `packages/shared-types/src/__tests__/group-schemas.test.ts`
+- [X] T016 [P] [US1] Add Vitest store tests covering offline SQLite load, `isCreatingGroup` double-tap guard, and default-settings creation in `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts`
 
 ### Implementation for User Story 1
 
-- [ ] T017 [US1] Build `apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx` displaying active (`planning`, `driving`) and historical (`archived`) groups from `groups_cache` synced online, discrete offline badge (*"Sin conexión — Mostrando datos locales"*) via `@react-native-community/netinfo`, empty-state CTA and header actions for *Crear nuevo grupo* (disabled after first tap while creating) and *Escanear QR*, discreet *Perfil/Configuración* entry, optional `budget_note` input on create modal/sheet, and **no Map shortcut** per `FR-001`, `FR-002`, `FR-003`, `FR-020` (depends on T014)
-- [ ] T018 [US1] Wire `HomeGroupsScreen` as the initial screen in `apps/mobile/src/App.tsx` with navigation state hooks for Profile/Settings, QR Scanner, and Lobby (depends on T017)
+- [X] T017 [US1] Build `apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx` displaying active (`planning`, `driving`) and historical (`archived`) groups from `groups_cache` synced online, discrete offline badge (*"Sin conexión — Mostrando datos locales"*) via `@react-native-community/netinfo`, empty-state CTA and header actions for *Crear nuevo grupo* (disabled after first tap while creating) and *Escanear QR*, discreet *Perfil/Configuración* entry, optional `budget_note` input on create modal/sheet, and **no Map shortcut** per `FR-001`, `FR-002`, `FR-003`, `FR-020` (depends on T014)
+- [X] T018 [US1] Wire `HomeGroupsScreen` as the initial screen in `apps/mobile/src/App.tsx` with navigation state hooks for Profile/Settings, QR Scanner, and Lobby (depends on T017)
 
 **Checkpoint**: User Story 1 is independently functional and testable as the MVP increment.
 
@@ -81,15 +81,15 @@
 
 ### Tests for User Story 2
 
-- [ ] T019 [P] [US2] Add `parseGroupInviteUrl` allowlist tests (valid custom scheme & Universal Link, rejected `http:`/unknown host/non-UUID-v4/extra path segments) in `packages/shared-types/src/__tests__/group-schemas.test.ts`
-- [ ] T020 [P] [US2] Add `group-service` tests for `preview_invitation` and normalized error handling in `apps/mobile/src/features/groups/__tests__/group-service.test.ts`
+- [X] T019 [P] [US2] Add `parseGroupInviteUrl` allowlist tests (valid custom scheme & Universal Link, rejected `http:`/unknown host/non-UUID-v4/extra path segments) in `packages/shared-types/src/__tests__/group-schemas.test.ts`
+- [X] T020 [P] [US2] Add `group-service` tests for `preview_invitation` and normalized error handling in `apps/mobile/src/features/groups/__tests__/group-service.test.ts`
 
 ### Implementation for User Story 2
 
-- [ ] T021 [P] [US2] Build `apps/mobile/src/features/groups/components/QrScannerScreen.tsx` using `expo-camera` (`CameraView` with `barcodeTypes: ['qr']`), validating scanned payloads via `parseGroupInviteUrl`, displaying permission-denied banner with `Linking.openSettings()` action and deep-link fallback input/instructions per `FR-008` and `contracts/invitations-and-deeplinks.md` (depends on T007)
-- [ ] T022 [P] [US2] Build `apps/mobile/src/features/groups/components/JoinConfirmationModal.tsx` showing `GroupInvitationPreviewDTO.name` and `GroupInvitationPreviewDTO.leader_display_name`, option to enter alias as new member or claim an existing seat from `GroupInvitationPreviewDTO.unclaimed_seats`, and explicit Accept/Cancel actions producing zero writes/telemetry on cancel per `FR-005`, `FR-006` (depends on T007)
-- [ ] T023 [US2] Add invite sharing section (QR code via `react-native-qrcode-svg`, copy link via `expo-clipboard`, messaging share via `Share.share`) in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` per `FR-009` (depends on T014)
-- [ ] T024 [US2] Wire `expo-linking` initial/event URL listener in `apps/mobile/src/App.tsx` validating via `parseGroupInviteUrl`, buffering the parsed `group_id` until `useAuthStore` has a ready JWT session on cold start, then calling `preview_invitation`, bypassing `JoinConfirmationModal` straight to Lobby when `is_already_member === true`, and showing `JoinConfirmationModal` otherwise per `FR-005`, `FR-006`, `contracts/invitations-and-deeplinks.md` (depends on T014, T021, T022, T023)
+- [X] T021 [P] [US2] Build `apps/mobile/src/features/groups/components/QrScannerScreen.tsx` using `expo-camera` (`CameraView` with `barcodeTypes: ['qr']`), validating scanned payloads via `parseGroupInviteUrl`, displaying permission-denied banner with `Linking.openSettings()` action and deep-link fallback input/instructions per `FR-008` and `contracts/invitations-and-deeplinks.md` (depends on T007)
+- [X] T022 [P] [US2] Build `apps/mobile/src/features/groups/components/JoinConfirmationModal.tsx` showing `GroupInvitationPreviewDTO.name` and `GroupInvitationPreviewDTO.leader_display_name`, option to enter alias as new member or claim an existing seat from `GroupInvitationPreviewDTO.unclaimed_seats`, and explicit Accept/Cancel actions producing zero writes/telemetry on cancel per `FR-005`, `FR-006` (depends on T007)
+- [X] T023 [US2] Add invite sharing section (QR code via `react-native-qrcode-svg`, copy link via `expo-clipboard`, messaging share via `Share.share`) in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` per `FR-009` (depends on T014)
+- [X] T024 [US2] Wire `expo-linking` initial/event URL listener in `apps/mobile/src/App.tsx` validating via `parseGroupInviteUrl`, buffering the parsed `group_id` until `useAuthStore` has a ready JWT session on cold start, then calling `preview_invitation`, bypassing `JoinConfirmationModal` straight to Lobby when `is_already_member === true`, and showing `JoinConfirmationModal` otherwise per `FR-005`, `FR-006`, `contracts/invitations-and-deeplinks.md` (depends on T014, T021, T022, T023)
 
 **Checkpoint**: User Stories 1 and 2 work independently end-to-end.
 
@@ -103,12 +103,12 @@
 
 ### Tests for User Story 3
 
-- [ ] T025 [P] [US3] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for realtime member/group updates, `unclaimed` seat add/delete, `settings`/`budget_note` update, and `avg_consumption_l_100km = null` telemetry mapping
+- [X] T025 [P] [US3] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for realtime member/group updates, `unclaimed` seat add/delete, `settings`/`budget_note` update, and `avg_consumption_l_100km = null` telemetry mapping
 
 ### Implementation for User Story 3
 
-- [ ] T026 [P] [US3] Build `apps/mobile/src/features/groups/components/GroupSettingsSheet.tsx` allowing the Leader to edit all `GroupSettingsDTO` fields and optional `GroupDTO.budget_note` (enforcing max 60 chars, purely informational) while read-only for non-leaders per `FR-003`, `FR-011`, `FR-020` (depends on T014)
-- [ ] T027 [US3] Expand `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` with the group telemetry panel (rendering *"No configurado"* when `GroupLobbyMemberDTO.avg_consumption_l_100km` is `null`), pre-registered `unclaimed` seat creation form and leader-only delete action (hidden/disabled for `claimed` members and while `status = 'driving'`), `GroupSettingsSheet` trigger, *Abrir Mapa* CTA, and active `group-realtime.ts` subscription lifecycle per `FR-004`, `FR-010`, `FR-011`, `FR-018` (depends on T023, T026)
+- [X] T026 [P] [US3] Build `apps/mobile/src/features/groups/components/GroupSettingsSheet.tsx` allowing the Leader to edit all `GroupSettingsDTO` fields and optional `GroupDTO.budget_note` (enforcing max 60 chars, purely informational) while read-only for non-leaders per `FR-003`, `FR-011`, `FR-020` (depends on T014)
+- [X] T027 [US3] Expand `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` with the group telemetry panel (rendering *"No configurado"* when `GroupLobbyMemberDTO.avg_consumption_l_100km` is `null`), pre-registered `unclaimed` seat creation form and leader-only delete action (hidden/disabled for `claimed` members and while `status = 'driving'`), `GroupSettingsSheet` trigger, *Abrir Mapa* CTA, and active `group-realtime.ts` subscription lifecycle per `FR-004`, `FR-010`, `FR-011`, `FR-018` (depends on T023, T026)
 
 **Checkpoint**: User Stories 1, 2, and 3 are independently functional with real-time Lobby sync.
 
@@ -122,13 +122,13 @@
 
 ### Tests for User Story 4
 
-- [ ] T028 [P] [US4] Create `supabase/tests/database/002_groups_lobby_roles_rls.test.sql` (`pgTAP`) validating cross-group IDOR denial on `groups` and `group_members`, exactly 1 leader per active group, `claimed -> unclaimed` rejection, `LEADER_CHANGE_BLOCKED_DRIVING` on `transfer_leader`/`set_member_copilot` when `status = 'driving'`, `FORBIDDEN_NOT_LEADER` for non-leaders, `COPILOT_LIMIT_REACHED` for second Copilot on same `(group_id, vehicle_id)`, `claimed` member deletion denial, direct PostgREST `UPDATE` denial on privileged columns (`role`, `is_copilot`, `user_id`, `group_id`, `claim_status`, `is_hidden_on_map`) while `status = 'planning'`, and `join_group` rejection on `archived` groups per `contracts/group-manage-api.md` and `quickstart.md`
-- [ ] T029 [P] [US4] Create `supabase/functions/group-manage/group-manage.test.ts` (`Deno Test`) verifying Zod payload validation, `401 UNAUTHORIZED`, and normalized `{ error: { code, message, details } }` HTTP mapping (`403`, `409`, `422`), including explicit `23505` → `409 COPILOT_LIMIT_REACHED` mapping per `contracts/group-manage-api.md`
+- [X] T028 [P] [US4] Create `supabase/tests/database/002_groups_lobby_roles_rls.test.sql` (`pgTAP`) validating cross-group IDOR denial on `groups` and `group_members`, exactly 1 leader per active group, `claimed -> unclaimed` rejection, `LEADER_CHANGE_BLOCKED_DRIVING` on `transfer_leader`/`set_member_copilot` when `status = 'driving'`, `FORBIDDEN_NOT_LEADER` for non-leaders, `COPILOT_LIMIT_REACHED` for second Copilot on same `(group_id, vehicle_id)`, `claimed` member deletion denial, direct PostgREST `UPDATE` denial on privileged columns (`role`, `is_copilot`, `user_id`, `group_id`, `claim_status`, `is_hidden_on_map`) while `status = 'planning'`, and `join_group` rejection on `archived` groups per `contracts/group-manage-api.md` and `quickstart.md`
+- [X] T029 [P] [US4] Create `supabase/functions/group-manage/group-manage.test.ts` (`Deno Test`) verifying Zod payload validation, `401 UNAUTHORIZED`, and normalized `{ error: { code, message, details } }` HTTP mapping (`403`, `409`, `422`), including explicit `23505` → `409 COPILOT_LIMIT_REACHED` mapping per `contracts/group-manage-api.md`
 
 ### Implementation for User Story 4
 
-- [ ] T030 [US4] Add Leader-only role controls (*Transferir liderazgo*, *Vincular/Desvincular Copiloto* per vehicle) and Copilot read-only badge (no voting / no unilateral route edit) to `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx`, disabling mutations when `status = 'driving'` and surfacing normalized conflict banners for `LEADER_CHANGE_BLOCKED_DRIVING` and `COPILOT_LIMIT_REACHED` per `FR-012`, `FR-013`, `FR-014`, `FR-015` (depends on T027)
-- [ ] T031 [US4] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for `transfer_leader` and `set_member_copilot` conflict handling (`403 FORBIDDEN_NOT_LEADER`, `409 LEADER_CHANGE_BLOCKED_DRIVING`, `409 COPILOT_LIMIT_REACHED`) and driving-state guards (depends on T014)
+- [X] T030 [US4] Add Leader-only role controls (*Transferir liderazgo*, *Vincular/Desvincular Copiloto* per vehicle) and Copilot read-only badge (no voting / no unilateral route edit) to `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx`, disabling mutations when `status = 'driving'` and surfacing normalized conflict banners for `LEADER_CHANGE_BLOCKED_DRIVING` and `COPILOT_LIMIT_REACHED` per `FR-012`, `FR-013`, `FR-014`, `FR-015` (depends on T027)
+- [X] T031 [US4] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for `transfer_leader` and `set_member_copilot` conflict handling (`403 FORBIDDEN_NOT_LEADER`, `409 LEADER_CHANGE_BLOCKED_DRIVING`, `409 COPILOT_LIMIT_REACHED`) and driving-state guards (depends on T014)
 
 **Checkpoint**: All role, driving-lock, Copilot-limit, and RLS invariants are verified in database, Edge Function, store, and UI.
 
@@ -142,12 +142,12 @@
 
 ### Tests for User Story 5
 
-- [ ] T032 [P] [US5] Extend `supabase/tests/database/002_groups_lobby_roles_rls.test.sql` with `pgTAP` cases for `leave_group`: regular member exit, Leader succession to oldest `claimed` non-copilot by `joined_at ASC`, Leader exit with only Copilots remaining archives group without promoting Copilot, last-member exit archives group, and driving-state exit blocked
-- [ ] T033 [P] [US5] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for `leave_group` cache update, realtime unsubscribe, succession state, and archival transition
+- [X] T032 [P] [US5] Extend `supabase/tests/database/002_groups_lobby_roles_rls.test.sql` with `pgTAP` cases for `leave_group`: regular member exit, Leader succession to oldest `claimed` non-copilot by `joined_at ASC`, Leader exit with only Copilots remaining archives group without promoting Copilot, last-member exit archives group, and driving-state exit blocked
+- [X] T033 [P] [US5] Extend `apps/mobile/src/features/groups/__tests__/use-group-store.test.ts` with tests for `leave_group` cache update, realtime unsubscribe, succession state, and archival transition
 
 ### Implementation for User Story 5
 
-- [ ] T034 [US5] Add *Salir del grupo* action with contextual confirmation dialog (explaining succession vs. archive for the Leader, disabled while `status = 'driving'`) in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx`, navigating back to `HomeGroupsScreen` and unsubscribing `group:{group_id}:state` on completion per `FR-016`, `FR-017` (depends on T030)
+- [X] T034 [US5] Add *Salir del grupo* action with contextual confirmation dialog (explaining succession vs. archive for the Leader, disabled while `status = 'driving'`) in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx`, navigating back to `HomeGroupsScreen` and unsubscribing `group:{group_id}:state` on completion per `FR-016`, `FR-017` (depends on T030)
 
 **Checkpoint**: All 5 user stories are independently complete, synchronized, and verified.
 
@@ -157,8 +157,8 @@
 
 **Purpose**: Verify full quality gates (`CONST-QA-001`, `CONST-QA-002`), security/privacy checks, and quickstart validation across the whole feature.
 
-- [ ] T035 [P] Verify no PII, JWT, or raw invite tokens are logged in `apps/mobile/src/features/groups/` and `supabase/functions/group-manage/index.ts` (reusing safe logging conventions)
-- [ ] T036 Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:coverage` from repository root and confirm `>= 70%` coverage on `apps/mobile/src/features/groups/` store and utilities
+- [X] T035 [P] Verify no PII, JWT, or raw invite tokens are logged in `apps/mobile/src/features/groups/` and `supabase/functions/group-manage/index.ts` (reusing safe logging conventions)
+- [X] T036 Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:coverage` from repository root and confirm `>= 70%` coverage on `apps/mobile/src/features/groups/` store and utilities
 - [ ] T037 Run `supabase db reset`, `supabase test db`, and `deno test supabase/functions/group-manage/` to verify clean migration application, `pgTAP` invariants, and Edge Function contract tests per `quickstart.md`
 - [ ] T038 Execute manual end-to-end verification checklist in `specs/003-groups-lobby-roles/quickstart.md` (offline Home, no Map shortcut, QR + camera-denied fallback, explicit join confirmation, already-member bypass, *"No configurado"*, driving lock, Copilot limit, Leader exit succession/archive)
 

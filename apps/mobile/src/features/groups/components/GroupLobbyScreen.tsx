@@ -1,0 +1,752 @@
+import { useEffect, useState } from "react";
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from "react-native";
+import * as Clipboard from "expo-clipboard";
+import QRCode from "react-native-qrcode-svg";
+import {
+  buildGroupInviteUrl,
+  type GroupLobbyMemberDTO,
+} from "@packride/shared-types";
+import type { StoreApi, UseBoundStore } from "zustand";
+import type { GroupStoreState } from "../store/use-group-store.ts";
+import { GroupSettingsSheet } from "./GroupSettingsSheet.tsx";
+
+export interface GroupLobbyScreenProps {
+  groupId: string;
+  currentUserId: string | null;
+  useGroupStore: UseBoundStore<StoreApi<GroupStoreState>>;
+  onBack: () => void;
+  onOpenMap: (groupId: string) => void;
+}
+
+/**
+ * Group Lobby screen (FR-004, FR-009..FR-018, FR-020).
+ * Integrates:
+ *   - Invite QR / copy / Share.share
+ *   - Telemetry panel ("No configurado" when avg_consumption_l_100km is null)
+ *   - Unclaimed seat add/delete (leader-only, stopped-only)
+ *   - GroupSettingsSheet (rules & optional budget_note)
+ *   - Leader-only role controls (transfer leader, link/unlink copilot per vehicle)
+ *   - Driving lock & normalized conflict error banners
+ *   - Voluntary Leave with atomic leader succession / archive confirmation
+ *   - Abrir Mapa CTA
+ */
+export function GroupLobbyScreen({
+  groupId,
+  currentUserId,
+  useGroupStore,
+  onBack,
+  onOpenMap,
+}: GroupLobbyScreenProps) {
+  const activeGroup = useGroupStore((s) => s.activeGroup);
+  const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const isMutatingRole = useGroupStore((s) => s.isMutatingRole);
+  const lastError = useGroupStore((s) => s.lastError);
+
+  const openLobby = useGroupStore((s) => s.openLobby);
+  const closeLobby = useGroupStore((s) => s.closeLobby);
+  const updateGroupSettings = useGroupStore((s) => s.updateGroupSettings);
+  const addUnclaimedSeat = useGroupStore((s) => s.addUnclaimedSeat);
+  const deleteUnclaimedSeat = useGroupStore((s) => s.deleteUnclaimedSeat);
+  const transferLeader = useGroupStore((s) => s.transferLeader);
+  const setMemberCopilot = useGroupStore((s) => s.setMemberCopilot);
+  const leaveGroup = useGroupStore((s) => s.leaveGroup);
+  const clearError = useGroupStore((s) => s.clearError);
+
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [newSeatName, setNewSeatName] = useState("");
+  const [copiedFeedback, setCopiedFeedback] = useState(false);
+
+  useEffect(() => {
+    void openLobby(groupId);
+    return () => {
+      closeLobby();
+    };
+  }, [groupId, openLobby, closeLobby]);
+
+  const group = activeGroup;
+  const inviteUrl = buildGroupInviteUrl(groupId);
+  const isLeader = Boolean(group && currentUserId && group.leader_id === currentUserId);
+  const isDriving = group?.status === "driving";
+  const isArchived = group?.status === "archived";
+  const canMutateRoles = isLeader && !isDriving && !isArchived && !isMutatingRole;
+
+  const eligibleSuccessors = lobbyMembers.filter(
+    (m) =>
+      m.claim_status === "claimed" &&
+      !m.is_copilot &&
+      m.user_id !== null &&
+      m.user_id !== currentUserId,
+  );
+
+  const leaderVehicleFallbackId =
+    lobbyMembers.find((m) => m.role === "leader")?.vehicle_id ?? null;
+
+  const handleCopyLink = async () => {
+    await Clipboard.setStringAsync(inviteUrl);
+    setCopiedFeedback(true);
+    setTimeout(() => setCopiedFeedback(false), 2000);
+  };
+
+  const handleShareLink = async () => {
+    await Share.share({
+      message: `Únete a mi grupo "${group?.name ?? "PackRide"}" en PackRide: ${inviteUrl}`,
+      url: inviteUrl,
+    });
+  };
+
+  const handleAddSeat = async () => {
+    const clean = newSeatName.trim();
+    if (!clean || !canMutateRoles) {
+      return;
+    }
+    const ok = await addUnclaimedSeat(groupId, clean);
+    if (ok) {
+      setNewSeatName("");
+    }
+  };
+
+  const handleDeleteSeat = (member: GroupLobbyMemberDTO) => {
+    Alert.alert(
+      "Eliminar plaza pendiente",
+      `¿Seguro que quieres eliminar la plaza sin reclamar de "${member.display_name}"?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => void deleteUnclaimedSeat(groupId, member.id),
+        },
+      ],
+    );
+  };
+
+  const handleTransferLeader = (member: GroupLobbyMemberDTO) => {
+    Alert.alert(
+      "Transferir liderazgo",
+      `¿Transferir el rol de Líder a "${member.display_name}"?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Transferir",
+          onPress: () => void transferLeader(groupId, member.id),
+        },
+      ],
+    );
+  };
+
+  const handleToggleCopilot = (member: GroupLobbyMemberDTO) => {
+    const nextIsCopilot = !member.is_copilot;
+    const targetVehicleId = member.vehicle_id ?? leaderVehicleFallbackId;
+    if (nextIsCopilot && !targetVehicleId) {
+      Alert.alert(
+        "Vehículo requerido",
+        "Asocia primero un vehículo al miembro o al líder antes de vincular un Copiloto.",
+      );
+      return;
+    }
+    void setMemberCopilot({
+      groupId,
+      memberId: member.id,
+      vehicleId: targetVehicleId,
+      isCopilot: nextIsCopilot,
+    });
+  };
+
+  const handleLeaveGroup = () => {
+    if (isDriving || isArchived) {
+      return;
+    }
+
+    const leaveMessage = isLeader
+      ? eligibleSuccessors.length > 0
+        ? "Al salir, el liderazgo se transferirá automáticamente al miembro reclamado no-copiloto más antiguo."
+        : "No quedan otros miembros reclamados no-copilotos. Al salir, el grupo se archivará inmediatamente."
+      : "¿Seguro que quieres salir de este grupo?";
+
+    Alert.alert("Salir del grupo", leaveMessage, [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Salir del grupo",
+        style: "destructive",
+        onPress: () => {
+          void (async () => {
+            const res = await leaveGroup(groupId);
+            if (res.left) {
+              onBack();
+            }
+          })();
+        },
+      },
+    ]);
+  };
+
+  return (
+    <View style={styles.container}>
+      <View style={styles.header}>
+        <Pressable onPress={onBack} accessibilityRole="button">
+          <Text style={styles.backText}>← Inicio</Text>
+        </Pressable>
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          {group?.name ?? "Lobby del grupo"}
+        </Text>
+        <Pressable onPress={() => setShowSettingsSheet(true)} accessibilityRole="button">
+          <Text style={styles.rulesLink}>Reglas</Text>
+        </Pressable>
+      </View>
+
+      {isDriving ? (
+        <View style={styles.drivingBanner}>
+          <Text style={styles.drivingBannerText}>
+            Grupo en movimiento: los cambios de líder, roles y salida están bloqueados por seguridad.
+          </Text>
+        </View>
+      ) : null}
+
+      {isArchived ? (
+        <View style={styles.archivedBanner}>
+          <Text style={styles.archivedBannerText}>
+            Este grupo está archivado (solo lectura).
+          </Text>
+        </View>
+      ) : null}
+
+      {lastError ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText}>{lastError.message}</Text>
+          <Pressable onPress={clearError}>
+            <Text style={styles.errorDismiss}>Cerrar</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <ScrollView contentContainerStyle={styles.scrollContent}>
+        {group?.budget_note ? (
+          <View style={styles.infoCard}>
+            <Text style={styles.infoLabel}>Presupuesto orientativo (informativo)</Text>
+            <Text style={styles.infoValue}>{group.budget_note}</Text>
+          </View>
+        ) : null}
+
+        {/* Primary Map entry point — only accessible from Lobby (FR-001, FR-011) */}
+        <Pressable
+          style={styles.mapButton}
+          onPress={() => onOpenMap(groupId)}
+          accessibilityRole="button"
+        >
+          <Text style={styles.mapButtonText}>Abrir Mapa</Text>
+        </Pressable>
+
+        {/* Invitations section (FR-009) */}
+        {!isArchived ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Invitar compañeros</Text>
+            <View style={styles.inviteRow}>
+              <Pressable
+                style={styles.inviteButton}
+                onPress={() => setShowQrModal(true)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.inviteButtonText}>Mostrar QR</Text>
+              </Pressable>
+              <Pressable
+                style={styles.inviteButton}
+                onPress={() => void handleCopyLink()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.inviteButtonText}>
+                  {copiedFeedback ? "¡Copiado!" : "Copiar enlace"}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.inviteButton}
+                onPress={() => void handleShareLink()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.inviteButtonText}>Compartir</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Telemetry & Members panel (FR-010, FR-012..FR-015) */}
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>
+            Integrantes y telemetría ({lobbyMembers.length})
+          </Text>
+
+          {lobbyMembers.map((member) => {
+            const isMemberLeader = member.role === "leader";
+            const isUnclaimed = member.claim_status === "unclaimed";
+            const hasVehicleTelemetry = member.avg_consumption_l_100km !== null;
+
+            return (
+              <View key={member.id} style={styles.memberRow}>
+                <View style={styles.memberTop}>
+                  <View style={[styles.colorDot, { backgroundColor: member.marker_color }]} />
+                  <Text style={styles.memberName}>{member.display_name}</Text>
+
+                  {isMemberLeader ? (
+                    <Text style={[styles.badge, styles.leaderBadge]}>Líder</Text>
+                  ) : null}
+                  {member.is_copilot ? (
+                    <Text style={[styles.badge, styles.copilotBadge]}>Copiloto</Text>
+                  ) : null}
+                  {isUnclaimed ? (
+                    <Text style={[styles.badge, styles.unclaimedBadge]}>Pendiente</Text>
+                  ) : null}
+                </View>
+
+                <Text style={styles.telemetryText}>
+                  Consumo:{" "}
+                  {hasVehicleTelemetry
+                    ? `${member.avg_consumption_l_100km} L/100km`
+                    : "No configurado"}
+                  {member.vehicle_model_name ? ` · ${member.vehicle_model_name}` : ""}
+                </Text>
+
+                {member.is_copilot ? (
+                  <Text style={styles.copilotNote}>
+                    Solo lectura: no vota ni puede editar la ruta unilateralmente.
+                  </Text>
+                ) : null}
+
+                {isLeader && !isArchived ? (
+                  <View style={styles.memberActions}>
+                    {isUnclaimed ? (
+                      <Pressable
+                        style={[styles.smallDangerBtn, !canMutateRoles && styles.disabled]}
+                        disabled={!canMutateRoles}
+                        onPress={() => handleDeleteSeat(member)}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.smallDangerText}>Eliminar plaza</Text>
+                      </Pressable>
+                    ) : !isMemberLeader ? (
+                      <>
+                        {!member.is_copilot ? (
+                          <Pressable
+                            style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
+                            disabled={!canMutateRoles}
+                            onPress={() => handleTransferLeader(member)}
+                            accessibilityRole="button"
+                          >
+                            <Text style={styles.smallBtnText}>Transferir liderazgo</Text>
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
+                          disabled={!canMutateRoles}
+                          onPress={() => handleToggleCopilot(member)}
+                          accessibilityRole="button"
+                        >
+                          <Text style={styles.smallBtnText}>
+                            {member.is_copilot ? "Desvincular Copiloto" : "Vincular Copiloto"}
+                          </Text>
+                        </Pressable>
+                      </>
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
+
+        {/* Pre-register unclaimed seat (Leader only, stopped only, FR-004) */}
+        {isLeader && !isArchived ? (
+          <View style={styles.card}>
+            <Text style={styles.sectionTitle}>Pre-registrar compañero</Text>
+            <View style={styles.addSeatRow}>
+              <TextInput
+                style={styles.seatInput}
+                value={newSeatName}
+                onChangeText={setNewSeatName}
+                placeholder="Alias del compañero"
+                maxLength={80}
+                editable={canMutateRoles}
+              />
+              <Pressable
+                style={[
+                  styles.addSeatBtn,
+                  (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
+                ]}
+                disabled={!canMutateRoles || newSeatName.trim().length === 0}
+                onPress={() => void handleAddSeat()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.addSeatBtnText}>Añadir</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* Leave group (FR-016, FR-017) */}
+        {!isArchived ? (
+          <Pressable
+            style={[styles.leaveButton, (isDriving || isMutatingRole) && styles.disabled]}
+            disabled={isDriving || isMutatingRole}
+            onPress={handleLeaveGroup}
+            accessibilityRole="button"
+          >
+            <Text style={styles.leaveButtonText}>Salir del grupo</Text>
+          </Pressable>
+        ) : null}
+      </ScrollView>
+
+      {/* QR Code Modal (FR-009) */}
+      <Modal
+        visible={showQrModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowQrModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.qrCard}>
+            <Text style={styles.qrTitle}>Código QR del grupo</Text>
+            <Text style={styles.qrSubtitle}>{group?.name ?? ""}</Text>
+            <View style={styles.qrWrapper}>
+              <QRCode value={inviteUrl} size={200} />
+            </View>
+            <Text style={styles.qrUrl}>{inviteUrl}</Text>
+            <Pressable
+              style={styles.closeQrBtn}
+              onPress={() => setShowQrModal(false)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.closeQrText}>Cerrar</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Group Settings Sheet (FR-011, FR-020) */}
+      {group ? (
+        <GroupSettingsSheet
+          visible={showSettingsSheet}
+          group={group}
+          isLeader={isLeader}
+          onSave={(patch) => updateGroupSettings(group.id, patch)}
+          onClose={() => setShowSettingsSheet(false)}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: {
+    flex: 1,
+    backgroundColor: "#f9fafb",
+    paddingTop: 52,
+    paddingHorizontal: 16,
+  },
+  header: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 12,
+  },
+  backText: {
+    color: "#1d4ed8",
+    fontWeight: "600",
+    fontSize: 15,
+  },
+  headerTitle: {
+    flex: 1,
+    textAlign: "center",
+    fontSize: 18,
+    fontWeight: "700",
+    color: "#111827",
+    marginHorizontal: 8,
+  },
+  rulesLink: {
+    color: "#1d4ed8",
+    fontWeight: "600",
+    fontSize: 15,
+  },
+  drivingBanner: {
+    backgroundColor: "#fef3c7",
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  drivingBannerText: {
+    color: "#92400e",
+    fontSize: 13,
+  },
+  archivedBanner: {
+    backgroundColor: "#e5e7eb",
+    padding: 10,
+    borderRadius: 8,
+    marginBottom: 10,
+  },
+  archivedBannerText: {
+    color: "#374151",
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  errorBanner: {
+    backgroundColor: "#fee2e2",
+    padding: 10,
+    borderRadius: 8,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+  },
+  errorText: {
+    color: "#991b1b",
+    fontSize: 13,
+    flex: 1,
+    marginRight: 8,
+  },
+  errorDismiss: {
+    color: "#991b1b",
+    fontWeight: "700",
+    fontSize: 12,
+  },
+  scrollContent: {
+    paddingBottom: 40,
+    gap: 12,
+  },
+  infoCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 12,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+  },
+  infoLabel: {
+    fontSize: 12,
+    color: "#6b7280",
+  },
+  infoValue: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#111827",
+    marginTop: 2,
+  },
+  mapButton: {
+    backgroundColor: "#1d4ed8",
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+  },
+  mapButtonText: {
+    color: "#ffffff",
+    fontSize: 16,
+    fontWeight: "700",
+  },
+  card: {
+    backgroundColor: "#ffffff",
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+  },
+  sectionTitle: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#374151",
+    marginBottom: 10,
+  },
+  inviteRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  inviteButton: {
+    flex: 1,
+    backgroundColor: "#f3f4f6",
+    borderRadius: 8,
+    paddingVertical: 10,
+    alignItems: "center",
+  },
+  inviteButtonText: {
+    color: "#111827",
+    fontWeight: "600",
+    fontSize: 13,
+  },
+  memberRow: {
+    borderTopWidth: 1,
+    borderTopColor: "#f3f4f6",
+    paddingVertical: 10,
+  },
+  memberTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  colorDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  memberName: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#111827",
+  },
+  badge: {
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  leaderBadge: {
+    backgroundColor: "#dbeafe",
+    color: "#1e40af",
+  },
+  copilotBadge: {
+    backgroundColor: "#f3e8ff",
+    color: "#6b21a8",
+  },
+  unclaimedBadge: {
+    backgroundColor: "#fef3c7",
+    color: "#92400e",
+  },
+  telemetryText: {
+    marginTop: 4,
+    fontSize: 13,
+    color: "#4b5563",
+  },
+  copilotNote: {
+    marginTop: 2,
+    fontSize: 12,
+    color: "#6b21a8",
+  },
+  memberActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 8,
+  },
+  smallBtn: {
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  smallBtnText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#111827",
+  },
+  smallDangerBtn: {
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+    backgroundColor: "#fef2f2",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  smallDangerText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#991b1b",
+  },
+  addSeatRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  seatInput: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 14,
+  },
+  addSeatBtn: {
+    backgroundColor: "#111827",
+    borderRadius: 8,
+    paddingHorizontal: 14,
+    justifyContent: "center",
+  },
+  addSeatBtnText: {
+    color: "#ffffff",
+    fontWeight: "600",
+    fontSize: 14,
+  },
+  leaveButton: {
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+    backgroundColor: "#fef2f2",
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+    marginTop: 8,
+  },
+  leaveButtonText: {
+    color: "#991b1b",
+    fontWeight: "700",
+    fontSize: 15,
+  },
+  disabled: {
+    opacity: 0.45,
+  },
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  qrCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 20,
+    padding: 24,
+    alignItems: "center",
+    width: "100%",
+    maxWidth: 340,
+  },
+  qrTitle: {
+    fontSize: 18,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  qrSubtitle: {
+    fontSize: 14,
+    color: "#6b7280",
+    marginTop: 2,
+    marginBottom: 16,
+  },
+  qrWrapper: {
+    padding: 12,
+    backgroundColor: "#ffffff",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+  },
+  qrUrl: {
+    marginTop: 12,
+    fontSize: 11,
+    color: "#6b7280",
+    textAlign: "center",
+  },
+  closeQrBtn: {
+    marginTop: 16,
+    backgroundColor: "#111827",
+    borderRadius: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 24,
+  },
+  closeQrText: {
+    color: "#ffffff",
+    fontWeight: "600",
+  },
+});

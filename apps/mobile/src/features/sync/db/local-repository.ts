@@ -1,8 +1,12 @@
 import {
+  GroupDTOSchema,
+  GroupLobbyMemberDTOSchema,
   OutboxEventDTOSchema,
   ProfileDTOSchema,
   TripLogDTOSchema,
   VehicleProfileDTOSchema,
+  type GroupDTO,
+  type GroupLobbyMemberDTO,
   type OutboxEventDTO,
   type ProfileDTO,
   type TripLogDTO,
@@ -64,6 +68,37 @@ interface RawOutboxRow {
   updated_at: string;
 }
 
+interface RawGroupRow {
+  id: string;
+  name: string;
+  status: string;
+  created_by: string;
+  leader_id: string;
+  budget_note: string | null;
+  settings: string;
+  created_at: string;
+  updated_at: string;
+}
+
+interface RawGroupMemberRow {
+  id: string;
+  group_id: string;
+  user_id: string | null;
+  vehicle_id: string | null;
+  display_name: string;
+  role: string;
+  claim_status: string;
+  is_copilot: number;
+  marker_color: string;
+  is_hidden_on_map: number;
+  joined_at: string;
+  updated_at: string;
+  vehicle_model_name: string | null;
+  avg_consumption_l_100km: number | null;
+  tank_capacity_l: number | null;
+  initial_fuel_pct: number | null;
+}
+
 function mapProfile(row: RawProfileRow): ProfileDTO {
   return ProfileDTOSchema.parse({
     id: row.id,
@@ -115,6 +150,41 @@ function mapOutboxEvent(row: RawOutboxRow): OutboxEventDTO {
     last_error_code: row.last_error_code,
     created_at: row.created_at,
     updated_at: row.updated_at,
+  });
+}
+
+function mapGroup(row: RawGroupRow): GroupDTO {
+  return GroupDTOSchema.parse({
+    id: row.id,
+    name: row.name,
+    status: row.status,
+    created_by: row.created_by,
+    leader_id: row.leader_id,
+    budget_note: row.budget_note,
+    settings: JSON.parse(row.settings) as Record<string, unknown>,
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  });
+}
+
+function mapGroupLobbyMember(row: RawGroupMemberRow): GroupLobbyMemberDTO {
+  return GroupLobbyMemberDTOSchema.parse({
+    id: row.id,
+    group_id: row.group_id,
+    user_id: row.user_id,
+    vehicle_id: row.vehicle_id,
+    display_name: row.display_name,
+    role: row.role,
+    claim_status: row.claim_status,
+    is_copilot: row.is_copilot === 1,
+    marker_color: row.marker_color,
+    is_hidden_on_map: row.is_hidden_on_map === 1,
+    joined_at: row.joined_at,
+    updated_at: row.updated_at,
+    vehicle_model_name: row.vehicle_model_name,
+    avg_consumption_l_100km: row.avg_consumption_l_100km,
+    tank_capacity_l: row.tank_capacity_l,
+    initial_fuel_pct: row.initial_fuel_pct,
   });
 }
 
@@ -337,9 +407,128 @@ export class LocalRepository {
   async clearPersonalData(): Promise<void> {
     await this.db.withTransactionAsync(async () => {
       await this.db.runAsync("DELETE FROM outbox");
+      await this.db.runAsync("DELETE FROM group_members_cache");
+      await this.db.runAsync("DELETE FROM groups_cache");
       await this.db.runAsync("DELETE FROM trip_logs");
       await this.db.runAsync("DELETE FROM vehicles");
       await this.db.runAsync("DELETE FROM profiles_cache");
     });
+  }
+
+  // --- Groups & Lobby cache (FEAT-003) ---
+
+  async listCachedGroups(): Promise<GroupDTO[]> {
+    const rows = await this.db.getAllAsync<RawGroupRow>(
+      "SELECT * FROM groups_cache ORDER BY updated_at DESC",
+    );
+    return rows.map(mapGroup);
+  }
+
+  async upsertCachedGroup(group: GroupDTO): Promise<void> {
+    const valid = GroupDTOSchema.parse(group);
+    await this.db.runAsync(
+      `INSERT INTO groups_cache (
+        id, name, status, created_by, leader_id, budget_note, settings, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        status = excluded.status,
+        leader_id = excluded.leader_id,
+        budget_note = excluded.budget_note,
+        settings = excluded.settings,
+        updated_at = excluded.updated_at`,
+      [
+        valid.id,
+        valid.name,
+        valid.status,
+        valid.created_by,
+        valid.leader_id,
+        valid.budget_note,
+        JSON.stringify(valid.settings),
+        valid.created_at,
+        valid.updated_at,
+      ],
+    );
+  }
+
+  async replaceCachedGroups(groups: GroupDTO[]): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync("DELETE FROM groups_cache");
+      for (const group of groups) {
+        await this.upsertCachedGroup(group);
+      }
+    });
+  }
+
+  async removeCachedGroup(groupId: string): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [groupId]);
+      await this.db.runAsync("DELETE FROM groups_cache WHERE id = ?", [groupId]);
+    });
+  }
+
+  async listCachedLobbyMembers(groupId: string): Promise<GroupLobbyMemberDTO[]> {
+    const rows = await this.db.getAllAsync<RawGroupMemberRow>(
+      "SELECT * FROM group_members_cache WHERE group_id = ? ORDER BY role DESC, joined_at ASC",
+      [groupId],
+    );
+    return rows.map(mapGroupLobbyMember);
+  }
+
+  async upsertCachedLobbyMember(member: GroupLobbyMemberDTO): Promise<void> {
+    const valid = GroupLobbyMemberDTOSchema.parse(member);
+    await this.db.runAsync(
+      `INSERT INTO group_members_cache (
+        id, group_id, user_id, vehicle_id, display_name, role, claim_status,
+        is_copilot, marker_color, is_hidden_on_map, joined_at, updated_at,
+        vehicle_model_name, avg_consumption_l_100km, tank_capacity_l, initial_fuel_pct
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        user_id = excluded.user_id,
+        vehicle_id = excluded.vehicle_id,
+        display_name = excluded.display_name,
+        role = excluded.role,
+        claim_status = excluded.claim_status,
+        is_copilot = excluded.is_copilot,
+        marker_color = excluded.marker_color,
+        is_hidden_on_map = excluded.is_hidden_on_map,
+        updated_at = excluded.updated_at,
+        vehicle_model_name = excluded.vehicle_model_name,
+        avg_consumption_l_100km = excluded.avg_consumption_l_100km,
+        tank_capacity_l = excluded.tank_capacity_l,
+        initial_fuel_pct = excluded.initial_fuel_pct`,
+      [
+        valid.id,
+        valid.group_id,
+        valid.user_id,
+        valid.vehicle_id,
+        valid.display_name,
+        valid.role,
+        valid.claim_status,
+        valid.is_copilot ? 1 : 0,
+        valid.marker_color,
+        valid.is_hidden_on_map ? 1 : 0,
+        valid.joined_at,
+        valid.updated_at,
+        valid.vehicle_model_name,
+        valid.avg_consumption_l_100km,
+        valid.tank_capacity_l,
+        valid.initial_fuel_pct,
+      ],
+    );
+  }
+
+  async replaceGroupSnapshot(group: GroupDTO, members: GroupLobbyMemberDTO[]): Promise<void> {
+    await this.db.withTransactionAsync(async () => {
+      await this.upsertCachedGroup(group);
+      await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [group.id]);
+      for (const member of members) {
+        await this.upsertCachedLobbyMember(member);
+      }
+    });
+  }
+
+  async removeCachedMember(memberId: string): Promise<void> {
+    await this.db.runAsync("DELETE FROM group_members_cache WHERE id = ?", [memberId]);
   }
 }
