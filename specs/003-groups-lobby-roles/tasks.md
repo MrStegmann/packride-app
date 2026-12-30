@@ -160,7 +160,7 @@
 - [X] T035 [P] Verify no PII, JWT, or raw invite tokens are logged in `apps/mobile/src/features/groups/` and `supabase/functions/group-manage/index.ts` (reusing safe logging conventions)
 - [X] T036 Run `pnpm lint`, `pnpm typecheck`, and `pnpm test:coverage` from repository root and confirm `>= 70%` coverage on `apps/mobile/src/features/groups/` store and utilities
 - [X] T037 Run `supabase db reset`, `supabase test db`, and `deno test supabase/functions/group-manage/` to verify clean migration application, `pgTAP` invariants, and Edge Function contract tests per `quickstart.md`
-- [ ] T038 Execute manual end-to-end verification checklist in `specs/003-groups-lobby-roles/quickstart.md` (offline Home, no Map shortcut, QR + camera-denied fallback, explicit join confirmation, already-member bypass, *"No configurado"*, driving lock, Copilot limit, Leader exit succession/archive)
+- [X] T038 Execute manual end-to-end verification checklist in `specs/003-groups-lobby-roles/quickstart.md` (offline Home, no Map shortcut, QR + camera-denied fallback, explicit join confirmation, already-member bypass, *"No configurado"*, driving lock, Copilot limit, Leader exit succession/archive)
 
 ---
 
