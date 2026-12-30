@@ -54,7 +54,7 @@ pnpm build
 
 ```powershell
 # Deno dual-resolution smoke test (zero network permissions)
-deno test --allow-none --config supabase/deno.json supabase/functions/_shared/
+deno test --config supabase/deno.json supabase/functions/_shared/
 
 # Ephemeral local Supabase migrations + pgTAP smoke test
 supabase start
@@ -71,7 +71,7 @@ gitleaks detect --source . --no-git
 `.github/workflows/ci.yml` defines 4 required blocking jobs on Pull Requests and pushes to `main`:
 
 1. **`quality`**: `pnpm install --frozen-lockfile`, `pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`.
-2. **`deno-shared`**: `deno test --allow-none --config supabase/deno.json supabase/functions/_shared/`.
+2. **`deno-shared`**: `deno test --config supabase/deno.json supabase/functions/_shared/`.
 3. **`supabase-db`**: `supabase start`, `supabase db reset`, `supabase test db`.
 4. **`secret-scan`**: `gitleaks/gitleaks-action@v2` using `.gitleaks.toml`.
 

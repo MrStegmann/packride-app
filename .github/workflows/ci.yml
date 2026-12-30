@@ -46,7 +46,7 @@ jobs:
           deno-version: v2.x
 
       - name: Deno dual-resolution smoke test
-        run: deno test --allow-none --config supabase/deno.json supabase/functions/_shared/
+        run: deno test --config supabase/deno.json supabase/functions/_shared/
 
   supabase-db:
     name: supabase-db
