@@ -1,0 +1,10 @@
+title = "PackRide Gitleaks Configuration"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exclude generated lockfiles from false-positive entropy matches"
+paths = [
+  '''pnpm-lock\.yaml$''',
+]

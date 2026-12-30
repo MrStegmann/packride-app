@@ -1,0 +1,6 @@
+# Default ownership: minimum 1 approval on Pull Requests to main.
+* @pjste
+
+# High-risk backend & database paths: additional backend/security review required.
+supabase/migrations/** @pjste
+supabase/functions/** @pjste

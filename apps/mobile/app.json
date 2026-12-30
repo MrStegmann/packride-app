@@ -1,0 +1,18 @@
+{
+  "expo": {
+    "name": "PackRide",
+    "slug": "packride",
+    "version": "0.0.1",
+    "orientation": "portrait",
+    "scheme": "packride",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "com.packride.app"
+    },
+    "android": {
+      "package": "com.packride.app"
+    },
+    "plugins": []
+  }
+}

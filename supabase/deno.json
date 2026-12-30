@@ -1,0 +1,9 @@
+{
+  "imports": {
+    "@packride/shared-types": "../packages/shared-types/src/index.ts",
+    "@packride/geo-core": "../packages/geo-core/src/index.ts",
+    "@packride/voice-intents": "../packages/voice-intents/src/index.ts",
+    "@packride/vehicle-catalog": "../packages/vehicle-catalog/src/index.ts",
+    "zod": "npm:zod@^3.24.0"
+  }
+}
