@@ -1,7 +1,9 @@
 import { useState } from "react";
 import {
+  Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
   Text,
   TextInput,
@@ -130,7 +132,13 @@ export function AccountSettingsScreen({
   return (
     <ScrollView contentContainerStyle={styles.container}>
       {onBack ? (
-        <Pressable onPress={onBack} style={styles.backButton}>
+        <Pressable
+          onPress={onBack}
+          style={styles.backButton}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+        >
           <Text style={styles.backText}>← Volver</Text>
         </Pressable>
       ) : null}
@@ -298,13 +306,19 @@ export function AccountSettingsScreen({
 const styles = StyleSheet.create({
   container: {
     flexGrow: 1,
-    padding: 24,
+    paddingHorizontal: 24,
+    paddingTop:
+      Platform.OS === "android"
+        ? Math.max(52, (StatusBar.currentHeight ?? 24) + 16)
+        : 52,
+    paddingBottom: 24,
     backgroundColor: "#ffffff",
     gap: 16,
   },
   backButton: {
     alignSelf: "flex-start",
-    paddingVertical: 4,
+    paddingVertical: 8,
+    paddingRight: 12,
   },
   backText: {
     color: "#1d4ed8",

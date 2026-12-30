@@ -228,6 +228,15 @@ export function HomeGroupsScreen({
           <View style={styles.modalCard}>
             <Text style={styles.modalTitle}>Crear nuevo grupo</Text>
 
+            {lastError ? (
+              <View style={styles.errorBanner}>
+                <Text style={styles.errorText}>{lastError.message}</Text>
+                <Pressable onPress={clearError}>
+                  <Text style={styles.errorDismiss}>Cerrar</Text>
+                </Pressable>
+              </View>
+            ) : null}
+
             <Text style={styles.fieldLabel}>Nombre del grupo</Text>
             <TextInput
               style={styles.input}

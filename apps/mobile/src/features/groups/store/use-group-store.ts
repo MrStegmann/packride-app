@@ -82,9 +82,18 @@ function toNormalizedError(error: unknown): NormalizedGroupError {
   if (error instanceof GroupServiceError) {
     return { code: error.code, message: error.message, details: error.details };
   }
+  const message = error instanceof Error ? error.message : "Error inesperado en grupos.";
+  if (/supabaseUrl is required|supabaseKey is required/i.test(message)) {
+    return {
+      code: "VALIDATION_ERROR",
+      message:
+        "El servicio en la nube no está configurado. Define EXPO_PUBLIC_SUPABASE_URL y EXPO_PUBLIC_SUPABASE_ANON_KEY para crear grupos.",
+      details: {},
+    };
+  }
   return {
     code: "VALIDATION_ERROR",
-    message: error instanceof Error ? error.message : "Error inesperado en grupos.",
+    message,
     details: {},
   };
 }

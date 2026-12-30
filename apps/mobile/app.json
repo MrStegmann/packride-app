@@ -33,6 +33,9 @@
         }
       ]
     },
-    "plugins": []
+    "plugins": [
+      "expo-secure-store",
+      "expo-sqlite"
+    ]
   }
 }
