@@ -22,7 +22,7 @@ pnpm --filter @packride/geo-core test:coverage
 pnpm --filter @packride/mobile test:coverage
 
 # 3. Tests de contrato y mocks TB-3 de Edge Functions (routing-proxy, geocoding-proxy, map-tile-proxy)
-deno test --allow-env --allow-net supabase/functions/
+deno test --config supabase/deno.json --allow-env --allow-net supabase/functions/
 
 # 4. Verificación de migración SQL limpia y tests pgTAP/RLS de group_routes
 supabase db reset

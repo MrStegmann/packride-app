@@ -1,4 +1,9 @@
 import {
+  decodePolyline6,
+  encodePolyline6,
+  type LatLng,
+} from "@packride/geo-core";
+import {
   RoutingProxyRequestSchema,
   RoutingProxyResponseSchema,
   type ExclusionKey,
@@ -126,17 +131,48 @@ async function callValhalla(
     };
   };
 
-  const polyline = data.trip?.legs?.[0]?.shape;
+  const legs = data.trip?.legs;
   const lengthKm = data.trip?.summary?.length;
   const timeSec = data.trip?.summary?.time;
 
   if (
-    typeof polyline !== "string" ||
-    polyline.length === 0 ||
+    !Array.isArray(legs) ||
+    legs.length === 0 ||
     typeof lengthKm !== "number" ||
     typeof timeSec !== "number"
   ) {
     throw new Error("Invalid Valhalla response structure");
+  }
+
+  let polyline: string;
+  if (legs.length === 1) {
+    const singleShape = legs[0]?.shape;
+    if (typeof singleShape !== "string" || singleShape.length === 0) {
+      throw new Error("Invalid Valhalla response structure");
+    }
+    polyline = singleShape;
+  } else {
+    const stitchedPoints: LatLng[] = [];
+    for (const leg of legs) {
+      if (typeof leg?.shape !== "string" || leg.shape.length === 0) {
+        throw new Error("Invalid Valhalla response structure");
+      }
+      const legPoints = decodePolyline6(leg.shape);
+      if (legPoints.length === 0) {
+        throw new Error("Invalid Valhalla response structure");
+      }
+      if (stitchedPoints.length === 0) {
+        stitchedPoints.push(...legPoints);
+      } else {
+        const last = stitchedPoints[stitchedPoints.length - 1];
+        const first = legPoints[0];
+        const isDuplicateVertex =
+          Math.round(last.lat * 1e6) === Math.round(first.lat * 1e6) &&
+          Math.round(last.lng * 1e6) === Math.round(first.lng * 1e6);
+        stitchedPoints.push(...(isDuplicateVertex ? legPoints.slice(1) : legPoints));
+      }
+    }
+    polyline = encodePolyline6(stitchedPoints);
   }
 
   return {

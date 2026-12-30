@@ -161,6 +161,12 @@ export default function App() {
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
+  const activeMapGroupLeaderId = useGroupStore((s) =>
+    activeMapGroupId
+      ? (s.groups.find((g) => g.id === activeMapGroupId)?.leader_id ?? null)
+      : null,
+  );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
 
   const handleOpenInviteGroupId = useCallback(
@@ -305,11 +311,8 @@ export default function App() {
       />
     );
   } else if (screen.name === "map") {
-    const activeGroup = useGroupStore
-      .getState()
-      .groups.find((g) => g.id === screen.groupId);
     const isLeader = Boolean(
-      activeGroup && currentUserId && activeGroup.leader_id === currentUserId,
+      activeMapGroupLeaderId && currentUserId && activeMapGroupLeaderId === currentUserId,
     );
     content = (
       <RoutePlanningScreen

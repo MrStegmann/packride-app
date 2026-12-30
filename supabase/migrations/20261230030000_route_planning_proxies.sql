@@ -81,6 +81,11 @@ declare
   v_has_other_active boolean;
 begin
   if tg_op = 'INSERT' then
+    if (select auth.uid()) is not null and not public.is_group_leader(new.group_id) then
+      raise exception 'FORBIDDEN_NOT_LEADER: Only the group leader can create routes.'
+        using errcode = '42501';
+    end if;
+
     if new.status <> 'planning' then
       raise exception 'INVALID_ROUTE_TRANSITION: New routes must start in planning status.'
         using errcode = 'P0001';

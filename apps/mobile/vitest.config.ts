@@ -13,6 +13,8 @@ export default defineConfig({
         "src/features/auth/services/conflict-resolver.ts",
         "src/features/auth/store/use-auth-store.ts",
         "src/features/sync/engine/**/*.ts",
+        "src/features/route-planning/store/**/*.ts",
+        "src/features/route-planning/services/route-proxy-client.ts",
       ],
       exclude: ["src/**/*.{test,spec}.ts", "src/**/__tests__/**"],
       thresholds: {

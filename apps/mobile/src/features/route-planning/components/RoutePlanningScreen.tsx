@@ -30,6 +30,14 @@ function getFallbackStyleUrl(): string | null {
   return `${supabaseUrl.replace(/\/$/, "")}/functions/v1/map-tile-proxy/style`;
 }
 
+function applyAuthorizationHeader(token: string | undefined): void {
+  if (token) {
+    MapLibreGL.addCustomHeader("Authorization", `Bearer ${token}`);
+  } else {
+    MapLibreGL.removeCustomHeader("Authorization");
+  }
+}
+
 export function RoutePlanningScreen({
   groupId,
   currentUserId,
@@ -42,6 +50,14 @@ export function RoutePlanningScreen({
   const [usingFallbackStyle, setUsingFallbackStyle] = useState(false);
   const [menuPoint, setMenuPoint] = useState<RoutePoint | null>(null);
   const fallbackAttemptedRef = useRef(false);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const status = useRouteStore((s) => s.status);
   const options = useRouteStore((s) => s.options);
@@ -78,20 +94,8 @@ export function RoutePlanningScreen({
     }
 
     const client = getSupabaseClient();
-    const applyHeader = (token: string | undefined) => {
-      if (token) {
-        MapLibreGL.addCustomHeader("Authorization", `Bearer ${token}`);
-      } else {
-        MapLibreGL.removeCustomHeader("Authorization");
-      }
-    };
-
-    void client.auth.getSession().then(({ data }) => {
-      applyHeader(data.session?.access_token);
-    });
-
     const { data: authSub } = client.auth.onAuthStateChange((_event, session) => {
-      applyHeader(session?.access_token);
+      applyAuthorizationHeader(session?.access_token);
     });
 
     return () => {
@@ -127,8 +131,24 @@ export function RoutePlanningScreen({
       return;
     }
     fallbackAttemptedRef.current = true;
-    setUsingFallbackStyle(true);
-    setStyleURL(fallbackUrl);
+
+    void (async () => {
+      const client = getSupabaseClient();
+      try {
+        const { data } = await client.auth.getSession();
+        if (!isMountedRef.current) {
+          return;
+        }
+        applyAuthorizationHeader(data.session?.access_token);
+      } catch {
+        if (!isMountedRef.current) {
+          return;
+        }
+        MapLibreGL.removeCustomHeader("Authorization");
+      }
+      setUsingFallbackStyle(true);
+      setStyleURL(fallbackUrl);
+    })();
   };
 
   const handleMapLongPress = (feature: GeoJSON.Feature) => {

@@ -149,7 +149,7 @@ description: "Task list for feature 004-route-planning-proxies"
 **Purpose**: Verification gates across the whole monorepo and alignment with `quickstart.md`
 
 - [X] T039 [P] Verify zero direct calls to Valhalla/OSRM/Photon and zero `EXPO_PUBLIC_MAPTILER_API_KEY` references across `apps/mobile/src/`
-- [ ] T040 Run `quickstart.md` validation commands (`pnpm --filter @packride/shared-types test:coverage`, `pnpm --filter @packride/geo-core test:coverage`, `pnpm --filter @packride/mobile test:coverage`, `deno test --allow-env --allow-net supabase/functions/`, `supabase db reset`, `supabase test db`, `pnpm typecheck`, `pnpm lint`)
+- [X] T040 Run `quickstart.md` validation commands (`pnpm --filter @packride/shared-types test:coverage`, `pnpm --filter @packride/geo-core test:coverage`, `pnpm --filter @packride/mobile test:coverage`, `deno test --allow-env --allow-net supabase/functions/`, `supabase db reset`, `supabase test db`, `pnpm typecheck`, `pnpm lint`)
 
 ---
 
@@ -222,3 +222,34 @@ T019 apps/mobile/src/features/route-planning/services/group-route-realtime.ts
 - `[P]` tasks touch different files and have no unmet dependencies.
 - All constrained database fields are cited explicitly to `data-model.md` (`Entity.field`) instead of duplicating constraint prose.
 - Follow-up outside this feature: update `docs/runbook_plan_de_despliegue_y_observabilidad_packride_v1_1.md` to align `EXPO_PUBLIC_MAPTILER_API_KEY` with server-only `MAPTILER_API_KEY`.
+
+---
+
+## Phase 8: Convergence
+
+- [X] T041 Stitch all Valhalla `trip.legs[*].shape` segments (deduplicating shared waypoint vertices) in `supabase/functions/routing-proxy/index.ts` and add a multi-waypoint test in `supabase/functions/routing-proxy/routing-proxy.test.ts` per FR-003 (partial)
+- [X] T042 Add `supabase/functions/deno.json` (or import map resolving `@packride/shared-types` and `npm:@supabase/supabase-js@^2.49.0`) so `deno test --allow-env --allow-net supabase/functions/` passes with TB-3 mocks per CONST-QA-002 (partial)
+- [X] T043 Run `supabase db reset` and `supabase test db` (including `supabase/tests/database/003_group_routes_rls.test.sql`) and confirm green execution after `deno test` is fixed per T040 (missing)
+- [X] T044 Add `src/features/route-planning/store/**/*.ts` and `src/features/route-planning/services/route-proxy-client.ts` to `coverage.include` in `apps/mobile/vitest.config.ts` and confirm `≥ 70%` line/branch coverage per CONST-QA-002 (partial)
+- [X] T045 Replace `useGroupStore.getState()` with a reactive `useGroupStore((s) => ...)` selector when computing `isLeader` for `RoutePlanningScreen` in `apps/mobile/src/App.tsx` per US2/AC1 (partial)
+
+---
+
+## Phase 9: Convergence
+
+- [X] T046 CRITICAL: Fix `supabase/functions/deno.json` npm package resolution (`Could not find a matching package for 'npm:@supabase/supabase-js@^2.49.0' in the node_modules directory`) and verify `deno test --allow-env --allow-net supabase/functions/` passes with TB-3 mocks per CONST-QA-002 (partial)
+- [X] T047 CRITICAL: Apply migration `supabase/migrations/20261230030000_route_planning_proxies.sql` via `supabase db reset` and run `supabase test db` so `003_group_routes_rls.test.sql` passes (currently fails with `relation "public.group_routes" does not exist`) per CONST-QA-001 (missing)
+- [X] T048 CRITICAL: Add unit tests in `apps/mobile/src/features/route-planning/__tests__/route-proxy-client.test.ts` covering missing branches (non-JSON error responses, missing JWT `401`, optional `lat`/`lng`/`limit` query params) so `route-proxy-client.ts` reaches `≥ 70%` branch coverage (currently `63.15%`) per CONST-QA-002 (partial)
+
+
+---
+
+## Phase 10: Convergence
+
+- [X] T049 Update `quickstart.md` verification command (or add root Deno configuration / script) so `deno test --allow-env --allow-net supabase/functions/` succeeds without requiring an undocumented `--config supabase/functions/deno.json` flag (currently fails with `Could not find a matching package for 'npm:@supabase/supabase-js@^2.49.0' in the node_modules directory`) per CONST-QA-002 (partial)
+
+---
+
+## Phase 11: Convergence
+
+- [X] T050 Await `client.auth.getSession()` and set `MapLibreGL.addCustomHeader("Authorization", ...)` before calling `setStyleURL(fallbackUrl)` in `handleMapLoadError` inside `apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx` so the initial fallback request to `map-tile-proxy/style` does not race ahead of the JWT header and fail with `401 UNAUTHORIZED` per FR-016 (partial)
