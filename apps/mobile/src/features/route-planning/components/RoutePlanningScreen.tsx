@@ -24,6 +24,7 @@ export interface RoutePlanningScreenProps {
   useRouteStore: RouteStoreHook;
   proxyClient: RouteProxyClient;
   onBack(): void;
+  onTripStarted?(routeId: string | null): void;
 }
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213]; // Málaga
@@ -52,6 +53,7 @@ export function RoutePlanningScreen({
   useRouteStore,
   proxyClient,
   onBack,
+  onTripStarted,
 }: RoutePlanningScreenProps) {
   const [styleURL, setStyleURL] = useState(OPENFREEMAP_STYLE_URL);
   const [usingFallbackStyle, setUsingFallbackStyle] = useState(false);
@@ -506,7 +508,14 @@ export function RoutePlanningScreen({
             triggerRecalculate();
           }}
           onStartTrip={() => {
-            void useRouteStore.getState().startTrip();
+            void useRouteStore
+              .getState()
+              .startTrip()
+              .then((ok) => {
+                if (ok) {
+                  onTripStarted?.(useRouteStore.getState().routeId);
+                }
+              });
           }}
         />
       </View>

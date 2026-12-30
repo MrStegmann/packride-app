@@ -453,6 +453,7 @@ export default function App() {
         groupId={screen.groupId}
         currentUserId={currentUserId}
         useGroupStore={useGroupStore}
+        isTripActive={isTripActive && activeDrivingGroupId === screen.groupId}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
           const member = useGroupStore
@@ -463,6 +464,9 @@ export default function App() {
             groupId,
             userMarkerColor: member?.marker_color ?? null,
           });
+        }}
+        onResumeDriving={(groupId) => {
+          setScreen({ name: "driving", groupId });
         }}
       />
     );
@@ -479,6 +483,13 @@ export default function App() {
         useRouteStore={useRouteStore}
         proxyClient={routeProxyClient}
         onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
+        onTripStarted={(routeId) => {
+          useDrivingStore.getState().startTrip({
+            groupId: screen.groupId,
+            routeId: routeId ?? activeRouteId,
+          });
+          setScreen({ name: "driving", groupId: screen.groupId });
+        }}
       />
     );
   } else if (screen.name === "driving") {
@@ -506,9 +517,6 @@ export default function App() {
       />
     );
   }
-
-  // Silence unused warning when trip hasn't been started via route screen yet.
-  void activeRouteId;
 
   return (
     <View style={styles.root}>

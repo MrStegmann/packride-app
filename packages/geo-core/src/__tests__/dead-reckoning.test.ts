@@ -104,6 +104,23 @@ describe("dead-reckoning", () => {
     expect(frozen300.point).toEqual(frozen120.point);
   });
 
+  it("clamps progressSM to total polyline length when projected distance exceeds the route", () => {
+    const totalLength = cum[cum.length - 1]!;
+    const result = stepDeadReckoning({
+      elapsedWithoutSignalMs: 120_000,
+      lastProgressSM: totalLength - 50,
+      lastLatLng: route[1]!,
+      lastHeadingDeg: 0,
+      referenceSpeedKmh: 90, // 25 m/s -> +3000 m
+      polylinePoints: route,
+      cumulativeDistances: cum,
+    });
+
+    expect(result.mode).toBe("frozen_no_signal");
+    expect(result.progressSM).toBeCloseTo(totalLength, 4);
+    expect(result.point).toEqual(route[1]);
+  });
+
   it("interpolates recovery position smoothly with ease-out", () => {
     const from = { lat: 36.5, lng: -4.6 };
     const to = { lat: 36.51, lng: -4.61 };

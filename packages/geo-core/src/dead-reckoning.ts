@@ -1,4 +1,7 @@
-import { pointAtDistanceOnPolyline } from "./linear-referencing.ts";
+import {
+  computeCumulativeDistances,
+  pointAtDistanceOnPolyline,
+} from "./linear-referencing.ts";
 import type { LatLng } from "./polyline.ts";
 
 export const DEAD_RECKONING_DEFAULTS = {
@@ -120,17 +123,25 @@ export function stepDeadReckoning(input: DeadReckoningStepInput): DeadReckoningR
     };
   }
 
+  const cum =
+    input.cumulativeDistances &&
+    input.cumulativeDistances.length === input.polylinePoints.length
+      ? input.cumulativeDistances
+      : computeCumulativeDistances(input.polylinePoints);
+  const totalLength = cum[cum.length - 1] ?? 0;
+  const clampedProgressSM = Math.min(projectedSM, totalLength);
+
   const resolved = pointAtDistanceOnPolyline(
-    projectedSM,
+    clampedProgressSM,
     input.polylinePoints,
-    input.cumulativeDistances,
+    cum,
   );
 
   return {
     mode,
     point: resolved.point,
     headingDeg: resolved.headingDeg,
-    progressSM: projectedSM,
+    progressSM: clampedProgressSM,
     isEstimated: true,
   };
 }

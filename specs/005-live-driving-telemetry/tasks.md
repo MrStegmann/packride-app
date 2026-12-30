@@ -171,7 +171,7 @@ description: "Task list for feature 005-live-driving-telemetry implementation"
 - [X] T039 Exportar todas las funciones y tipos públicos nuevos (`linear-referencing`, `driving-state`, `telemetry-math`, `group-visibility`, `dead-reckoning`) desde `packages/geo-core/src/index.ts` (depende de T012, T016, T024, T030, T031)
 - [X] T040 [P] Verificar sincronía y ejecución de `pnpm turbo typecheck lint` sin errores en los paquetes afectados (`@packride/shared-types`, `@packride/geo-core`, `@packride/mobile`) (depende de T037, T038, T039)
 - [X] T041 [P] Ejecutar suites y cobertura obligatoria: `pnpm --filter @packride/shared-types test`, `pnpm --filter @packride/geo-core test:coverage` (`≥ 85%`) y `pnpm --filter @packride/mobile test:coverage` (`≥ 70%`) corrigiendo cualquier brecha de cobertura o test fallido (depende de T009, T013, T015, T019, T023, T028, T029, T035, T039)
-- [ ] T042 Ejecutar `npx supabase db reset; npx supabase test db` para validar aplicación limpia de la migración `20261230040000_telemetry_realtime_rls.sql` y pasar los tests `pgTAP` de `realtime.messages` (depende de T010, T011)
+- [X] T042 Ejecutar `npx supabase db reset; npx supabase test db` para validar aplicación limpia de la migración `20261230040000_telemetry_realtime_rls.sql` y pasar los tests `pgTAP` de `realtime.messages` (depende de T010, T011)
 - [X] T043 Revisar y ejecutar los puntos aplicables de `specs/005-live-driving-telemetry/quickstart.md` documentando el resultado de validación de extremo a extremo
 
 ---
@@ -253,3 +253,21 @@ Task: "T031 [P] [US4] Implementar packages/geo-core/src/dead-reckoning.ts"
 - **Cero escrituras GPS en PostgreSQL** (`CONST-ARCH-004`): únicamente la migración RLS sobre `realtime.messages`.
 - Los PRs que incluyan `supabase/migrations/20261230040000_telemetry_realtime_rls.sql` requieren revisión adicional de seguridad/backend (`CONST-QA-003`).
 - Al finalizar, confirmar cero coordenadas GPS en logs (`safe-logger.ts`) y cobertura mínima obligatoria (`CONST-QA-002`).
+
+## Phase 9: Convergence
+
+- [X] T044 Conectar la transición hacia `DrivingScreen` (`P-06`) y la llamada a `useDrivingStore.getState().startTrip({ groupId, routeId })` desde `apps/mobile/src/App.tsx` (al iniciar viaje en `RoutePlanningScreen.tsx` y al reentrar desde `GroupLobbyScreen.tsx` si `isTripActive === true`) per FR-015 / US1 / US5 (missing)
+- [X] T045 Añadir soporte real de *Foreground Service* Android y tarea de ubicación en segundo plano (`startLocationUpdatesAsync` con `foregroundService`) en `apps/mobile/src/features/driving/services/location-service.ts` para mantener el muestreo adaptativo con pantalla bloqueada o app en segundo plano per FR-001 (partial)
+- [X] T046 Blindar el cast UUID en `supabase/migrations/20261230040000_telemetry_realtime_rls.sql` usando `CASE WHEN realtime.topic() ~ '...' THEN public.is_group_member(split_part(realtime.topic(), ':', 2)::uuid) ELSE false END` y ejecutar `npx supabase db reset; npx supabase test db` (`T042`) para verificar `pgTAP` y `0` escrituras persistentes GPS per FR-007 / SC-001 / CONST-SEC-002 (partial)
+- [X] T047 Sustituir los marcadores `CircleLayer` por iconografía fija de motocicleta rotada por `headingDeg` en `apps/mobile/src/features/driving/components/DrivingScreen.tsx` y corregir `circleTranslate` para pasar el vector `[offsetX, offsetY]` (en lugar del escalar `offsetX`) per FR-011 / US3/AC3 (partial)
+- [X] T048 Conservar el último `ownProgressSM` conocido (en lugar de reiniciarlo a `0`) cuando `location?.coords` sea nulo durante una pérdida temporal de GPS en `apps/mobile/src/features/driving/services/location-service.ts` per FR-003 (partial)
+
+## Phase 10: Convergence
+
+- [X] T049 Añadir `expo-task-manager` en `apps/mobile/package.json` y registrar la tarea de fondo `TaskManager.defineTask(BACKGROUND_LOCATION_TASK_NAME, ...)` invocando `dispatchBackgroundLocations` al arrancar la app (`apps/mobile/index.ts` o módulo importado en `apps/mobile/src/App.tsx`) para que `Location.startLocationUpdatesAsync` funcione en Android/iOS en segundo plano per FR-001 (partial)
+- [X] T050 Registrar `moto-marker.png` como imagen SDF (`sdf: true`) en `MapLibreGL.Images` dentro de `apps/mobile/src/features/driving/components/DrivingScreen.tsx` (o proveer variantes/tinte SDF) para que `iconColor: ["get", "markerColor"]` coloree cada motocicleta con la paleta fija de 9 colores de PackRide per FR-011 / US3/AC3 (partial)
+- [X] T051 Acotar `progressSM` en el retorno de `stepDeadReckoning` (`packages/geo-core/src/dead-reckoning.ts`) a la longitud total de la polilínea cuando `projectedSM` exceda `totalLength`, evitando desfases en `s_lider - s_ultimo` y en el *culling* trasero per FR-014 / FR-012 (partial)
+
+## Phase 11: Convergence
+
+- [X] T052 Incluir `src/features/driving/store/use-driving-store.ts` (y `src/features/driving/services/telemetry-map-controller.ts`) en `coverage.include` de `apps/mobile/vitest.config.ts` y ejecutar `pnpm --filter @packride/mobile test:coverage` para medir y exigir el umbral obligatorio `≥ 70%` en líneas y ramas sobre `useDrivingStore` per CONST-QA-002 (partial)

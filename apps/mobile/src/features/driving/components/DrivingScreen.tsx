@@ -30,6 +30,9 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 };
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
+const MOTO_MARKER_IMAGE_NAME = "moto-marker";
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const MOTO_MARKER_ASSET = require("../../../../assets/moto-marker.png") as number;
 
 function computeAutoZoomForSpeed(speedKmh: number): number {
   if (speedKmh > 100) return 14.2;
@@ -177,6 +180,15 @@ export function DrivingScreen({
           }}
         />
 
+        <MapLibreGL.Images
+          images={{
+            [MOTO_MARKER_IMAGE_NAME]: {
+              source: MOTO_MARKER_ASSET,
+              sdf: true,
+            },
+          }}
+        />
+
         {/* Active route polyline */}
         <MapLibreGL.ShapeSource id="driving-route-source" shape={routeGeoJson}>
           <MapLibreGL.LineLayer
@@ -198,15 +210,29 @@ export function DrivingScreen({
           shape={EMPTY_GEOJSON}
         >
           <MapLibreGL.CircleLayer
-            id="telemetry-peers-circles"
+            id="telemetry-peers-halo"
             style={{
-              circleRadius: 10,
+              circleRadius: 14,
               circleColor: ["get", "markerColor"],
-              circleOpacity: ["get", "opacity"],
-              circleStrokeWidth: 2,
+              circleOpacity: 0.2,
+              circleStrokeWidth: 1.5,
               circleStrokeColor: "#FFFFFF",
               circleStrokeOpacity: ["get", "opacity"],
-              circleTranslate: ["get", "offsetX"],
+              circleTranslate: ["get", "translate"],
+            }}
+          />
+          <MapLibreGL.SymbolLayer
+            id="telemetry-peers-icons"
+            style={{
+              iconImage: MOTO_MARKER_IMAGE_NAME,
+              iconSize: 0.42,
+              iconColor: ["get", "markerColor"],
+              iconOpacity: ["get", "opacity"],
+              iconRotate: ["get", "headingDeg"],
+              iconRotationAlignment: "map",
+              iconAllowOverlap: true,
+              iconIgnorePlacement: true,
+              iconTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -224,6 +250,7 @@ export function DrivingScreen({
               textHaloColor: "rgba(15, 23, 42, 0.85)",
               textHaloWidth: 1.5,
               textAllowOverlap: true,
+              textTranslate: ["get", "translate"],
             }}
           />
         </MapLibreGL.ShapeSource>
@@ -237,21 +264,26 @@ export function DrivingScreen({
           <MapLibreGL.CircleLayer
             id="telemetry-leader-halo"
             style={{
-              circleRadius: 18,
+              circleRadius: 19,
               circleColor: "#FACC15",
               circleOpacity: 0.35,
               circleStrokeWidth: 2,
               circleStrokeColor: "#FACC15",
+              circleTranslate: ["get", "translate"],
             }}
           />
-          <MapLibreGL.CircleLayer
-            id="telemetry-leader-core"
+          <MapLibreGL.SymbolLayer
+            id="telemetry-leader-icon"
             style={{
-              circleRadius: 11,
-              circleColor: ["get", "markerColor"],
-              circleOpacity: ["get", "opacity"],
-              circleStrokeWidth: 2.5,
-              circleStrokeColor: "#FACC15",
+              iconImage: MOTO_MARKER_IMAGE_NAME,
+              iconSize: 0.52,
+              iconColor: ["get", "markerColor"],
+              iconOpacity: ["get", "opacity"],
+              iconRotate: ["get", "headingDeg"],
+              iconRotationAlignment: "map",
+              iconAllowOverlap: true,
+              iconIgnorePlacement: true,
+              iconTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -269,6 +301,7 @@ export function DrivingScreen({
               textHaloColor: "rgba(15, 23, 42, 0.9)",
               textHaloWidth: 1.5,
               textAllowOverlap: true,
+              textTranslate: ["get", "translate"],
             }}
           />
         </MapLibreGL.ShapeSource>
@@ -282,19 +315,26 @@ export function DrivingScreen({
           <MapLibreGL.CircleLayer
             id="telemetry-self-halo"
             style={{
-              circleRadius: 16,
+              circleRadius: 18,
               circleColor: "#38BDF8",
               circleOpacity: 0.28,
+              circleStrokeWidth: 2,
+              circleStrokeColor: "#FFFFFF",
+              circleTranslate: [0, 0],
             }}
           />
-          <MapLibreGL.CircleLayer
-            id="telemetry-self-core"
+          <MapLibreGL.SymbolLayer
+            id="telemetry-self-icon"
             style={{
-              circleRadius: 12,
-              circleColor: ["get", "markerColor"],
-              circleOpacity: 1,
-              circleStrokeWidth: 3,
-              circleStrokeColor: "#FFFFFF",
+              iconImage: MOTO_MARKER_IMAGE_NAME,
+              iconSize: 0.55,
+              iconColor: ["get", "markerColor"],
+              iconOpacity: 1,
+              iconRotate: ["get", "headingDeg"],
+              iconRotationAlignment: "map",
+              iconAllowOverlap: true,
+              iconIgnorePlacement: true,
+              iconTranslate: [0, 0],
             }}
           />
         </MapLibreGL.ShapeSource>

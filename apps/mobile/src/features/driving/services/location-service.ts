@@ -50,17 +50,35 @@ export interface LocationServiceStartOptions {
   callbacks: LocationServiceCallbacks;
 }
 
+export const BACKGROUND_LOCATION_TASK_NAME = "PACKRIDE_BACKGROUND_LOCATION_TASK";
+
+const activeBackgroundHandlers = new Set<(location: Location.LocationObject | null) => void>();
+
+/**
+ * Dispatches location updates received from an OS background task (`TaskManager.defineTask`)
+ * to active `LocationService` instances.
+ */
+export function dispatchBackgroundLocations(locations: readonly Location.LocationObject[]) {
+  const latest = locations[locations.length - 1] ?? null;
+  for (const handler of activeBackgroundHandlers) {
+    handler(latest);
+  }
+}
+
 /**
  * Adaptive foreground/background GNSS service (`expo-location`) with driving hysteresis
  * (`FR-001`–`FR-003`), dynamic interval switching (`2 s / 5 s / 30 s`), polyline projection `s`,
- * safe retention on GPS loss, and defensive permission handling (`FR-016`).
+ * safe retention on GPS loss, Android Foreground Service (`startLocationUpdatesAsync`),
+ * and defensive permission handling (`FR-016`).
  */
 export class LocationService {
   private subscription: Location.LocationSubscription | null = null;
+  private isUsingBackgroundUpdates = false;
   private isRunning = false;
   private currentIntervalMs: AdaptiveSamplingIntervalMs = TELEMETRY_DEFAULTS.stoppedIntervalMs;
   private hysteresisState: DrivingHysteresisState = createInitialDrivingHysteresisState();
   private smoothedGnss: SmoothedGnssState | null = null;
+  private lastProgressSM = 0;
   private seq = 0;
 
   private memberId: string | null = null;
@@ -69,6 +87,10 @@ export class LocationService {
   private estimatedRangeKm: number | null = null;
   private roadMeta: LocationSampleMeta | undefined;
   private callbacks: LocationServiceCallbacks | null = null;
+
+  private readonly backgroundHandler = (location: Location.LocationObject | null) => {
+    this.handleLocationSample(location);
+  };
 
   public async checkAndRequestPermission(): Promise<GpsPermissionStatus> {
     try {
@@ -87,6 +109,23 @@ export class LocationService {
     }
   }
 
+  private async hasBackgroundPermission(): Promise<boolean> {
+    try {
+      const current = await Location.getBackgroundPermissionsAsync();
+      if (current.granted) {
+        return true;
+      }
+      if (!current.canAskAgain) {
+        return false;
+      }
+      const requested = await Location.requestBackgroundPermissionsAsync();
+      return requested.granted;
+    } catch {
+      safeLogger.warn("gps_background_permission_check_failed");
+      return false;
+    }
+  }
+
   public async start(options: LocationServiceStartOptions): Promise<boolean> {
     this.stop();
 
@@ -98,6 +137,7 @@ export class LocationService {
     this.callbacks = options.callbacks;
     this.hysteresisState = createInitialDrivingHysteresisState();
     this.smoothedGnss = null;
+    this.lastProgressSM = 0;
     this.seq = 0;
     this.currentIntervalMs = TELEMETRY_DEFAULTS.stoppedIntervalMs;
 
@@ -122,6 +162,7 @@ export class LocationService {
 
   public stop() {
     this.isRunning = false;
+    activeBackgroundHandlers.delete(this.backgroundHandler);
     if (this.subscription) {
       try {
         this.subscription.remove();
@@ -129,6 +170,12 @@ export class LocationService {
         // Ignore teardown errors if OS revoked location permissions.
       }
       this.subscription = null;
+    }
+    if (this.isUsingBackgroundUpdates) {
+      this.isUsingBackgroundUpdates = false;
+      void Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK_NAME).catch(() => {
+        // Ignore teardown errors if task is not active or permissions were revoked.
+      });
     }
   }
 
@@ -146,13 +193,48 @@ export class LocationService {
       this.subscription = null;
     }
 
+    const accuracy =
+      intervalMs === TELEMETRY_DEFAULTS.stoppedIntervalMs
+        ? Location.Accuracy.Balanced
+        : Location.Accuracy.BestForNavigation;
+
+    const canRunInBackground = await this.hasBackgroundPermission();
+    if (!this.isRunning) {
+      return;
+    }
+
+    if (canRunInBackground) {
+      try {
+        activeBackgroundHandlers.add(this.backgroundHandler);
+        await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK_NAME, {
+          accuracy,
+          timeInterval: intervalMs,
+          distanceInterval: 0,
+          showsBackgroundLocationIndicator: true,
+          pausesUpdatesAutomatically: false,
+          foregroundService: {
+            notificationTitle: "PackRide en ruta",
+            notificationBody:
+              "Manteniendo la telemetría del grupo activa mientras el viaje está en curso.",
+            notificationColor: "#2563EB",
+          },
+        });
+        this.isUsingBackgroundUpdates = true;
+        safeLogger.info("gps_foreground_service_attached", { interval_ms: intervalMs });
+        return;
+      } catch {
+        activeBackgroundHandlers.delete(this.backgroundHandler);
+        this.isUsingBackgroundUpdates = false;
+        safeLogger.warn("gps_foreground_service_fallback_watch", {
+          interval_ms: intervalMs,
+        });
+      }
+    }
+
     try {
       this.subscription = await Location.watchPositionAsync(
         {
-          accuracy:
-            intervalMs === TELEMETRY_DEFAULTS.stoppedIntervalMs
-              ? Location.Accuracy.Balanced
-              : Location.Accuracy.BestForNavigation,
+          accuracy,
           timeInterval: intervalMs,
           distanceInterval: 0,
         },
@@ -193,7 +275,7 @@ export class LocationService {
         currentSpeedKmh: Math.round(this.smoothedGnss?.speedKmh ?? 0),
         speedLimitKmh: this.resolveSpeedLimitKmh(),
         isSpeeding: false,
-        ownProgressSM: 0,
+        ownProgressSM: this.lastProgressSM,
         ownSeq: this.seq,
       });
       return;
@@ -216,6 +298,7 @@ export class LocationService {
       this.routePolyline,
       this.cumulativeDistances,
     );
+    this.lastProgressSM = projection.sMeters;
 
     const speedLimitKmh = this.resolveSpeedLimitKmh();
     const speeding = isSpeeding(

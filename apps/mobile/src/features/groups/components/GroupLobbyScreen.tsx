@@ -24,8 +24,10 @@ export interface GroupLobbyScreenProps {
   groupId: string;
   currentUserId: string | null;
   useGroupStore: UseBoundStore<StoreApi<GroupStoreState>>;
+  isTripActive?: boolean;
   onBack: () => void;
   onOpenMap: (groupId: string) => void;
+  onResumeDriving?: (groupId: string) => void;
 }
 
 /**
@@ -44,8 +46,10 @@ export function GroupLobbyScreen({
   groupId,
   currentUserId,
   useGroupStore,
+  isTripActive = false,
   onBack,
   onOpenMap,
+  onResumeDriving,
 }: GroupLobbyScreenProps) {
   const activeGroup = useGroupStore((s) => s.activeGroup);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
@@ -275,6 +279,16 @@ export function GroupLobbyScreen({
         ) : null}
 
         {/* Primary Map entry point — only accessible from Lobby (FR-001, FR-011) */}
+        {isTripActive && onResumeDriving ? (
+          <Pressable
+            style={styles.resumeDrivingButton}
+            onPress={() => onResumeDriving(groupId)}
+            accessibilityRole="button"
+          >
+            <Text style={styles.mapButtonText}>Volver a conducción</Text>
+          </Pressable>
+        ) : null}
+
         <Pressable
           style={styles.mapButton}
           onPress={() => onOpenMap(groupId)}
@@ -632,6 +646,12 @@ const styles = StyleSheet.create({
   },
   mapButton: {
     backgroundColor: "#1d4ed8",
+    borderRadius: 12,
+    paddingVertical: 14,
+    alignItems: "center",
+  },
+  resumeDrivingButton: {
+    backgroundColor: "#15803d",
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: "center",

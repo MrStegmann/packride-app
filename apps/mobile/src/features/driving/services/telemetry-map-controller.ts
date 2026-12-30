@@ -59,6 +59,7 @@ export interface TelemetryPointFeature {
     opacity: number;
     offsetX: number;
     offsetY: number;
+    translate: [number, number];
     connectivityState: "online" | "dead_reckoning" | "frozen_no_signal";
     statusLabel: string;
     isOffRoute: boolean;
@@ -438,6 +439,7 @@ export class TelemetryMapController {
               opacity: 1,
               offsetX: 0,
               offsetY: 0,
+              translate: [0, 0],
               connectivityState: "online",
               statusLabel: "",
               isOffRoute: selfTrack.lastRealFrame.is_off_route,
@@ -470,6 +472,7 @@ export class TelemetryMapController {
           opacity: effectiveOpacity,
           offsetX,
           offsetY,
+          translate: [offsetX, offsetY],
           connectivityState: track.connectivityState,
           statusLabel: statusLabelFor(track.connectivityState),
           isOffRoute: track.isOffRoute,
