@@ -4,6 +4,7 @@ import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, View } from "react-native";
+import { decodePolyline6, type LatLng } from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
@@ -12,6 +13,11 @@ import {
   isSupabaseConfigured,
 } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
+import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
+import { LocationService } from "./features/driving/services/location-service.ts";
+import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
+import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
+import { useDrivingStore } from "./features/driving/store/use-driving-store.ts";
 import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
 import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
 import { JoinConfirmationModal } from "./features/groups/components/JoinConfirmationModal.tsx";
@@ -106,6 +112,14 @@ const groupRealtimeManager = createSupabaseGroupRealtimeManager();
 const routeProxyClient = createSupabaseRouteProxyClient();
 const groupRouteService = createSupabaseGroupRouteService();
 const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
+const locationService = new LocationService();
+const telemetryChannel = createSupabaseTelemetryChannel(() => getSupabaseClient());
+const telemetryMapController = new TelemetryMapController({
+  selfMemberId: null,
+  onLaggingAlertChange: (alert) => {
+    useDrivingStore.getState().setLaggingAlert(alert);
+  },
+});
 
 const syncEngine = new SyncEngine({
   localRepo,
@@ -150,7 +164,8 @@ type Screen =
   | { name: "settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
-  | { name: "map"; groupId: string; userMarkerColor: string | null };
+  | { name: "map"; groupId: string; userMarkerColor: string | null }
+  | { name: "driving"; groupId: string };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -164,6 +179,15 @@ export default function App() {
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const groups = useGroupStore((s) => s.groups);
+  const activeRoutePolyline = useRouteStore((s) => s.polyline);
+  const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
+  const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
+  const activeRouteId = useRouteStore((s) => s.routeId);
+  const isTripActive = useDrivingStore((s) => s.isTripActive);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+
   const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
   const activeMapGroupLeaderId = useGroupStore((s) =>
     activeMapGroupId
@@ -171,6 +195,102 @@ export default function App() {
       : null,
   );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
+
+  // Keep member directory & route polyline synchronized with the imperative telemetry controller.
+  useEffect(() => {
+    const decoded: LatLng[] = activeRoutePolyline
+      ? decodePolyline6(activeRoutePolyline)
+      : [];
+    telemetryMapController.setRoutePolyline(decoded, {
+      distanceM: activeRouteDistanceM,
+      etaSec: activeRouteEtaSec,
+    });
+    locationService.updateRoute(decoded);
+  }, [activeRoutePolyline, activeRouteDistanceM, activeRouteEtaSec]);
+
+  useEffect(() => {
+    const selfMember = lobbyMembers.find((m) => m.user_id === currentUserId);
+    telemetryMapController.setSelfMemberId(selfMember?.id ?? null);
+    telemetryMapController.setMemberDirectory(
+      lobbyMembers.map((m) => ({
+        memberId: m.id,
+        displayName: m.display_name,
+        role: m.role,
+        isCopilot: m.is_copilot,
+        isHiddenOnMap: m.is_hidden_on_map,
+        markerColor: m.marker_color,
+      })),
+    );
+    const activeGroup = groups.find((g) => g.id === activeDrivingGroupId);
+    if (activeGroup?.settings) {
+      telemetryMapController.setGroupSettings({
+        peerOpacity: activeGroup.settings.peer_marker_opacity,
+        laggingThresholdKm: activeGroup.settings.lagging_threshold_km,
+        laggingThresholdMin: activeGroup.settings.lagging_threshold_min,
+      });
+    }
+  }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId]);
+
+  // Persistent lifecycle: GPS & Broadcast telemetry stay alive when navigating back to Lobby (FR-015).
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      locationService.stop();
+      telemetryChannel.unsubscribe();
+      telemetryMapController.clear();
+      return;
+    }
+
+    const selfMember = useGroupStore
+      .getState()
+      .lobbyMembers.find((m) => m.user_id === currentUserId);
+    const decoded: LatLng[] = useRouteStore.getState().polyline
+      ? decodePolyline6(useRouteStore.getState().polyline!)
+      : [];
+
+    const unsubChannel = isSupabaseConfigured()
+      ? telemetryChannel.subscribe(activeDrivingGroupId, {
+          onFrame: (frame) => {
+            telemetryMapController.ingestFrame(frame);
+          },
+          onStatusChange: (connected) => {
+            useDrivingStore.getState().setChannelConnected(connected);
+          },
+        })
+      : () => undefined;
+
+    if (selfMember) {
+      void locationService.start({
+        memberId: selfMember.id,
+        routePolyline: decoded,
+        callbacks: {
+          onFrame: (frame) => {
+            telemetryMapController.ingestFrame(frame);
+            void telemetryChannel.sendFrame(frame);
+          },
+          onHudUpdate: (hud) => {
+            const store = useDrivingStore.getState();
+            store.setIsDriving(hud.isDriving);
+            store.setSamplingIntervalMs(hud.samplingIntervalMs);
+            store.setHudTelemetry({
+              currentSpeedKmh: hud.currentSpeedKmh,
+              speedLimitKmh: hud.speedLimitKmh,
+              isSpeeding: hud.isSpeeding,
+              ownProgressSM: hud.ownProgressSM,
+            });
+            store.setOwnSeq(hud.ownSeq);
+          },
+          onPermissionChange: (status) => {
+            useDrivingStore.getState().setGpsPermissionStatus(status);
+          },
+        },
+      });
+    }
+
+    return () => {
+      locationService.stop();
+      unsubChannel();
+    };
+  }, [isTripActive, activeDrivingGroupId, currentUserId]);
 
   const handleOpenInviteGroupId = useCallback(
     async (groupId: string) => {
@@ -361,7 +481,34 @@ export default function App() {
         onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
       />
     );
+  } else if (screen.name === "driving") {
+    const drivingGroup = groups.find((g) => g.id === screen.groupId);
+    const isLeader = Boolean(
+      drivingGroup?.leader_id && currentUserId && drivingGroup.leader_id === currentUserId,
+    );
+    const decodedRoute: LatLng[] = activeRoutePolyline
+      ? decodePolyline6(activeRoutePolyline)
+      : [];
+    content = (
+      <DrivingScreen
+        routePolyline={decodedRoute}
+        controller={telemetryMapController}
+        useDrivingStore={useDrivingStore}
+        isLeader={isLeader}
+        onBackToLobby={() => {
+          // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
+          setScreen({ name: "lobby", groupId: screen.groupId });
+        }}
+        onEndTrip={() => {
+          useDrivingStore.getState().endTrip();
+          setScreen({ name: "lobby", groupId: screen.groupId });
+        }}
+      />
+    );
   }
+
+  // Silence unused warning when trip hasn't been started via route screen yet.
+  void activeRouteId;
 
   return (
     <View style={styles.root}>

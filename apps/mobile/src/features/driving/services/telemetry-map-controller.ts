@@ -1,0 +1,527 @@
+import {
+  computeAntiOverlapOffsets,
+  computeCumulativeDistances,
+  computeDeadReckoningReferenceSpeedKmh,
+  computeLaggingAlert,
+  filterVisiblePeers,
+  interpolateRecoveryPosition,
+  shouldAcceptTelemetryFrame,
+  stepDeadReckoning,
+  type LatLng,
+} from "@packride/geo-core";
+import {
+  TELEMETRY_DEFAULTS,
+  TelemetryFrameDTOSchema,
+  type TelemetryFrameDTO,
+} from "@packride/shared-types";
+import { safeLogger } from "../../../shared/safe-logger.ts";
+import type { LaggingAlert } from "../store/use-driving-store.ts";
+
+export interface MemberMetadata {
+  memberId: string;
+  displayName: string;
+  role: "leader" | "member";
+  isCopilot: boolean;
+  isHiddenOnMap: boolean;
+  markerColor: string;
+}
+
+export interface LiveMemberTrack extends MemberMetadata {
+  lastSeq: number;
+  lastRealFrame: TelemetryFrameDTO;
+  lastReceivedAtMs: number;
+  displayLat: number;
+  displayLng: number;
+  displayHeadingDeg: number;
+  displayProgressSM: number;
+  connectivityState: "online" | "dead_reckoning" | "frozen_no_signal";
+  stoppedSinceMs: number | null;
+  recoveryTransition: {
+    fromLat: number;
+    fromLng: number;
+    startedAtMs: number;
+    durationMs: number;
+  } | null;
+}
+
+export interface TelemetryPointFeature {
+  type: "Feature";
+  geometry: {
+    type: "Point";
+    coordinates: [number, number];
+  };
+  properties: {
+    memberId: string;
+    displayName: string;
+    role: "leader" | "member";
+    markerColor: string;
+    headingDeg: number;
+    opacity: number;
+    offsetX: number;
+    offsetY: number;
+    connectivityState: "online" | "dead_reckoning" | "frozen_no_signal";
+    statusLabel: string;
+    isOffRoute: boolean;
+  };
+}
+
+export interface TelemetryFeatureCollection {
+  type: "FeatureCollection";
+  features: TelemetryPointFeature[];
+}
+
+export interface RenderedTelemetryLayers {
+  self: TelemetryFeatureCollection;
+  leader: TelemetryFeatureCollection;
+  peers: TelemetryFeatureCollection;
+}
+
+export interface TelemetryMapControllerOptions {
+  selfMemberId: string | null;
+  peerOpacity?: number;
+  laggingThresholdKm?: number;
+  laggingThresholdMin?: number;
+  routePolyline?: readonly LatLng[];
+  routeDistanceM?: number | null;
+  routeEtaSec?: number | null;
+  onRenderLayers?: (layers: RenderedTelemetryLayers) => void;
+  onLaggingAlertChange?: (alert: LaggingAlert | null) => void;
+  scheduleFrame?: (cb: () => void) => void;
+  now?: () => number;
+}
+
+const EMPTY_COLLECTION: TelemetryFeatureCollection = {
+  type: "FeatureCollection",
+  features: [],
+};
+
+const STOPPED_SPEED_THRESHOLD_KMH = 5;
+
+function statusLabelFor(
+  state: "online" | "dead_reckoning" | "frozen_no_signal",
+): string {
+  if (state === "dead_reckoning") {
+    return "Posición estimada (Sin señal)";
+  }
+  if (state === "frozen_no_signal") {
+    return "Sin señal";
+  }
+  return "";
+}
+
+/**
+ * Imperative high-frequency telemetry controller kept completely outside React render state
+ * (`CONST-ARCH-002`). Maintains `Map<string, LiveMemberTrack>`, monotonic `lastSeqByMember`,
+ * Dead Reckoning progression, smooth reconnect interpolation, forward-only culling, and
+ * emits GeoJSON FeatureCollections throttled to one animation frame.
+ */
+export class TelemetryMapController {
+  private readonly tracks = new Map<string, LiveMemberTrack>();
+  private readonly lastSeqByMember = new Map<string, number>();
+  private readonly memberDirectory = new Map<string, MemberMetadata>();
+
+  private selfMemberId: string | null;
+  private peerOpacity: number;
+  private laggingThresholdKm: number;
+  private laggingThresholdMin: number;
+  private routePolyline: readonly LatLng[];
+  private cumulativeDistances: number[];
+  private routeDistanceM: number | null;
+  private routeEtaSec: number | null;
+
+  private readonly onRenderLayers?: (layers: RenderedTelemetryLayers) => void;
+  private readonly onLaggingAlertChange?: (alert: LaggingAlert | null) => void;
+  private readonly scheduleFrame: (cb: () => void) => void;
+  private readonly now: () => number;
+
+  private renderPending = false;
+  private droppedOutOfOrderCount = 0;
+  private droppedInvalidCount = 0;
+
+  constructor(options: TelemetryMapControllerOptions) {
+    this.selfMemberId = options.selfMemberId;
+    this.peerOpacity = options.peerOpacity ?? TELEMETRY_DEFAULTS.defaultPeerOpacity;
+    this.laggingThresholdKm = options.laggingThresholdKm ?? 2;
+    this.laggingThresholdMin = options.laggingThresholdMin ?? 2;
+    this.routePolyline = options.routePolyline ?? [];
+    this.cumulativeDistances = computeCumulativeDistances(this.routePolyline);
+    this.routeDistanceM = options.routeDistanceM ?? null;
+    this.routeEtaSec = options.routeEtaSec ?? null;
+    this.onRenderLayers = options.onRenderLayers;
+    this.onLaggingAlertChange = options.onLaggingAlertChange;
+    this.scheduleFrame =
+      options.scheduleFrame ??
+      ((cb) => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(cb);
+        } else {
+          cb();
+        }
+      });
+    this.now = options.now ?? (() => Date.now());
+  }
+
+  public setSelfMemberId(memberId: string | null) {
+    this.selfMemberId = memberId;
+  }
+
+  public setGroupSettings(settings: {
+    peerOpacity?: number;
+    laggingThresholdKm?: number;
+    laggingThresholdMin?: number;
+  }) {
+    if (settings.peerOpacity !== undefined) {
+      this.peerOpacity = settings.peerOpacity;
+    }
+    if (settings.laggingThresholdKm !== undefined) {
+      this.laggingThresholdKm = settings.laggingThresholdKm;
+    }
+    if (settings.laggingThresholdMin !== undefined) {
+      this.laggingThresholdMin = settings.laggingThresholdMin;
+    }
+  }
+
+  public setRoutePolyline(
+    points: readonly LatLng[],
+    meta?: { distanceM?: number | null; etaSec?: number | null },
+  ) {
+    this.routePolyline = points;
+    this.cumulativeDistances = computeCumulativeDistances(points);
+    if (meta) {
+      this.routeDistanceM = meta.distanceM ?? null;
+      this.routeEtaSec = meta.etaSec ?? null;
+    }
+  }
+
+  public setMemberDirectory(members: readonly MemberMetadata[]) {
+    this.memberDirectory.clear();
+    for (const member of members) {
+      this.memberDirectory.set(member.memberId, member);
+      const existing = this.tracks.get(member.memberId);
+      if (existing) {
+        existing.displayName = member.displayName;
+        existing.role = member.role;
+        existing.isCopilot = member.isCopilot;
+        existing.isHiddenOnMap = member.isHiddenOnMap;
+        existing.markerColor = member.markerColor;
+      }
+    }
+  }
+
+  public getTrack(memberId: string): LiveMemberTrack | undefined {
+    return this.tracks.get(memberId);
+  }
+
+  public getMetrics() {
+    return {
+      trackCount: this.tracks.size,
+      droppedOutOfOrderCount: this.droppedOutOfOrderCount,
+      droppedInvalidCount: this.droppedInvalidCount,
+    };
+  }
+
+  /**
+   * Validates and ingests a raw telemetry frame. Discards invalid or out-of-order packets
+   * (`seq <= last_seq`) silently without logging exact GPS coordinates.
+   */
+  public ingestRawFrame(rawPayload: unknown, receivedAtMs?: number): boolean {
+    const parsed = TelemetryFrameDTOSchema.safeParse(rawPayload);
+    if (!parsed.success) {
+      this.droppedInvalidCount += 1;
+      safeLogger.warn("telemetry_controller_invalid_frame", {
+        dropped_count: this.droppedInvalidCount,
+      });
+      return false;
+    }
+    return this.ingestFrame(parsed.data, receivedAtMs);
+  }
+
+  public ingestFrame(frame: TelemetryFrameDTO, receivedAtMs?: number): boolean {
+    const lastSeq = this.lastSeqByMember.get(frame.member_id);
+    if (!shouldAcceptTelemetryFrame(lastSeq, frame.seq)) {
+      this.droppedOutOfOrderCount += 1;
+      return false;
+    }
+
+    const nowMs = receivedAtMs ?? this.now();
+    this.lastSeqByMember.set(frame.member_id, frame.seq);
+
+    const meta: MemberMetadata = this.memberDirectory.get(frame.member_id) ?? {
+      memberId: frame.member_id,
+      displayName: "Piloto",
+      role: "member",
+      isCopilot: false,
+      isHiddenOnMap: false,
+      markerColor: "#1E88E5",
+    };
+
+    const existing = this.tracks.get(frame.member_id);
+    const wasEstimated =
+      existing &&
+      (existing.connectivityState === "dead_reckoning" ||
+        existing.connectivityState === "frozen_no_signal");
+
+    const stoppedSinceMs =
+      frame.speed_kmh < STOPPED_SPEED_THRESHOLD_KMH
+        ? (existing?.stoppedSinceMs ?? nowMs)
+        : null;
+
+    const recoveryTransition = wasEstimated
+      ? {
+          fromLat: existing.displayLat,
+          fromLng: existing.displayLng,
+          startedAtMs: nowMs,
+          durationMs: TELEMETRY_DEFAULTS.deadReckoningRecoveryMs,
+        }
+      : existing?.recoveryTransition ?? null;
+
+    const displayLat = recoveryTransition ? recoveryTransition.fromLat : frame.lat;
+    const displayLng = recoveryTransition ? recoveryTransition.fromLng : frame.lng;
+
+    this.tracks.set(frame.member_id, {
+      ...meta,
+      lastSeq: frame.seq,
+      lastRealFrame: frame,
+      lastReceivedAtMs: nowMs,
+      displayLat,
+      displayLng,
+      displayHeadingDeg: frame.heading_deg,
+      displayProgressSM: frame.progress_s_m,
+      connectivityState: "online",
+      stoppedSinceMs,
+      recoveryTransition,
+    });
+
+    this.requestRender(nowMs);
+    return true;
+  }
+
+  /**
+   * Advances Dead Reckoning projections and active reconnect interpolations.
+   */
+  public tick(nowMs?: number): RenderedTelemetryLayers {
+    const currentMs = nowMs ?? this.now();
+    const layers = this.buildLayers(currentMs);
+    this.onRenderLayers?.(layers);
+    return layers;
+  }
+
+  private requestRender(nowMs: number) {
+    if (this.renderPending) {
+      return;
+    }
+    this.renderPending = true;
+    this.scheduleFrame(() => {
+      this.renderPending = false;
+      const layers = this.buildLayers(nowMs);
+      this.onRenderLayers?.(layers);
+    });
+  }
+
+  private buildLayers(nowMs: number): RenderedTelemetryLayers {
+    // 1. Collect online driving peer speeds for Dead Reckoning reference speed `v_ref`.
+    const onlinePeerSpeedsKmh: number[] = [];
+    for (const track of this.tracks.values()) {
+      const elapsed = nowMs - track.lastReceivedAtMs;
+      if (
+        elapsed < TELEMETRY_DEFAULTS.deadReckoningStartMs &&
+        !track.isCopilot &&
+        !track.isHiddenOnMap &&
+        track.lastRealFrame.is_driving &&
+        !track.lastRealFrame.is_estimated_dead_reckoning
+      ) {
+        onlinePeerSpeedsKmh.push(track.lastRealFrame.speed_kmh);
+      }
+    }
+
+    // 2. Step Dead Reckoning or recovery interpolation per track.
+    for (const track of this.tracks.values()) {
+      if (track.recoveryTransition) {
+        const interp = interpolateRecoveryPosition(
+          { lat: track.recoveryTransition.fromLat, lng: track.recoveryTransition.fromLng },
+          { lat: track.lastRealFrame.lat, lng: track.lastRealFrame.lng },
+          nowMs - track.recoveryTransition.startedAtMs,
+          track.recoveryTransition.durationMs,
+        );
+        track.displayLat = interp.point.lat;
+        track.displayLng = interp.point.lng;
+        track.displayHeadingDeg = track.lastRealFrame.heading_deg;
+        track.displayProgressSM = track.lastRealFrame.progress_s_m;
+        track.connectivityState = "online";
+        if (interp.done) {
+          track.recoveryTransition = null;
+        }
+        continue;
+      }
+
+      if (track.memberId === this.selfMemberId) {
+        track.connectivityState = "online";
+        track.displayLat = track.lastRealFrame.lat;
+        track.displayLng = track.lastRealFrame.lng;
+        track.displayHeadingDeg = track.lastRealFrame.heading_deg;
+        track.displayProgressSM = track.lastRealFrame.progress_s_m;
+        continue;
+      }
+
+      const elapsedMs = nowMs - track.lastReceivedAtMs;
+      const vRef = computeDeadReckoningReferenceSpeedKmh({
+        onlinePeerSpeedsKmh,
+        lastKnownMemberSpeedKmh: track.lastRealFrame.speed_kmh,
+        routeDistanceM: this.routeDistanceM,
+        routeEtaSec: this.routeEtaSec,
+      });
+
+      const step = stepDeadReckoning({
+        elapsedWithoutSignalMs: elapsedMs,
+        lastProgressSM: track.lastRealFrame.progress_s_m,
+        lastLatLng: { lat: track.lastRealFrame.lat, lng: track.lastRealFrame.lng },
+        lastHeadingDeg: track.lastRealFrame.heading_deg,
+        referenceSpeedKmh: vRef,
+        polylinePoints: this.routePolyline,
+        cumulativeDistances: this.cumulativeDistances,
+      });
+
+      track.connectivityState = step.mode;
+      track.displayLat = step.point.lat;
+      track.displayLng = step.point.lng;
+      track.displayHeadingDeg = step.headingDeg;
+      track.displayProgressSM = step.progressSM;
+    }
+
+    // 3. Separate self and remote tracks, apply forward-only culling (FR-010).
+    const selfTrack = this.selfMemberId ? this.tracks.get(this.selfMemberId) : undefined;
+    const selfProgressSM = selfTrack?.displayProgressSM ?? 0;
+    const selfPoint: LatLng = selfTrack
+      ? { lat: selfTrack.displayLat, lng: selfTrack.displayLng }
+      : { lat: 0, lng: 0 };
+
+    const remoteTracks: LiveMemberTrack[] = [];
+    for (const track of this.tracks.values()) {
+      if (track.memberId !== this.selfMemberId) {
+        remoteTracks.push(track);
+      }
+    }
+
+    const visibleRemotes = filterVisiblePeers(
+      selfProgressSM,
+      remoteTracks.map((t) => ({
+        ...t,
+        progressSM: t.displayProgressSM,
+        isOffRoute: t.lastRealFrame.is_off_route,
+      })),
+    );
+
+    const offsets = computeAntiOverlapOffsets(
+      visibleRemotes.map((t) => ({
+        memberId: t.memberId,
+        lat: t.displayLat,
+        lng: t.displayLng,
+      })),
+      selfPoint,
+    );
+
+    // 4. Build separated GeoJSON FeatureCollections: self (top), leader (mid), peers (bottom).
+    const selfFeatures: TelemetryPointFeature[] = selfTrack
+      ? [
+          {
+            type: "Feature",
+            geometry: {
+              type: "Point",
+              coordinates: [selfTrack.displayLng, selfTrack.displayLat],
+            },
+            properties: {
+              memberId: selfTrack.memberId,
+              displayName: selfTrack.displayName,
+              role: selfTrack.role,
+              markerColor: selfTrack.markerColor,
+              headingDeg: selfTrack.displayHeadingDeg,
+              opacity: 1,
+              offsetX: 0,
+              offsetY: 0,
+              connectivityState: "online",
+              statusLabel: "",
+              isOffRoute: selfTrack.lastRealFrame.is_off_route,
+            },
+          },
+        ]
+      : [];
+
+    const leaderFeatures: TelemetryPointFeature[] = [];
+    const peerFeatures: TelemetryPointFeature[] = [];
+
+    for (const track of visibleRemotes) {
+      const [offsetX, offsetY] = offsets.get(track.memberId) ?? [0, 0];
+      const baseOpacity = track.role === "leader" ? 1 : this.peerOpacity;
+      const effectiveOpacity =
+        track.connectivityState === "online" ? baseOpacity : Math.min(baseOpacity, 0.5);
+
+      const feature: TelemetryPointFeature = {
+        type: "Feature",
+        geometry: {
+          type: "Point",
+          coordinates: [track.displayLng, track.displayLat],
+        },
+        properties: {
+          memberId: track.memberId,
+          displayName: track.displayName,
+          role: track.role,
+          markerColor: track.markerColor,
+          headingDeg: track.displayHeadingDeg,
+          opacity: effectiveOpacity,
+          offsetX,
+          offsetY,
+          connectivityState: track.connectivityState,
+          statusLabel: statusLabelFor(track.connectivityState),
+          isOffRoute: track.isOffRoute,
+        },
+      };
+
+      if (track.role === "leader") {
+        leaderFeatures.push(feature);
+      } else {
+        peerFeatures.push(feature);
+      }
+    }
+
+    // 5. Compute peripheral lagging alert across all eligible drivers (FR-012).
+    const lagging = computeLaggingAlert({
+      members: Array.from(this.tracks.values()).map((t) => ({
+        memberId: t.memberId,
+        displayName: t.displayName,
+        role: t.role,
+        isCopilot: t.isCopilot,
+        isHiddenOnMap: t.isHiddenOnMap,
+        isOffRoute: t.lastRealFrame.is_off_route,
+        progressSM: t.displayProgressSM,
+        stoppedDurationSec:
+          t.stoppedSinceMs !== null ? Math.max(0, (nowMs - t.stoppedSinceMs) / 1000) : 0,
+      })),
+      thresholdKm: this.laggingThresholdKm,
+      thresholdMin: this.laggingThresholdMin,
+    });
+    this.onLaggingAlertChange?.(lagging);
+
+    return {
+      self: selfFeatures.length > 0 ? { type: "FeatureCollection", features: selfFeatures } : EMPTY_COLLECTION,
+      leader:
+        leaderFeatures.length > 0
+          ? { type: "FeatureCollection", features: leaderFeatures }
+          : EMPTY_COLLECTION,
+      peers:
+        peerFeatures.length > 0
+          ? { type: "FeatureCollection", features: peerFeatures }
+          : EMPTY_COLLECTION,
+    };
+  }
+
+  public clear() {
+    this.tracks.clear();
+    this.lastSeqByMember.clear();
+    this.onRenderLayers?.({
+      self: EMPTY_COLLECTION,
+      leader: EMPTY_COLLECTION,
+      peers: EMPTY_COLLECTION,
+    });
+    this.onLaggingAlertChange?.(null);
+  }
+}

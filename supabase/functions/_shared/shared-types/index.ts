@@ -141,3 +141,11 @@ export {
   type GeocodingSuggestion,
   type GeocodingProxyResponse,
 } from "./route.ts";
+
+export {
+  TELEMETRY_EVENT,
+  TELEMETRY_DEFAULTS,
+  TelemetryFrameDTOSchema,
+  buildTelemetryChannelName,
+  type TelemetryFrameDTO,
+} from "./telemetry.ts";
