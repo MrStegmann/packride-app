@@ -24,6 +24,10 @@ pnpm-debug.log*
 .env.*
 !.env.example
 
+# Supabase local state
+supabase/.branches/
+supabase/.temp/
+
 # Expo / Metro / Native local caches (keep apps/mobile/ios/ and apps/mobile/android/ tracked!)
 .expo/
 .expo-shared/
