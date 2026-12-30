@@ -1,0 +1,35 @@
+name: Expo iOS Prebuild
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prebuild-ios:
+    name: prebuild-ios
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Prebuild iOS native project
+        working-directory: apps/mobile
+        run: npx expo prebuild --no-install --platform ios
+
+      - name: Upload ios folder
+        uses: actions/upload-artifact@v4
+        with:
+          name: expo-ios-prebuild
+          path: apps/mobile/ios
+          if-no-files-found: error
