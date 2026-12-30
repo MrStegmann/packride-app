@@ -41,3 +41,32 @@ export {
   type VoteValue,
   type VoiceIntent,
 } from "./enums.ts";
+
+export {
+  AuthStateSchema,
+  ProfileDTOSchema,
+  OutboxEntityTypeSchema,
+  OutboxOperationSchema,
+  OutboxStatusSchema,
+  OutboxEventDTOSchema,
+  AccountDeleteResponseSchema,
+  type AuthState,
+  type ProfileDTO,
+  type OutboxEntityType,
+  type OutboxOperation,
+  type OutboxStatus,
+  type OutboxEventDTO,
+  type AccountDeleteResponseDTO,
+} from "./auth.ts";
+
+export {
+  VehicleSourceSchema,
+  VehicleProfileDTOSchema,
+  type VehicleSource,
+  type VehicleProfileDTO,
+} from "./vehicle.ts";
+
+export {
+  TripLogDTOSchema,
+  type TripLogDTO,
+} from "./trip-log.ts";
