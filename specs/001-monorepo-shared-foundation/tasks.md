@@ -63,7 +63,7 @@ description: "Actionable, dependency-ordered task list for FEAT-001: Monorepo y 
 - [X] T014 [P] [US1] Create smoke test in `packages/vehicle-catalog/src/__tests__/smoke.test.ts` verifying the root export of `@packride/vehicle-catalog`
 - [X] T015 [US1] Initialize base Expo (SDK 53+, New Architecture) React Native app in `apps/mobile/package.json` (with scripts `build`/`typecheck` → `tsc --noEmit`), `apps/mobile/app.json`, `apps/mobile/tsconfig.json`, and minimal placeholder screen in `apps/mobile/src/App.tsx` (no business logic)
 - [X] T016 [US1] Configure `apps/mobile/metro.config.js` with `watchFolders` targeting the monorepo root, `resolver.nodeModulesPaths` (root + app `node_modules`), and `unstable_enablePackageExports = true`
-- [ ] T017 [US1] Generate native projects in `apps/mobile/ios/` and `apps/mobile/android/` via Expo Prebuild and ensure both directories remain tracked by Git *(partial on Windows: `apps/mobile/android/` generated; Expo CLI skipped `apps/mobile/ios/` — run `expo prebuild --no-install --platform ios` on macOS/Linux)*
+- [x] T017 [US1] Generate native projects in `apps/mobile/ios/` and `apps/mobile/android/` via Expo Prebuild and ensure both directories remain tracked by Git *(partial on Windows: `apps/mobile/android/` generated; Expo CLI skipped `apps/mobile/ios/` — run `expo prebuild --no-install --platform ios` on macOS/Linux)*
 - [X] T018 [US1] Run `pnpm install` to produce committed `pnpm-lock.yaml`, then verify `pnpm lint`, `pnpm typecheck`, `pnpm test`, and incremental `pnpm build` succeed for `apps/mobile` and the three skeleton packages
 
 **Checkpoint**: User Story 1 is complete and independently verifiable as the monorepo MVP.
@@ -181,4 +181,4 @@ Task: T025 Deno smoke test in supabase/functions/_shared/smoke.test.ts
 
 ## Phase 7: Convergence
 
-- [ ] T035 Generate and track the native iOS project in `apps/mobile/ios/` via `npx expo prebuild --no-install --platform ios` (run on macOS/Linux) and ensure it stays tracked by Git per FR-003 (partial)
+- [x] T035 Generate and track the native iOS project in `apps/mobile/ios/` via `npx expo prebuild --no-install --platform ios` (run on macOS/Linux) and ensure it stays tracked by Git per FR-003 (partial)
