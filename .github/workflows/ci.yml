@@ -29,6 +29,9 @@ jobs:
       - name: Lint
         run: pnpm lint
 
+      - name: Check edge shared-types sync
+        run: pnpm sync:edge-shared:check
+
       - name: Typecheck
         run: pnpm typecheck
 

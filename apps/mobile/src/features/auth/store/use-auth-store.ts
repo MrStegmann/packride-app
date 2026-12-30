@@ -86,6 +86,7 @@ function normalizeIsoNow(): string {
 export function createAuthStore(deps: AuthStoreDeps) {
   const clearUserPrefs = deps.clearUserUiPrefs ?? (() => uiPrefs.clearUserUiPrefs());
   const generateId = deps.generateId ?? defaultGenerateId;
+  let inFlightBootstrap: Promise<void> | null = null;
 
   return create<AuthStoreState>((set, get) => ({
     status: "Init",
@@ -102,23 +103,68 @@ export function createAuthStore(deps: AuthStoreDeps) {
     expiredGroupNotice: false,
 
     async bootstrap() {
-      await deps.localRepo.initialize();
-      let existing: Awaited<ReturnType<AuthService["getCurrentSession"]>> = null;
-      try {
-        existing = await deps.authService.getCurrentSession();
-      } catch {
-        set({
-          status: "LocalOnly",
-          userId: null,
-          email: null,
-          isAnonymous: true,
-          lastError: null,
-        });
-        return;
+      if (inFlightBootstrap) {
+        return inFlightBootstrap;
       }
 
-      if (existing) {
-        if (!get().isOnline) {
+      inFlightBootstrap = (async () => {
+        try {
+          await deps.localRepo.initialize();
+        } catch (err) {
+          safeLogger.warn("bootstrap_local_repo_init_failed", {
+            message: err instanceof Error ? err.message : "UNKNOWN_ERROR",
+          });
+        }
+        let existing: Awaited<ReturnType<AuthService["getCurrentSession"]>> = null;
+        try {
+          existing = await deps.authService.getCurrentSession();
+        } catch {
+          set({
+            status: "LocalOnly",
+            userId: null,
+            email: null,
+            isAnonymous: true,
+            lastError: null,
+          });
+          return;
+        }
+
+        if (existing) {
+          if (!get().isOnline) {
+            set({
+              status: existing.isAnonymous ? "Anonymous" : "Registered",
+              userId: existing.userId,
+              email: existing.email,
+              isAnonymous: existing.isAnonymous,
+              lastError: null,
+            });
+            return;
+          }
+
+          if (existing.isAnonymous) {
+            const recovered = await deps.authService.refreshOrRecoverExpiredAnonymous();
+            if (recovered.ok) {
+              const { session, recoveredFromExpiry } = recovered.data;
+              try {
+                await deps.localRepo.backfillOwnerId(session.userId);
+              } catch (err) {
+                safeLogger.warn("bootstrap_backfill_failed", {
+                  message: err instanceof Error ? err.message : "UNKNOWN_ERROR",
+                });
+              }
+              set({
+                status: "AnonReady",
+                userId: session.userId,
+                email: null,
+                isAnonymous: true,
+                expiredGroupNotice: recoveredFromExpiry,
+                lastError: null,
+              });
+              await deps.onResumeSync?.();
+              return;
+            }
+          }
+
           set({
             status: existing.isAnonymous ? "Anonymous" : "Registered",
             userId: existing.userId,
@@ -126,70 +172,53 @@ export function createAuthStore(deps: AuthStoreDeps) {
             isAnonymous: existing.isAnonymous,
             lastError: null,
           });
+          await deps.onResumeSync?.();
           return;
         }
 
-        if (existing.isAnonymous) {
-          const recovered = await deps.authService.refreshOrRecoverExpiredAnonymous();
-          if (recovered.ok) {
-            const { session, recoveredFromExpiry } = recovered.data;
-            await deps.localRepo.backfillOwnerId(session.userId);
-            set({
-              status: "AnonReady",
-              userId: session.userId,
-              email: null,
-              isAnonymous: true,
-              expiredGroupNotice: recoveredFromExpiry,
-              lastError: null,
-            });
-            await deps.onResumeSync?.();
-            return;
-          }
+        // First run without stored session.
+        if (!get().isOnline) {
+          set({
+            status: "LocalOnly",
+            userId: null,
+            email: null,
+            isAnonymous: true,
+            lastError: null,
+          });
+          return;
         }
 
-        set({
-          status: existing.isAnonymous ? "Anonymous" : "Registered",
-          userId: existing.userId,
-          email: existing.email,
-          isAnonymous: existing.isAnonymous,
-          lastError: null,
-        });
-        await deps.onResumeSync?.();
-        return;
-      }
+        const anon = await deps.authService.bootstrapAnonymousSession();
+        if (!anon.ok) {
+          set({
+            status: "LocalOnly",
+            userId: null,
+            email: null,
+            isAnonymous: true,
+            lastError: null,
+          });
+          return;
+        }
 
-      // First run without stored session.
-      if (!get().isOnline) {
+        try {
+          await deps.localRepo.backfillOwnerId(anon.data.userId);
+        } catch (err) {
+          safeLogger.warn("bootstrap_backfill_failed", {
+            message: err instanceof Error ? err.message : "UNKNOWN_ERROR",
+          });
+        }
         set({
-          status: "LocalOnly",
-          userId: null,
+          status: "AnonReady",
+          userId: anon.data.userId,
           email: null,
           isAnonymous: true,
           lastError: null,
         });
-        return;
-      }
-
-      const anon = await deps.authService.bootstrapAnonymousSession();
-      if (!anon.ok) {
-        set({
-          status: "LocalOnly",
-          userId: null,
-          email: null,
-          isAnonymous: true,
-          lastError: null,
-        });
-        return;
-      }
-
-      await deps.localRepo.backfillOwnerId(anon.data.userId);
-      set({
-        status: "AnonReady",
-        userId: anon.data.userId,
-        email: null,
-        isAnonymous: true,
-        lastError: null,
+      })().finally(() => {
+        inFlightBootstrap = null;
       });
+
+      return inFlightBootstrap;
     },
 
     async handleConnectivityChange(isOnline: boolean) {
@@ -198,7 +227,16 @@ export function createAuthStore(deps: AuthStoreDeps) {
         return;
       }
 
+      // Do not race with initial bootstrap() when NetInfo fires on mount.
+      if (inFlightBootstrap) {
+        return;
+      }
+
       const current = get();
+      if (current.status === "Init") {
+        return;
+      }
+
       if (current.status === "LocalOnly" || !current.userId) {
         const anon = await deps.authService.bootstrapAnonymousSession();
         if (anon.ok) {

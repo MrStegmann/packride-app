@@ -681,6 +681,57 @@ describe("useAuthStore", () => {
     expect(onResumeSync).toHaveBeenCalledTimes(1);
   });
 
+  it("does not race handleConnectivityChange(true) with an in-flight bootstrap", async () => {
+    const { repo } = createMemoryRepo();
+    let releaseInit!: () => void;
+    vi.mocked(repo.initialize).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseInit = resolve;
+        }),
+    );
+
+    const authService = makeAuthService({
+      getCurrentSession: vi.fn(async () => ({
+        userId: REG_UID,
+        email: "rider@example.test",
+        isAnonymous: false,
+        session: SAMPLE_SESSION,
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+
+    const bootstrapPromise = store.getState().bootstrap();
+    await store.getState().handleConnectivityChange(true);
+    expect(authService.bootstrapAnonymousSession).not.toHaveBeenCalled();
+
+    releaseInit();
+    await bootstrapPromise;
+    expect(store.getState().status).toBe("Registered");
+    expect(store.getState().userId).toBe(REG_UID);
+    expect(authService.bootstrapAnonymousSession).not.toHaveBeenCalled();
+  });
+
+  it("still resolves userId in bootstrap when localRepo.initialize or backfillOwnerId throws", async () => {
+    const { repo } = createMemoryRepo();
+    vi.mocked(repo.initialize).mockRejectedValueOnce(new Error("sqlite init locked"));
+    vi.mocked(repo.backfillOwnerId).mockRejectedValueOnce(new Error("sqlite tx locked"));
+
+    const authService = makeAuthService({
+      getCurrentSession: vi.fn(async () => ({
+        userId: ANON_UID,
+        email: null,
+        isAnonymous: true,
+        session: null,
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+
+    await store.getState().bootstrap();
+    expect(store.getState().status).toBe("AnonReady");
+    expect(store.getState().userId).toBe(ANON_UID);
+  });
+
   it("US4: deleteAccount transitions to LocalOnly when offline right after remote 200 OK", async () => {
     const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, ANON_UID)]);
     const authService = makeAuthService({

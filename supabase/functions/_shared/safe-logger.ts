@@ -10,6 +10,8 @@ const SENSITIVE_KEY_NAMES = new Set([
   "email",
   "apikey",
   "cookie",
+  "q",
+  "query",
 ]);
 
 const REDACTED = "[REDACTED]";

@@ -1,0 +1,179 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("../../auth/services/supabase-client.ts", () => ({
+  getSupabaseClient: () => ({}),
+}));
+
+import { DEFAULT_ROUTE_OPTIONS, type GroupRouteDTO } from "@packride/shared-types";
+import {
+  GroupRouteServiceError,
+  type GroupRouteService,
+} from "../services/group-route-service.ts";
+import { RouteProxyError, type RouteProxyClient } from "../services/route-proxy-client.ts";
+import { createRouteStore } from "../store/use-route-store.ts";
+
+const GROUP_ID = "11111111-1111-4111-8111-111111111111";
+const ROUTE_ID = "22222222-2222-4222-8222-222222222222";
+const USER_ID = "33333333-3333-4333-8333-333333333333";
+
+function makeSavedRoute(overrides: Partial<GroupRouteDTO> = {}): GroupRouteDTO {
+  return {
+    id: ROUTE_ID,
+    group_id: GROUP_ID,
+    status: "planning",
+    options: { ...DEFAULT_ROUTE_OPTIONS },
+    origin: { lat: 36.5417, lng: -4.6247, label: "Fuengirola" },
+    destination: { lat: 36.7213, lng: -4.4214, label: "Málaga" },
+    waypoints: [],
+    polyline: "encoded_poly6",
+    distance_m: 32400,
+    eta_sec: 1920,
+    degraded: false,
+    unapplied_exclusions: [],
+    provider: "valhalla",
+    updated_by: USER_ID,
+    created_at: "2026-12-30T10:00:00Z",
+    updated_at: "2026-12-30T10:00:00Z",
+    ...overrides,
+  };
+}
+
+function makeDeps() {
+  const proxyClient: RouteProxyClient = {
+    calculateRoute: vi.fn(async () => ({
+      polyline: "encoded_poly6",
+      distance_m: 32400,
+      eta_sec: 1920,
+      provider: "valhalla" as const,
+      degraded: false,
+      unapplied_exclusions: [],
+      cache_hit: false,
+    })),
+    searchPlaces: vi.fn(async () => ({ results: [], cache_hit: false })),
+  };
+  const routeService: GroupRouteService = {
+    getActiveRoute: vi.fn(async () => null),
+    savePlanningRoute: vi.fn(async () => makeSavedRoute()),
+    startGroupRoute: vi.fn(async () => makeSavedRoute({ status: "driving" })),
+  };
+  const downloadOfflineCorridor = vi.fn(async () => undefined);
+  return { proxyClient, routeService, downloadOfflineCorridor };
+}
+
+describe("useRouteStore", () => {
+  it("initializes all exclusions to false", () => {
+    const store = createRouteStore(makeDeps());
+    expect(store.getState().options).toEqual({
+      avoid_tolls: false,
+      avoid_highways: false,
+      avoid_expressways: false,
+    });
+  });
+
+  it("auto-saves route and updates degraded banner on fallback response", async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.proxyClient.calculateRoute).mockResolvedValueOnce({
+      polyline: "osrm_poly6",
+      distance_m: 34100,
+      eta_sec: 2050,
+      provider: "osrm",
+      degraded: true,
+      unapplied_exclusions: ["avoid_expressways"],
+      cache_hit: false,
+    });
+    vi.mocked(deps.routeService.savePlanningRoute).mockResolvedValueOnce(
+      makeSavedRoute({
+        polyline: "osrm_poly6",
+        distance_m: 34100,
+        eta_sec: 2050,
+        provider: "osrm",
+        degraded: true,
+        unapplied_exclusions: ["avoid_expressways"],
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().setOrigin({ lat: 36.5417, lng: -4.6247, label: "Fuengirola" });
+    store.getState().setDestination({ lat: 36.7213, lng: -4.4214, label: "Málaga" });
+    store.getState().toggleExclusion("avoid_expressways");
+
+    await store.getState().recalculateRoute();
+
+    const state = store.getState();
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(state.degraded).toBe(true);
+    expect(state.unappliedExclusions).toEqual(["avoid_expressways"]);
+    expect(state.provider).toBe("osrm");
+  });
+
+  it("adds, reorders, and removes waypoints", () => {
+    const store = createRouteStore(makeDeps());
+    store.getState().addWaypoint({ lat: 36.6, lng: -4.5, label: "Stop A" });
+    store.getState().addWaypoint({ lat: 36.65, lng: -4.45, label: "Stop B" });
+
+    expect(store.getState().waypoints.map((w) => [w.order, w.label])).toEqual([
+      [1, "Stop A"],
+      [2, "Stop B"],
+    ]);
+
+    store.getState().moveWaypoint(1, 0);
+    expect(store.getState().waypoints.map((w) => [w.order, w.label])).toEqual([
+      [1, "Stop B"],
+      [2, "Stop A"],
+    ]);
+
+    const removeId = store.getState().waypoints[0]!.id;
+    store.getState().removeWaypoint(removeId);
+    expect(store.getState().waypoints.map((w) => [w.order, w.label])).toEqual([
+      [1, "Stop A"],
+    ]);
+  });
+
+  it("preserves last valid route when routing proxy fails with 502", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute());
+
+    vi.mocked(deps.proxyClient.calculateRoute).mockRejectedValueOnce(
+      new RouteProxyError("UPSTREAM_ROUTING_ERROR", "Upstream failed", 502),
+    );
+
+    await store.getState().recalculateRoute();
+
+    const state = store.getState();
+    expect(state.polyline).toBe("encoded_poly6");
+    expect(state.distanceM).toBe(32400);
+    expect(state.errorCode).toBe("UPSTREAM_ROUTING_ERROR");
+  });
+
+  it("handles 403 FORBIDDEN_NOT_LEADER without corrupting synced route", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute());
+
+    vi.mocked(deps.routeService.savePlanningRoute).mockRejectedValueOnce(
+      new GroupRouteServiceError("FORBIDDEN_NOT_LEADER", "Not leader"),
+    );
+
+    await store.getState().recalculateRoute();
+
+    expect(store.getState().errorCode).toBe("FORBIDDEN_NOT_LEADER");
+    expect(store.getState().polyline).toBe("encoded_poly6");
+    expect(store.getState().status).toBe("planning");
+  });
+
+  it("transitions to driving and triggers non-blocking offline corridor download", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute());
+
+    const ok = await store.getState().startTrip();
+    expect(ok).toBe(true);
+    expect(store.getState().status).toBe("driving");
+    expect(deps.downloadOfflineCorridor).toHaveBeenCalledWith("encoded_poly6", ROUTE_ID);
+  });
+});

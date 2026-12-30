@@ -3,11 +3,14 @@ import NetInfo from "@react-native-community/netinfo";
 import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
-import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, StyleSheet, View } from "react-native";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
-import { getSupabaseClient } from "./features/auth/services/supabase-client.ts";
+import {
+  getSupabaseClient,
+  isSupabaseConfigured,
+} from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
 import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
@@ -16,6 +19,12 @@ import { QrScannerScreen } from "./features/groups/components/QrScannerScreen.ts
 import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
+import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
+import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
+import { createSupabaseGroupRouteService } from "./features/route-planning/services/group-route-service.ts";
+import { downloadCorridorOffline } from "./features/route-planning/services/offline-corridor.ts";
+import { createSupabaseRouteProxyClient } from "./features/route-planning/services/route-proxy-client.ts";
+import { createRouteStore } from "./features/route-planning/store/use-route-store.ts";
 import {
   LocalRepository,
   type SqliteExecutor,
@@ -94,6 +103,9 @@ const localRepo = new LocalRepository(createSqliteExecutor());
 const authService = createSupabaseAuthService();
 const groupService = createSupabaseGroupService();
 const groupRealtimeManager = createSupabaseGroupRealtimeManager();
+const routeProxyClient = createSupabaseRouteProxyClient();
+const groupRouteService = createSupabaseGroupRouteService();
+const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
 
 const syncEngine = new SyncEngine({
   localRepo,
@@ -125,12 +137,20 @@ export const useGroupStore = createGroupStore({
   realtimeManager: groupRealtimeManager,
 });
 
+export const useRouteStore = createRouteStore({
+  proxyClient: routeProxyClient,
+  routeService: groupRouteService,
+  realtimeManager: groupRouteRealtimeManager,
+  downloadOfflineCorridor: (polyline, routeId) =>
+    downloadCorridorOffline(polyline, routeId),
+});
+
 type Screen =
   | { name: "home" }
   | { name: "settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
-  | { name: "map"; groupId: string };
+  | { name: "map"; groupId: string; userMarkerColor: string | null };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -144,6 +164,12 @@ export default function App() {
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
+  const activeMapGroupLeaderId = useGroupStore((s) =>
+    activeMapGroupId
+      ? (s.groups.find((g) => g.id === activeMapGroupId)?.leader_id ?? null)
+      : null,
+  );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
 
   const handleOpenInviteGroupId = useCallback(
@@ -183,6 +209,29 @@ export default function App() {
   useEffect(() => {
     void useAuthStore.getState().bootstrap();
 
+    const authSubscription = isSupabaseConfigured()
+      ? getSupabaseClient().auth.onAuthStateChange((_event, session) => {
+          const sessionUser = session?.user;
+          if (!sessionUser?.id) {
+            return;
+          }
+          const current = useAuthStore.getState();
+          const isAnonymous = Boolean(sessionUser.is_anonymous);
+          if (
+            current.userId !== sessionUser.id ||
+            current.status === "Init" ||
+            current.status === "LocalOnly"
+          ) {
+            useAuthStore.setState({
+              status: isAnonymous ? "AnonReady" : "Registered",
+              userId: sessionUser.id,
+              email: sessionUser.email ?? null,
+              isAnonymous,
+            });
+          }
+        }).data.subscription
+      : null;
+
     const unsubscribe = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
       setIsOnline(online);
@@ -191,6 +240,7 @@ export default function App() {
     });
 
     return () => {
+      authSubscription?.unsubscribe();
       unsubscribe();
     };
   }, []);
@@ -284,24 +334,32 @@ export default function App() {
         currentUserId={currentUserId}
         useGroupStore={useGroupStore}
         onBack={() => setScreen({ name: "home" })}
-        onOpenMap={(groupId) => setScreen({ name: "map", groupId })}
+        onOpenMap={(groupId) => {
+          const member = useGroupStore
+            .getState()
+            .lobbyMembers.find((m) => m.user_id === currentUserId);
+          setScreen({
+            name: "map",
+            groupId,
+            userMarkerColor: member?.marker_color ?? null,
+          });
+        }}
       />
     );
   } else if (screen.name === "map") {
+    const isLeader = Boolean(
+      activeMapGroupLeaderId && currentUserId && activeMapGroupLeaderId === currentUserId,
+    );
     content = (
-      <View style={styles.mapPlaceholder}>
-        <Text style={styles.mapTitle}>Mapa del grupo</Text>
-        <Text style={styles.mapSubtitle}>
-          Vista de mapa y ruta compartida (FEAT-004 / FEAT-005).
-        </Text>
-        <Pressable
-          style={styles.backLobbyBtn}
-          onPress={() => setScreen({ name: "lobby", groupId: screen.groupId })}
-          accessibilityRole="button"
-        >
-          <Text style={styles.backLobbyText}>Volver al Lobby</Text>
-        </Pressable>
-      </View>
+      <RoutePlanningScreen
+        groupId={screen.groupId}
+        currentUserId={currentUserId}
+        userMarkerColor={screen.userMarkerColor}
+        isLeader={isLeader}
+        useRouteStore={useRouteStore}
+        proxyClient={routeProxyClient}
+        onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
+      />
     );
   }
 
@@ -329,34 +387,5 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
-  },
-  mapPlaceholder: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "center",
-    padding: 24,
-    backgroundColor: "#f9fafb",
-  },
-  mapTitle: {
-    fontSize: 22,
-    fontWeight: "700",
-    color: "#111827",
-  },
-  mapSubtitle: {
-    marginTop: 8,
-    fontSize: 14,
-    color: "#6b7280",
-    textAlign: "center",
-  },
-  backLobbyBtn: {
-    marginTop: 20,
-    backgroundColor: "#111827",
-    paddingHorizontal: 20,
-    paddingVertical: 12,
-    borderRadius: 10,
-  },
-  backLobbyText: {
-    color: "#ffffff",
-    fontWeight: "600",
   },
 });
