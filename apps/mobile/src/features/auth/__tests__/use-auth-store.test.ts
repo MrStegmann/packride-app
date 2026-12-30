@@ -8,6 +8,7 @@ import type {
 } from "@packride/shared-types";
 import type { LocalRepository } from "../../sync/db/local-repository.ts";
 import {
+  DUPLICATE_EMAIL_MESSAGE,
   INVALID_CREDENTIALS_MESSAGE,
   type AuthService,
 } from "../services/auth-service.ts";
@@ -277,6 +278,26 @@ describe("useAuthStore", () => {
     expect(authService.commitPendingSession).not.toHaveBeenCalled();
   });
 
+  it("US3: signIn passes ephemeral session to fetchRemoteSnapshot and surfaces failure without falling back", async () => {
+    const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, ANON_UID)]);
+    const fetchRemoteSnapshot = vi.fn(async () => ({
+      ok: false as const,
+      error: { code: "PGRST301", message: "No se pudo leer el respaldo remoto." },
+    }));
+    const authService = makeAuthService({ fetchRemoteSnapshot });
+    const store = createAuthStore({ authService, localRepo: repo });
+    await store.getState().bootstrap();
+
+    const ok = await store.getState().signIn("rider@example.test", "secret123");
+    expect(ok).toBe(false);
+    expect(fetchRemoteSnapshot).toHaveBeenCalledWith(REG_UID, SAMPLE_SESSION);
+    expect(store.getState().status).toBe("AnonReady");
+    expect(store.getState().lastError).toBe("No se pudo leer el respaldo remoto.");
+    expect(getVehicles()).toHaveLength(1);
+    expect(getVehicles()[0]?.id).toBe(VEHICLE_ID);
+    expect(authService.commitPendingSession).not.toHaveBeenCalled();
+  });
+
   it("US3: signIn on empty device restores cloud backup directly", async () => {
     const { repo, getVehicles } = createMemoryRepo([]);
     const authService = makeAuthService();
@@ -362,5 +383,327 @@ describe("useAuthStore", () => {
     );
     expect(getVehicles()).toHaveLength(0);
     expect(store.getState().pendingDeleteIdempotencyKey).toBeNull();
+  });
+
+  it("US2: linkAccount duplicate-email error preserves anonymous status and surfaces inline message", async () => {
+    const { repo, getOutbox } = createMemoryRepo([makeVehicle(VEHICLE_ID, ANON_UID)]);
+    const authService = makeAuthService({
+      linkAccount: vi.fn(async () => ({
+        ok: false as const,
+        error: { code: "EMAIL_EXISTS", message: DUPLICATE_EMAIL_MESSAGE, status: 422 },
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+    await store.getState().bootstrap();
+
+    const ok = await store.getState().linkAccount("dup@example.test", "secret123");
+    expect(ok).toBe(false);
+    expect(store.getState().status).toBe("AnonReady");
+    expect(store.getState().isAnonymous).toBe(true);
+    expect(store.getState().lastError).toBe(DUPLICATE_EMAIL_MESSAGE);
+    expect(getOutbox()).toHaveLength(0);
+  });
+
+  it("US3: resolveConflict restore_cloud replaces local data with remote snapshot", async () => {
+    const { repo, getVehicles, getOutbox } = createMemoryRepo([
+      makeVehicle(VEHICLE_ID, ANON_UID),
+    ]);
+    const authService = makeAuthService();
+    const onResumeSync = vi.fn(async () => undefined);
+    const store = createAuthStore({ authService, localRepo: repo, onResumeSync });
+    await store.getState().bootstrap();
+    await store.getState().signIn("rider@example.test", "secret123");
+
+    const ok = await store.getState().resolveConflict("restore_cloud");
+    expect(ok).toBe(true);
+    expect(store.getState().status).toBe("Registered");
+    expect(store.getState().userId).toBe(REG_UID);
+    expect(store.getState().isAnonymous).toBe(false);
+    expect(getVehicles()).toHaveLength(1);
+    expect(getVehicles()[0]?.id).toBe(REMOTE_VEHICLE_ID);
+    expect(getOutbox()).toHaveLength(0);
+    expect(onResumeSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("US3: resolveConflict merge preserves distinct vehicles and enqueues local-only upserts", async () => {
+    const localVehicle: VehicleProfileDTO = {
+      ...makeVehicle(VEHICLE_ID, ANON_UID),
+      updated_at: "2026-12-30T11:00:00.000Z",
+    };
+    const { repo, getVehicles, getOutbox } = createMemoryRepo([localVehicle]);
+    const authService = makeAuthService();
+    const onResumeSync = vi.fn(async () => undefined);
+    const store = createAuthStore({ authService, localRepo: repo, onResumeSync });
+    await store.getState().bootstrap();
+    await store.getState().signIn("rider@example.test", "secret123");
+
+    const ok = await store.getState().resolveConflict("merge");
+    expect(ok).toBe(true);
+    expect(store.getState().status).toBe("Registered");
+    expect(getVehicles()).toHaveLength(2);
+    expect(getOutbox().length).toBeGreaterThan(0);
+    expect(onResumeSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("US3: resolveConflict keep_local keeps local vehicles and enqueues delete for remote-only rows", async () => {
+    const { repo, getVehicles, getOutbox } = createMemoryRepo([
+      makeVehicle(VEHICLE_ID, ANON_UID),
+    ]);
+    const authService = makeAuthService();
+    const onResumeSync = vi.fn(async () => undefined);
+    const store = createAuthStore({ authService, localRepo: repo, onResumeSync });
+    await store.getState().bootstrap();
+    await store.getState().signIn("rider@example.test", "secret123");
+
+    const ok = await store.getState().resolveConflict("keep_local");
+    expect(ok).toBe(true);
+    expect(store.getState().status).toBe("Registered");
+    expect(getVehicles()).toHaveLength(1);
+    expect(getVehicles()[0]?.id).toBe(VEHICLE_ID);
+    expect(getOutbox().some((e) => e.operation === "delete" && e.entity_id === REMOTE_VEHICLE_ID)).toBe(true);
+    expect(getOutbox().some((e) => e.operation === "upsert" && e.entity_id === VEHICLE_ID)).toBe(true);
+    expect(onResumeSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("US3: resolveConflict returns false when there is no conflict snapshot or pending session", async () => {
+    const { repo } = createMemoryRepo();
+    const authService = makeAuthService();
+    const store = createAuthStore({ authService, localRepo: repo });
+
+    expect(await store.getState().resolveConflict("merge")).toBe(false);
+
+    store.setState({
+      status: "ConflictResolutionModal",
+      conflictSnapshot: {
+        local: { vehicles: [makeVehicle(VEHICLE_ID, ANON_UID)], tripLogs: [] },
+        remote: { vehicles: [makeVehicle(REMOTE_VEHICLE_ID, REG_UID)], tripLogs: [] },
+      },
+      pendingSession: null,
+    });
+    expect(await store.getState().resolveConflict("restore_cloud")).toBe(false);
+    expect(store.getState().lastError).toBe("No hay sesión pendiente para confirmar.");
+  });
+
+  it("US3: resolveConflict surfaces error when commitPendingSession fails", async () => {
+    const { repo } = createMemoryRepo([makeVehicle(VEHICLE_ID, ANON_UID)]);
+    const authService = makeAuthService({
+      commitPendingSession: vi.fn(async () => ({
+        ok: false as const,
+        error: { code: "SESSION_COMMIT_FAILED", message: "No se pudo guardar la sesión." },
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+    await store.getState().bootstrap();
+    await store.getState().signIn("rider@example.test", "secret123");
+
+    const ok = await store.getState().resolveConflict("restore_cloud");
+    expect(ok).toBe(false);
+    expect(store.getState().lastError).toBe("No se pudo guardar la sesión.");
+  });
+
+  it("US3: signOut offline falls back to LocalOnly and clears personal data", async () => {
+    const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, REG_UID)]);
+    const clearUserUiPrefs = vi.fn();
+    const authService = makeAuthService();
+    const store = createAuthStore({ authService, localRepo: repo, clearUserUiPrefs });
+    store.setState({
+      status: "Registered",
+      userId: REG_UID,
+      email: "rider@example.test",
+      isAnonymous: false,
+      isOnline: false,
+    });
+
+    await store.getState().signOut();
+    expect(authService.signOut).toHaveBeenCalled();
+    expect(authService.bootstrapAnonymousSession).not.toHaveBeenCalled();
+    expect(clearUserUiPrefs).toHaveBeenCalled();
+    expect(getVehicles()).toHaveLength(0);
+    expect(store.getState().status).toBe("LocalOnly");
+    expect(store.getState().userId).toBeNull();
+    expect(store.getState().isAnonymous).toBe(true);
+  });
+
+  it("US4: deleteAccount keyword mode rejects invalid keyword and accepts ELIMINAR", async () => {
+    const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, REG_UID)]);
+    const authService = makeAuthService();
+    const store = createAuthStore({ authService, localRepo: repo });
+    store.setState({
+      status: "Registered",
+      userId: REG_UID,
+      email: "rider@example.test",
+      isAnonymous: false,
+      isOnline: true,
+    });
+
+    const rejected = await store.getState().deleteAccount({
+      mode: "keyword",
+      keyword: "BORRAR",
+    });
+    expect(rejected).toBe(false);
+    expect(store.getState().lastError).toBe(
+      'Escribe exactamente "ELIMINAR" para confirmar.',
+    );
+    expect(authService.requestAccountDeletion).not.toHaveBeenCalled();
+    expect(getVehicles()).toHaveLength(1);
+
+    const accepted = await store.getState().deleteAccount({
+      mode: "keyword",
+      keyword: " ELIMINAR ",
+    });
+    expect(accepted).toBe(true);
+    expect(authService.requestAccountDeletion).toHaveBeenCalledTimes(1);
+    expect(getVehicles()).toHaveLength(0);
+    expect(store.getState().status).toBe("AnonReady");
+  });
+
+  it("US4: deleteAccount password mode validates input, rejects wrong password, and deletes on match", async () => {
+    const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, REG_UID)]);
+    const probeSignInWithPassword = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false as const,
+        error: { code: "INVALID_CREDENTIALS", message: INVALID_CREDENTIALS_MESSAGE },
+      })
+      .mockResolvedValueOnce({
+        ok: true as const,
+        data: {
+          userId: REG_UID,
+          email: "rider@example.test",
+          isAnonymous: false,
+          session: SAMPLE_SESSION,
+        },
+      });
+    const authService = makeAuthService({ probeSignInWithPassword });
+    const store = createAuthStore({ authService, localRepo: repo });
+    store.setState({
+      status: "Registered",
+      userId: REG_UID,
+      email: "rider@example.test",
+      isAnonymous: false,
+      isOnline: true,
+    });
+
+    const missing = await store.getState().deleteAccount({ mode: "password" });
+    expect(missing).toBe(false);
+    expect(store.getState().lastError).toBe(
+      "Introduce tu contraseña para confirmar la eliminación.",
+    );
+
+    const wrong = await store.getState().deleteAccount({
+      mode: "password",
+      password: "wrong",
+    });
+    expect(wrong).toBe(false);
+    expect(store.getState().lastError).toBe(INVALID_CREDENTIALS_MESSAGE);
+    expect(authService.requestAccountDeletion).not.toHaveBeenCalled();
+    expect(getVehicles()).toHaveLength(1);
+
+    const ok = await store.getState().deleteAccount({
+      mode: "password",
+      password: "correct-password",
+    });
+    expect(ok).toBe(true);
+    expect(authService.requestAccountDeletion).toHaveBeenCalledTimes(1);
+    expect(getVehicles()).toHaveLength(0);
+    expect(store.getState().status).toBe("AnonReady");
+  });
+
+  it("utility actions: cancelPendingDelete, setSyncStatus, and clearError update store cleanly", () => {
+    const { repo } = createMemoryRepo();
+    const authService = makeAuthService();
+    const store = createAuthStore({ authService, localRepo: repo });
+
+    store.setState({
+      pendingDeleteIdempotencyKey: "77777777-7777-4777-8777-777777777777",
+      lastError: "Some error",
+    });
+    store.getState().cancelPendingDelete();
+    expect(store.getState().pendingDeleteIdempotencyKey).toBeNull();
+    expect(store.getState().lastError).toBeNull();
+
+    store.getState().setSyncStatus("Sync warning", true);
+    expect(store.getState().lastSyncWarning).toBe("Sync warning");
+    expect(store.getState().isSyncPaused).toBe(true);
+
+    store.setState({ lastError: "Another error" });
+    store.getState().clearError();
+    expect(store.getState().lastError).toBeNull();
+  });
+
+  it("US1: bootstrap falls back to LocalOnly when online anonymous bootstrap fails", async () => {
+    const { repo } = createMemoryRepo();
+    const authService = makeAuthService({
+      bootstrapAnonymousSession: vi.fn(async () => ({
+        ok: false as const,
+        error: { code: "SESSION_UNAVAILABLE", message: "Service unavailable" },
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+
+    await store.getState().bootstrap();
+    expect(store.getState().status).toBe("LocalOnly");
+    expect(store.getState().userId).toBeNull();
+  });
+
+  it("US1: bootstrap offline with existing registered session skips network refresh", async () => {
+    const { repo } = createMemoryRepo();
+    const authService = makeAuthService({
+      getCurrentSession: vi.fn(async () => ({
+        userId: REG_UID,
+        email: "rider@example.test",
+        isAnonymous: false,
+        session: SAMPLE_SESSION,
+      })),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+    store.setState({ isOnline: false });
+
+    await store.getState().bootstrap();
+    expect(store.getState().status).toBe("Registered");
+    expect(store.getState().userId).toBe(REG_UID);
+    expect(authService.refreshOrRecoverExpiredAnonymous).not.toHaveBeenCalled();
+  });
+
+  it("US2: handleConnectivityChange resumes sync when Registered or paused and ignores going offline", async () => {
+    const { repo } = createMemoryRepo();
+    const authService = makeAuthService();
+    const onResumeSync = vi.fn(async () => undefined);
+    const store = createAuthStore({ authService, localRepo: repo, onResumeSync });
+    store.setState({ status: "Registered", userId: REG_UID, isAnonymous: false });
+
+    await store.getState().handleConnectivityChange(false);
+    expect(store.getState().isOnline).toBe(false);
+    expect(onResumeSync).not.toHaveBeenCalled();
+
+    await store.getState().handleConnectivityChange(true);
+    expect(store.getState().isOnline).toBe(true);
+    expect(onResumeSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("US4: deleteAccount transitions to LocalOnly when offline right after remote 200 OK", async () => {
+    const { repo, getVehicles } = createMemoryRepo([makeVehicle(VEHICLE_ID, ANON_UID)]);
+    const authService = makeAuthService({
+      requestAccountDeletion: vi.fn(async () => {
+        store.setState({ isOnline: false });
+        return {
+          ok: true as const,
+          data: {
+            deleted: true as const,
+            already_deleted: false,
+            anonymized_trip_logs: 0,
+            completed_at: "2026-12-30T14:00:00.000Z",
+          },
+        };
+      }),
+    });
+    const store = createAuthStore({ authService, localRepo: repo });
+    await store.getState().bootstrap();
+
+    const ok = await store.getState().deleteAccount({ mode: "anonymous" });
+    expect(ok).toBe(true);
+    expect(getVehicles()).toHaveLength(0);
+    expect(store.getState().status).toBe("LocalOnly");
+    expect(authService.bootstrapAnonymousSession).toHaveBeenCalledTimes(1);
   });
 });

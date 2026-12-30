@@ -1,5 +1,5 @@
 begin;
-select plan(12);
+select plan(14);
 
 -- Synthetic test UUIDs (CONST-SEC-004: zero real PII)
 -- User A: 11111111-1111-4111-8111-111111111111
@@ -125,6 +125,23 @@ select is(
   'User A only sees their own trip_logs'
 );
 
+-- 8b. User A can delete their own trip_log
+insert into public.trip_logs (id, user_id, display_name, title)
+values (
+  'cccccccc-cccc-4ccc-8ccc-ccccccccccc2',
+  '11111111-1111-4111-8111-111111111111',
+  'Rider A', 'Ruta Borrable'
+);
+delete from public.trip_logs where id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2';
+select is(
+  (select count(*)::int from public.trip_logs where id = 'cccccccc-cccc-4ccc-8ccc-ccccccccccc2'),
+  0,
+  'User A can delete their own trip_log'
+);
+
+-- Attempt cross-user delete (verified after reset role)
+delete from public.trip_logs where id = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1';
+
 -- 9. User A cannot access account_deletion_requests
 select is(
   (select count(*)::int from public.account_deletion_requests),
@@ -132,8 +149,15 @@ select is(
   'authenticated role cannot read account_deletion_requests'
 );
 
--- Restore superuser to verify delete cascades & SET NULL
+-- Restore superuser to verify delete cascades, IDOR delete denial & SET NULL
 reset role;
+
+-- 9b. User B trip_log survived User A delete attempt
+select is(
+  (select count(*)::int from public.trip_logs where id = 'dddddddd-dddd-4ddd-8ddd-ddddddddddd1'),
+  1,
+  'IDOR blocked: User A cannot delete User B trip_log'
+);
 
 delete from auth.users where id = '11111111-1111-4111-8111-111111111111';
 

@@ -149,7 +149,7 @@ description: "Task list for feature 002-anonymous-auth-local-sync implementation
 
 - [X] T042 [P] Expand unit tests for `useAuthStore` (sign-in conflict branches, invalid credentials copy, `signOut` cleanup, `LocalOnly` delete, remote delete failure preserving local data, and remote `200 OK` cleanup) in `apps/mobile/src/features/auth/__tests__/use-auth-store.test.ts` (depends on T040)
 - [X] T043 Run static gates and coverage validation (`pnpm lint`, `pnpm typecheck`, `pnpm test:coverage`) confirming `>= 85%` in `@packride/shared-types` and `>= 70%` in mobile auth/sync stores & utilities with `retry: 0` (depends on T008, T013, T016, T023, T025, T027, T032, T042)
-- [ ] T044 Run database & Edge Function validation from `specs/002-anonymous-auth-local-sync/quickstart.md` (`supabase db reset`, `supabase test db`, and `deno test` for `supabase/functions/_shared/` and `supabase/functions/account-delete/`) (depends on T010, T014, T038)
+- [X] T044 Run database & Edge Function validation from `specs/002-anonymous-auth-local-sync/quickstart.md` (`supabase db reset`, `supabase test db`, and `deno test` for `supabase/functions/_shared/` and `supabase/functions/account-delete/`) (depends on T010, T014, T038)
 
 ---
 
@@ -210,3 +210,29 @@ Batch B (infraestructura cliente/Edge independiente en paralelo):
 4. US3 → inicio de sesión con `ConflictResolutionModal` obligatorio + *Cerrar sesión*.
 5. US4 → `account-delete` idempotente en servidor + anonimización RGPD + limpieza local segura.
 6. Polish → gates estáticos, cobertura (`Vitest`), `pgTAP` y `Deno Test` en verde.
+
+---
+
+## Phase 8: Convergence
+
+- [X] T045 Update `fetchRemoteSnapshot` in `apps/mobile/src/features/auth/services/auth-service.ts` to accept and query with the ephemeral `probeSignInWithPassword` session (so RLS authorizes reading the target account's `profiles`, `vehicles`, and `trip_logs` without mutating `expo-secure-store`), and update `useAuthStore.signIn` in `apps/mobile/src/features/auth/store/use-auth-store.ts` to surface `fetchRemoteSnapshot` failures instead of silently falling back to an empty remote snapshot per FR-008/FR-009/US3/AC1/US3/AC2/SC-003 (contradicts)
+- [X] T046 Instantiate and wire `SyncEngine` in `apps/mobile/src/App.tsx` with a real Supabase transport for `outbox` events (`upsert`/`delete` for `profile`, `vehicle`, `trip_log`), passing `onResumeSync` and `onWarning`/`onPausedChange` (`setSyncStatus`) into `createAuthStore` so queued changes actually flush, retry with backoff, pause/resume on reconnect, and surface non-blocking warnings per FR-005/FR-010/FR-012/FR-013/US2/AC1/US2/AC4/SC-004 (partial)
+- [X] T047 Guard the `Deno.serve(...)` entrypoint in `supabase/functions/account-delete/index.ts` with `if (import.meta.main)` so importing `handleAccountDelete` in `deno test` does not start a live HTTP server side effect per T037/T038/quickstart.md §3 (contradicts)
+- [X] T048 Execute database and Edge Function validation (`supabase db reset`, `supabase test db`, and `deno test` for `supabase/functions/_shared/` and `supabase/functions/account-delete/`) once `supabase` and `deno` CLIs are available in the environment per T044/CONST-QA-001/CONST-QA-002 (partial)
+- [X] T049 Tailor the account-deletion confirmation copy in `apps/mobile/src/features/auth/components/AccountSettingsScreen.tsx` when `status === "LocalOnly"` so it reflects local-only deletion with no cloud call per FR-015/Edge Cases (partial)
+
+---
+
+## Phase 9: Convergence
+
+- [X] T050 Add `trip_logs_delete_own` RLS policy (`FOR DELETE TO authenticated USING ((select auth.uid()) = user_id)`) in `supabase/migrations/20261230010000_auth_profiles_local_sync.sql` and corresponding `pgTAP` test coverage in `supabase/tests/database/001_auth_profiles_rls.test.sql` so `keep_local` outbox `delete` events can actually remove remote-only `trip_logs` per FR-010/US3/AC5 (contradicts)
+- [X] T051 Order vehicle `outbox` events emitted by `resolveLoginConflict` in `apps/mobile/src/features/auth/services/conflict-resolver.ts` so `delete` and `is_active: false` `upsert` events precede the `is_active: true` `upsert` event (avoiding `vehicles_one_active_per_owner_idx` `23505` conflicts on FIFO sync), and add an ordering assertion in `apps/mobile/src/features/auth/__tests__/conflict-resolver.test.ts` per FR-010/US3/AC4/US3/AC5 (partial)
+
+## Phase 10: Convergence
+
+- [X] T052 Ensure deterministic FIFO ordering for same-timestamp `outbox` batches by adding a `rowid ASC` tie-breaker in `LocalRepository.listOutboxEvents()` (`apps/mobile/src/features/sync/db/local-repository.ts`) and assigning monotonically increasing `created_at` timestamps in `resolveLoginConflict` (`apps/mobile/src/features/auth/services/conflict-resolver.ts`) so `delete` and `is_active: false` vehicle events are always processed before `is_active: true` upserts per FR-010/US3/AC4/US3/AC5 (partial)
+
+## Phase 11: Convergence
+
+- [X] T053 Expand unit tests in `apps/mobile/src/features/auth/__tests__/use-auth-store.test.ts` to cover `resolveConflict` (`restore_cloud`, `merge`, `keep_local`), `linkAccount` duplicate-email error handling, `signOut` offline fallback to `LocalOnly`, and `deleteAccount` (`password` and `keyword` modes) so `use-auth-store.ts` reaches `>= 70%` branch coverage per CONST-QA-002 (partial)
+- [X] T054 Validate remote rows returned by `fetchRemoteSnapshot` in `apps/mobile/src/features/auth/services/auth-service.ts` with `ProfileDTOSchema`, `VehicleProfileDTOSchema`, and `TripLogDTOSchema` from `@packride/shared-types` instead of type assertions before passing them to `ConflictResolutionModal` per CONST-CTR-001 (partial)

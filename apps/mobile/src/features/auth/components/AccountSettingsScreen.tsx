@@ -226,11 +226,13 @@ export function AccountSettingsScreen({
           <View style={styles.confirmBox}>
             <Text style={styles.confirmTitle}>Acción irreversible</Text>
             <Text style={styles.meta}>
-              {isAnonymous
-                ? "Se borrarán tus datos personales de este dispositivo y de la nube si están sincronizados."
-                : deleteMode === "password"
-                  ? "Introduce tu contraseña para confirmar la eliminación."
-                  : 'Escribe exactamente "ELIMINAR" para confirmar.'}
+              {status === "LocalOnly"
+                ? "Se borrarán tus datos personales de este dispositivo. No se realizará ninguna llamada a la nube porque estás en modo local."
+                : isAnonymous
+                  ? "Se borrarán tus datos personales de este dispositivo y de la nube si están sincronizados."
+                  : deleteMode === "password"
+                    ? "Introduce tu contraseña para confirmar la eliminación."
+                    : 'Escribe exactamente "ELIMINAR" para confirmar.'}
             </Text>
 
             {!isAnonymous ? (

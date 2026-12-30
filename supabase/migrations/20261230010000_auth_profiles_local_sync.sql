@@ -136,6 +136,11 @@ create policy "trip_logs_update_own"
   using ((select auth.uid()) = user_id)
   with check ((select auth.uid()) = user_id);
 
+create policy "trip_logs_delete_own"
+  on public.trip_logs for delete
+  to authenticated
+  using ((select auth.uid()) = user_id);
+
 -- ---------------------------------------------------------------------------
 -- 4. public.account_deletion_requests (service_role only, zero PII)
 -- ---------------------------------------------------------------------------

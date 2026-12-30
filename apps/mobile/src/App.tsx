@@ -5,11 +5,17 @@ import { StatusBar } from "expo-status-bar";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
+import { getSupabaseClient } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import {
   LocalRepository,
   type SqliteExecutor,
 } from "./features/sync/db/local-repository.ts";
+import {
+  SyncEngine,
+  type SyncTransport,
+} from "./features/sync/engine/sync-engine.ts";
+import type { OutboxEventDTO } from "@packride/shared-types";
 
 function createSqliteExecutor(): SqliteExecutor {
   const dbPromise = SQLite.openDatabaseAsync("packride.db");
@@ -40,11 +46,66 @@ function createSqliteExecutor(): SqliteExecutor {
   };
 }
 
+const TABLE_BY_ENTITY: Record<OutboxEventDTO["entity_type"], string> = {
+  profile: "profiles",
+  vehicle: "vehicles",
+  trip_log: "trip_logs",
+};
+
+function createSupabaseOutboxTransport(): SyncTransport {
+  return async (event) => {
+    try {
+      const client = getSupabaseClient();
+      const table = TABLE_BY_ENTITY[event.entity_type];
+
+      if (event.operation === "delete") {
+        const { error, status } = await client
+          .from(table)
+          .delete()
+          .eq("id", event.entity_id);
+        if (error) {
+          return { ok: false, status, errorCode: error.code ?? null };
+        }
+        return { ok: true, status };
+      }
+
+      const { error, status } = await client
+        .from(table)
+        .upsert(event.payload, { onConflict: "id" });
+      if (error) {
+        return { ok: false, status, errorCode: error.code ?? null };
+      }
+      return { ok: true, status };
+    } catch {
+      return { ok: false, status: null, errorCode: "NETWORK_ERROR" };
+    }
+  };
+}
+
 const localRepo = new LocalRepository(createSqliteExecutor());
 const authService = createSupabaseAuthService();
+const syncEngine = new SyncEngine({
+  localRepo,
+  transport: createSupabaseOutboxTransport(),
+  callbacks: {
+    onWarning: (errorCode) => {
+      const current = useAuthStore.getState();
+      current.setSyncStatus(errorCode, current.isSyncPaused);
+    },
+    onPausedChange: (isPaused) => {
+      const current = useAuthStore.getState();
+      current.setSyncStatus(current.lastSyncWarning, isPaused);
+    },
+  },
+});
+
 export const useAuthStore = createAuthStore({
   authService,
   localRepo,
+  onResumeSync: async () => {
+    await syncEngine.resumePaused();
+    await syncEngine.flush();
+  },
 });
 
 export default function App() {

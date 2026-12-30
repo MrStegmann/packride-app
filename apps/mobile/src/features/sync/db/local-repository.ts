@@ -321,7 +321,7 @@ export class LocalRepository {
 
   async listOutboxEvents(): Promise<OutboxEventDTO[]> {
     const rows = await this.db.getAllAsync<RawOutboxRow>(
-      "SELECT * FROM outbox ORDER BY created_at ASC",
+      "SELECT * FROM outbox ORDER BY created_at ASC, rowid ASC",
     );
     return rows.map(mapOutboxEvent);
   }

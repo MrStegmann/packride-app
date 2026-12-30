@@ -123,7 +123,7 @@ export async function handleAccountDelete(
  * Production runtime entrypoint reading SUPABASE_URL, SUPABASE_ANON_KEY, and
  * SUPABASE_SERVICE_ROLE_KEY strictly from Edge Function secrets (CONST-SEC-003).
  */
-if (typeof Deno !== "undefined" && typeof Deno.serve === "function") {
+if (import.meta.main && typeof Deno !== "undefined" && typeof Deno.serve === "function") {
   // Dynamically import @supabase/supabase-js only when running inside Deno runtime.
   const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
   const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";

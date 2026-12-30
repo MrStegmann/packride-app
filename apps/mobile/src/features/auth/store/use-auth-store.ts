@@ -290,13 +290,23 @@ export function createAuthStore(deps: AuthStoreDeps) {
       ]);
       const hasLocalData = localVehicles.length > 0 || localTripLogs.length > 0;
 
-      const remoteRes = await deps.authService.fetchRemoteSnapshot(probe.data.userId);
-      const remote: DomainSnapshot = remoteRes.ok
-        ? {
-            vehicles: remoteRes.data.vehicles,
-            tripLogs: remoteRes.data.tripLogs,
-          }
-        : { vehicles: [], tripLogs: [] };
+      const remoteRes = await deps.authService.fetchRemoteSnapshot(
+        probe.data.userId,
+        probe.data.session,
+      );
+      if (!remoteRes.ok) {
+        set({
+          lastError:
+            remoteRes.error.message ||
+            "No se pudo obtener tu respaldo en la nube. Inténtalo de nuevo.",
+        });
+        return false;
+      }
+
+      const remote: DomainSnapshot = {
+        vehicles: remoteRes.data.vehicles,
+        tripLogs: remoteRes.data.tripLogs,
+      };
 
       if (!hasLocalData) {
         // Empty device: commit session and restore cloud backup directly.

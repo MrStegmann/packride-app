@@ -1,6 +1,9 @@
 import type { Session, SupabaseClient } from "@supabase/supabase-js";
 import {
   AccountDeleteResponseSchema,
+  ProfileDTOSchema,
+  TripLogDTOSchema,
+  VehicleProfileDTOSchema,
   type AccountDeleteResponseDTO,
   type ProfileDTO,
   type TripLogDTO,
@@ -65,7 +68,10 @@ export interface AuthService {
     password: string,
   ): Promise<ServiceOutcome<AuthSessionResult>>;
   commitPendingSession(session: Session): Promise<ServiceOutcome<AuthSessionResult>>;
-  fetchRemoteSnapshot(userId: string): Promise<ServiceOutcome<RemoteSnapshot>>;
+  fetchRemoteSnapshot(
+    userId: string,
+    session?: Session | null,
+  ): Promise<ServiceOutcome<RemoteSnapshot>>;
   signOut(): Promise<ServiceOutcome<void>>;
   requestAccountDeletion(
     idempotencyKey: string,
@@ -279,8 +285,34 @@ export function createSupabaseAuthService(
       return { ok: true, data: mapSession(data.session) };
     },
 
-    async fetchRemoteSnapshot(userId: string): Promise<ServiceOutcome<RemoteSnapshot>> {
-      const client = getClient();
+    async fetchRemoteSnapshot(
+      userId: string,
+      session?: Session | null,
+    ): Promise<ServiceOutcome<RemoteSnapshot>> {
+      let client: SupabaseClient;
+      if (session) {
+        const ephemeral = createEphemeral();
+        const { error: sessionError } = await ephemeral.auth.setSession({
+          access_token: session.access_token,
+          refresh_token: session.refresh_token,
+        });
+        if (sessionError) {
+          safeLogger.warn("fetch_remote_snapshot_session_failed", {
+            code: sessionError.code ?? "SESSION_ERROR",
+          });
+          return {
+            ok: false,
+            error: {
+              code: sessionError.code ?? "SESSION_ERROR",
+              message: sessionError.message,
+            },
+          };
+        }
+        client = ephemeral;
+      } else {
+        client = getClient();
+      }
+
       const [profileRes, vehiclesRes, tripLogsRes] = await Promise.all([
         client.from("profiles").select("*").eq("id", userId).maybeSingle(),
         client.from("vehicles").select("*").eq("owner_id", userId),
@@ -301,12 +333,62 @@ export function createSupabaseAuthService(
         };
       }
 
+      let profile: ProfileDTO | null = null;
+      if (profileRes.data !== null && profileRes.data !== undefined) {
+        const parsedProfile = ProfileDTOSchema.safeParse(profileRes.data);
+        if (!parsedProfile.success) {
+          safeLogger.warn("fetch_remote_snapshot_validation_failed", {
+            entity: "profile",
+          });
+          return {
+            ok: false,
+            error: {
+              code: "VALIDATION_ERROR",
+              message: "Los datos remotos del perfil no tienen un formato válido.",
+            },
+          };
+        }
+        profile = parsedProfile.data;
+      }
+
+      const parsedVehicles = VehicleProfileDTOSchema.array().safeParse(
+        vehiclesRes.data ?? [],
+      );
+      if (!parsedVehicles.success) {
+        safeLogger.warn("fetch_remote_snapshot_validation_failed", {
+          entity: "vehicles",
+        });
+        return {
+          ok: false,
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Los datos remotos de vehículos no tienen un formato válido.",
+          },
+        };
+      }
+
+      const parsedTripLogs = TripLogDTOSchema.array().safeParse(
+        tripLogsRes.data ?? [],
+      );
+      if (!parsedTripLogs.success) {
+        safeLogger.warn("fetch_remote_snapshot_validation_failed", {
+          entity: "trip_logs",
+        });
+        return {
+          ok: false,
+          error: {
+            code: "VALIDATION_ERROR",
+            message: "Los datos remotos de bitácoras no tienen un formato válido.",
+          },
+        };
+      }
+
       return {
         ok: true,
         data: {
-          profile: (profileRes.data as ProfileDTO | null) ?? null,
-          vehicles: (vehiclesRes.data as VehicleProfileDTO[] | null) ?? [],
-          tripLogs: (tripLogsRes.data as TripLogDTO[] | null) ?? [],
+          profile,
+          vehicles: parsedVehicles.data,
+          tripLogs: parsedTripLogs.data,
         },
       };
     },

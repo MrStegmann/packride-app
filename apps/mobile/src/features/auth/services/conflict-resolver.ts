@@ -112,6 +112,9 @@ export function resolveLoginConflict(
   options: ResolveConflictOptions = {},
 ): ResolvedConflictResult {
   const nowIso = options.nowIso ?? new Date().toISOString();
+  const baseMs = Date.parse(nowIso);
+  let eventOffsetMs = 0;
+  const nextEventIso = () => new Date(baseMs + eventOffsetMs++).toISOString();
   const generateId = options.generateId ?? defaultGenerateId;
 
   if (choice === "cancel") {
@@ -141,28 +144,34 @@ export function resolveLoginConflict(
     const localVehicleIds = new Set(owned.vehicles.map((v) => v.id));
     const localTripLogIds = new Set(owned.tripLogs.map((t) => t.id));
 
-    for (const v of owned.vehicles) {
-      outboxEvents.push(
-        createOutboxEvent(generateId, nowIso, "vehicle", v.id, "upsert", { ...v }),
-      );
-    }
+    // Order vehicle mutations so delete -> inactive upsert -> active upsert,
+    // avoiding unique index violations on vehicles_one_active_per_owner_idx.
     for (const rv of remote.vehicles) {
       if (!localVehicleIds.has(rv.id)) {
         outboxEvents.push(
-          createOutboxEvent(generateId, nowIso, "vehicle", rv.id, "delete", { id: rv.id }),
+          createOutboxEvent(generateId, nextEventIso(), "vehicle", rv.id, "delete", { id: rv.id }),
         );
       }
+    }
+    const orderedLocalVehicles = [
+      ...owned.vehicles.filter((v) => !v.is_active),
+      ...owned.vehicles.filter((v) => v.is_active),
+    ];
+    for (const v of orderedLocalVehicles) {
+      outboxEvents.push(
+        createOutboxEvent(generateId, nextEventIso(), "vehicle", v.id, "upsert", { ...v }),
+      );
     }
 
     for (const log of owned.tripLogs) {
       outboxEvents.push(
-        createOutboxEvent(generateId, nowIso, "trip_log", log.id, "upsert", { ...log }),
+        createOutboxEvent(generateId, nextEventIso(), "trip_log", log.id, "upsert", { ...log }),
       );
     }
     for (const rlog of remote.tripLogs) {
       if (!localTripLogIds.has(rlog.id)) {
         outboxEvents.push(
-          createOutboxEvent(generateId, nowIso, "trip_log", rlog.id, "delete", {
+          createOutboxEvent(generateId, nextEventIso(), "trip_log", rlog.id, "delete", {
             id: rlog.id,
           }),
         );
@@ -199,12 +208,19 @@ export function resolveLoginConflict(
   const mergedTripLogs = [...tripLogMap.values()];
   const owned = applyOwnerId(mergedVehicles, mergedTripLogs, options.targetOwnerId);
 
+  // Inactive vehicle upserts must precede the active vehicle upsert on FIFO sync
+  // to avoid unique index violations on vehicles_one_active_per_owner_idx.
+  const orderedMergedVehicles = [
+    ...owned.vehicles.filter((v) => !v.is_active),
+    ...owned.vehicles.filter((v) => v.is_active),
+  ];
+
   const outboxEvents: OutboxEventDTO[] = [
-    ...owned.vehicles.map((v) =>
-      createOutboxEvent(generateId, nowIso, "vehicle", v.id, "upsert", { ...v }),
+    ...orderedMergedVehicles.map((v) =>
+      createOutboxEvent(generateId, nextEventIso(), "vehicle", v.id, "upsert", { ...v }),
     ),
     ...owned.tripLogs.map((log) =>
-      createOutboxEvent(generateId, nowIso, "trip_log", log.id, "upsert", { ...log }),
+      createOutboxEvent(generateId, nextEventIso(), "trip_log", log.id, "upsert", { ...log }),
     ),
   ];
 

@@ -105,9 +105,22 @@ describe("resolveLoginConflict", () => {
     expect(res.tripLogs).toHaveLength(3);
     expect(res.tripLogs.find((t) => t.id === sharedLogId)?.title).toBe("Shared Tie Remote");
 
-    // Outbox backs up all merged entities
+    // Outbox backs up all merged entities; inactive vehicle upserts precede active one
     expect(res.outboxEvents).toHaveLength(6);
     expect(res.outboxEvents.every((e) => e.operation === "upsert")).toBe(true);
+    const mergedVehicleOps = res.outboxEvents
+      .filter((e) => e.entity_type === "vehicle")
+      .map((e) => `${e.operation}:${String(e.payload.is_active)}`);
+    expect(mergedVehicleOps).toEqual([
+      "upsert:false",
+      "upsert:false",
+      "upsert:true",
+    ]);
+    for (let i = 1; i < res.outboxEvents.length; i += 1) {
+      expect(Date.parse(res.outboxEvents[i]!.created_at)).toBeGreaterThan(
+        Date.parse(res.outboxEvents[i - 1]!.created_at),
+      );
+    }
   });
 
   it("keep_local retains local rows and enqueues deletes for remote-only records", () => {
@@ -125,6 +138,25 @@ describe("resolveLoginConflict", () => {
     expect(deleteEvents.map((e) => e.entity_id).sort()).toEqual(
       [remoteLogId, remoteOnlyVId].sort(),
     );
+
+    // Vehicle outbox ordering: delete -> inactive upsert -> active upsert
+    const keepLocalVehicleOps = res.outboxEvents
+      .filter((e) => e.entity_type === "vehicle")
+      .map((e) =>
+        e.operation === "delete"
+          ? "delete"
+          : `upsert:${String(e.payload.is_active)}`,
+      );
+    expect(keepLocalVehicleOps).toEqual([
+      "delete",
+      "upsert:false",
+      "upsert:true",
+    ]);
+    for (let i = 1; i < res.outboxEvents.length; i += 1) {
+      expect(Date.parse(res.outboxEvents[i]!.created_at)).toBeGreaterThan(
+        Date.parse(res.outboxEvents[i - 1]!.created_at),
+      );
+    }
   });
 
   it("cancel returns local data untouched with empty outbox", () => {
