@@ -19,6 +19,10 @@ export interface PlaceSearchBarProps {
   disabled?: boolean;
   placeholder?: string;
   biasCoords?: { lat: number; lng: number } | null;
+  autoFocus?: boolean;
+  showRecommendedAlways?: boolean;
+  isLocating?: boolean;
+  onUseCurrentLocation?(): void;
   onSelectPlace(point: RoutePoint): void;
 }
 
@@ -29,11 +33,16 @@ export function PlaceSearchBar({
   disabled = false,
   placeholder = "Buscar destino o parada...",
   biasCoords = null,
+  autoFocus = false,
+  showRecommendedAlways = false,
+  isLocating = false,
+  onUseCurrentLocation,
   onSelectPlace,
 }: PlaceSearchBarProps) {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<GeocodingSuggestion[]>([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [isFocused, setIsFocused] = useState(autoFocus);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
@@ -117,9 +126,23 @@ export function PlaceSearchBar({
     setErrorMessage(null);
   };
 
+  const handleClear = () => {
+    if (timerRef.current) {
+      clearTimeout(timerRef.current);
+    }
+    abortRef.current?.abort();
+    setQuery("");
+    setResults([]);
+    setIsSearching(false);
+    setErrorMessage(null);
+  };
+
   if (disabled) {
     return null;
   }
+
+  const showGpsOption =
+    Boolean(onUseCurrentLocation) && (showRecommendedAlways || isFocused || results.length > 0);
 
   return (
     <View style={styles.container}>
@@ -128,18 +151,57 @@ export function PlaceSearchBar({
           style={styles.input}
           value={query}
           onChangeText={handleChangeText}
+          onFocus={() => setIsFocused(true)}
+          onBlur={() => setIsFocused(false)}
           placeholder={placeholder}
           placeholderTextColor="#6b7280"
           autoCorrect={false}
+          autoFocus={autoFocus}
           returnKeyType="search"
         />
-        {isSearching ? <ActivityIndicator size="small" color="#111827" /> : null}
+        {isSearching || isLocating ? (
+          <ActivityIndicator size="small" color="#111827" />
+        ) : query.length > 0 ? (
+          <Pressable
+            onPress={handleClear}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="Limpiar búsqueda"
+            style={styles.clearBtn}
+          >
+            <Text style={styles.clearBtnText}>✕</Text>
+          </Pressable>
+        ) : null}
       </View>
 
       {errorMessage ? (
         <Text style={styles.errorText} accessibilityRole="alert">
           {errorMessage}
         </Text>
+      ) : null}
+
+      {showGpsOption ? (
+        <Pressable
+          style={[styles.gpsItem, isLocating && styles.gpsItemDisabled]}
+          disabled={isLocating}
+          onPress={() => {
+            setResults([]);
+            setErrorMessage(null);
+            onUseCurrentLocation?.();
+          }}
+          accessibilityRole="button"
+          accessibilityLabel="Usar tu ubicación actual con GPS"
+        >
+          <View style={styles.gpsDotOuter}>
+            <View style={styles.gpsDotInner} />
+          </View>
+          <View style={styles.gpsTextGroup}>
+            <Text style={styles.gpsLabel}>
+              {isLocating ? "Obteniendo ubicación GPS..." : "Tu ubicación actual (GPS)"}
+            </Text>
+            <Text style={styles.gpsSublabel}>Recomendada</Text>
+          </View>
+        </Pressable>
       ) : null}
 
       {results.length > 0 ? (
@@ -188,11 +250,63 @@ const styles = StyleSheet.create({
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
+  clearBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+  },
+  clearBtnText: {
+    fontSize: 14,
+    color: "#6b7280",
+    fontWeight: "600",
+  },
   errorText: {
     marginTop: 6,
     fontSize: 12,
     color: "#b91c1c",
     paddingHorizontal: 8,
+  },
+  gpsItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 6,
+    paddingVertical: 10,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    backgroundColor: "#eff6ff",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#bfdbfe",
+  },
+  gpsItemDisabled: {
+    opacity: 0.65,
+  },
+  gpsDotOuter: {
+    width: 18,
+    height: 18,
+    borderRadius: 9,
+    backgroundColor: "rgba(37, 99, 235, 0.2)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  gpsDotInner: {
+    width: 9,
+    height: 9,
+    borderRadius: 4.5,
+    backgroundColor: "#2563eb",
+    borderWidth: 1.5,
+    borderColor: "#ffffff",
+  },
+  gpsTextGroup: {
+    flex: 1,
+  },
+  gpsLabel: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#1d4ed8",
+  },
+  gpsSublabel: {
+    fontSize: 11,
+    color: "#3b82f6",
   },
   list: {
     marginTop: 6,

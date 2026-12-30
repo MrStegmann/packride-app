@@ -2,7 +2,7 @@
   "nodeModulesDir": "none",
   "imports": {
     "@packride/shared-types": "./_shared/shared-types/index.ts",
-    "@packride/geo-core": "../../packages/geo-core/src/index.ts",
+    "@packride/geo-core": "./_shared/geo-core/index.ts",
     "@packride/voice-intents": "../../packages/voice-intents/src/index.ts",
     "@packride/vehicle-catalog": "../../packages/vehicle-catalog/src/index.ts",
     "@supabase/supabase-js": "npm:@supabase/supabase-js@^2.49.0",

@@ -1,9 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { decodePolyline6 } from "@packride/geo-core";
-import type { RoutePoint } from "@packride/shared-types";
+import { MARKER_COLOR_PALETTE, type RoutePoint } from "@packride/shared-types";
 import { getSupabaseClient } from "../../auth/services/supabase-client.ts";
+import {
+  CurrentLocationError,
+  getCurrentGpsPoint,
+  subscribeToGpsLocation,
+} from "../services/current-location.ts";
 import { OPENFREEMAP_STYLE_URL } from "../services/offline-corridor.ts";
 import type { RouteProxyClient } from "../services/route-proxy-client.ts";
 import type { RouteStoreHook } from "../store/use-route-store.ts";
@@ -14,6 +19,7 @@ import { RouteOptionsPanel } from "./RouteOptionsPanel.tsx";
 export interface RoutePlanningScreenProps {
   groupId: string;
   currentUserId: string | null;
+  userMarkerColor?: string | null;
   isLeader: boolean;
   useRouteStore: RouteStoreHook;
   proxyClient: RouteProxyClient;
@@ -41,6 +47,7 @@ function applyAuthorizationHeader(token: string | undefined): void {
 export function RoutePlanningScreen({
   groupId,
   currentUserId,
+  userMarkerColor,
   isLeader,
   useRouteStore,
   proxyClient,
@@ -49,14 +56,46 @@ export function RoutePlanningScreen({
   const [styleURL, setStyleURL] = useState(OPENFREEMAP_STYLE_URL);
   const [usingFallbackStyle, setUsingFallbackStyle] = useState(false);
   const [menuPoint, setMenuPoint] = useState<RoutePoint | null>(null);
+  const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
+  const [isPickingOrigin, setIsPickingOrigin] = useState(false);
+  const [isLocating, setIsLocating] = useState(false);
+  const [locationError, setLocationError] = useState<string | null>(null);
+  const [userLocation, setUserLocation] = useState<RoutePoint | null>(null);
+  const [initialGpsCenter, setInitialGpsCenter] = useState<[number, number] | null>(null);
   const fallbackAttemptedRef = useRef(false);
   const isMountedRef = useRef(true);
+  const hasCenteredOnGpsRef = useRef(false);
+  const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
+
+  const resolvedUserColor = userMarkerColor ?? MARKER_COLOR_PALETTE.color_1;
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
     };
+  }, []);
+
+  // Automatically locate the user via GPS on map open and keep the user dot updated.
+  useEffect(() => {
+    const unsubscribe = subscribeToGpsLocation((point) => {
+      if (!isMountedRef.current) {
+        return;
+      }
+      setUserLocation(point);
+      if (!hasCenteredOnGpsRef.current) {
+        hasCenteredOnGpsRef.current = true;
+        const coord: [number, number] = [point.lng, point.lat];
+        setInitialGpsCenter(coord);
+        cameraRef.current?.setCamera({
+          centerCoordinate: coord,
+          zoomLevel: 14,
+          animationMode: "flyTo",
+          animationDuration: 400,
+        });
+      }
+    });
+    return unsubscribe;
   }, []);
 
   const status = useRouteStore((s) => s.status);
@@ -173,11 +212,62 @@ export function RoutePlanningScreen({
     }
   };
 
-  const centerCoord: [number, number] = origin
-    ? [origin.lng, origin.lat]
-    : destination
-      ? [destination.lng, destination.lat]
-      : DEFAULT_CENTER;
+  const handleOpenDirections = (place: RoutePoint) => {
+    useRouteStore.getState().setDestination(place);
+    setSelectedPlace(place);
+    setLocationError(null);
+    setIsPickingOrigin(true);
+  };
+
+  const handleApplyOrigin = (originPoint: RoutePoint) => {
+    useRouteStore.getState().setOrigin(originPoint);
+    setIsPickingOrigin(false);
+    setSelectedPlace(null);
+    setLocationError(null);
+    triggerRecalculate();
+  };
+
+  const handleUseCurrentLocation = () => {
+    if (isLocating) {
+      return;
+    }
+    setIsLocating(true);
+    setLocationError(null);
+    void getCurrentGpsPoint()
+      .then((point) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setUserLocation(point);
+        handleApplyOrigin(point);
+      })
+      .catch((err) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setLocationError(
+          err instanceof CurrentLocationError
+            ? err.message
+            : "No se pudo obtener tu ubicación actual.",
+        );
+      })
+      .finally(() => {
+        if (isMountedRef.current) {
+          setIsLocating(false);
+        }
+      });
+  };
+
+  const centerCoord: [number, number] =
+    selectedPlace && isPickingOrigin
+      ? [selectedPlace.lng, selectedPlace.lat]
+      : destination && !origin
+        ? [destination.lng, destination.lat]
+        : origin
+          ? [origin.lng, origin.lat]
+          : destination
+            ? [destination.lng, destination.lat]
+            : initialGpsCenter ?? DEFAULT_CENTER;
 
   return (
     <View style={styles.root}>
@@ -188,11 +278,26 @@ export function RoutePlanningScreen({
         onLongPress={handleMapLongPress}
       >
         <MapLibreGL.Camera
-          zoomLevel={origin || destination ? 11 : 9}
+          ref={cameraRef}
+          zoomLevel={origin || destination ? 12 : initialGpsCenter ? 14 : 9}
           centerCoordinate={centerCoord}
           animationMode="flyTo"
           animationDuration={400}
         />
+
+        {userLocation ? (
+          <MapLibreGL.PointAnnotation
+            id="current-user-location"
+            coordinate={[userLocation.lng, userLocation.lat]}
+          >
+            <View
+              style={[
+                styles.pin,
+                { backgroundColor: resolvedUserColor },
+              ]}
+            />
+          </MapLibreGL.PointAnnotation>
+        ) : null}
 
         {routeGeoJson ? (
           <MapLibreGL.ShapeSource id="route-source" shape={routeGeoJson}>
@@ -212,6 +317,11 @@ export function RoutePlanningScreen({
           <MapLibreGL.PointAnnotation
             id="route-origin"
             coordinate={[origin.lng, origin.lat]}
+            onSelected={() => {
+              if (canEdit) {
+                setMenuPoint(origin);
+              }
+            }}
           >
             <View style={[styles.pin, styles.originPin]} />
           </MapLibreGL.PointAnnotation>
@@ -221,6 +331,14 @@ export function RoutePlanningScreen({
           <MapLibreGL.PointAnnotation
             id="route-destination"
             coordinate={[destination.lng, destination.lat]}
+            onSelected={() => {
+              if (!canEdit) {
+                return;
+              }
+              setSelectedPlace(destination);
+              setIsPickingOrigin(false);
+              setLocationError(null);
+            }}
           >
             <View style={[styles.pin, styles.destinationPin]} />
           </MapLibreGL.PointAnnotation>
@@ -238,28 +356,130 @@ export function RoutePlanningScreen({
       </MapLibreGL.MapView>
 
       <View style={styles.topOverlay}>
-        <Pressable
-          style={styles.backBtn}
-          onPress={onBack}
-          accessibilityRole="button"
-        >
-          <Text style={styles.backBtnText}>← Lobby</Text>
-        </Pressable>
+        {isPickingOrigin && canEdit ? (
+          <View style={styles.directionsCard}>
+            <View style={styles.directionsHeader}>
+              <Pressable
+                style={styles.closeDirectionsBtn}
+                onPress={() => {
+                  setIsPickingOrigin(false);
+                  setLocationError(null);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar cómo llegar"
+              >
+                <Text style={styles.closeDirectionsText}>←</Text>
+              </Pressable>
+              <Text style={styles.directionsTitle}>Cómo llegar</Text>
+            </View>
 
-        <View style={styles.searchWrapper}>
-          <PlaceSearchBar
-            proxyClient={proxyClient}
-            disabled={!canEdit}
-            biasCoords={origin ? { lat: origin.lat, lng: origin.lng } : null}
-            onSelectPlace={(point) => {
-              useRouteStore.getState().setDestination(point);
-              triggerRecalculate();
-            }}
-          />
-        </View>
+            <View style={styles.destPill}>
+              <View style={[styles.dotSmall, styles.destinationPin]} />
+              <Text style={styles.destPillText} numberOfLines={1}>
+                {selectedPlace?.label ?? destination?.label ?? "Destino"}
+              </Text>
+            </View>
+
+            <PlaceSearchBar
+              proxyClient={proxyClient}
+              placeholder="Elegir punto de partida..."
+              autoFocus
+              showRecommendedAlways
+              isLocating={isLocating}
+              biasCoords={
+                selectedPlace
+                  ? { lat: selectedPlace.lat, lng: selectedPlace.lng }
+                  : destination
+                    ? { lat: destination.lat, lng: destination.lng }
+                    : null
+              }
+              onUseCurrentLocation={handleUseCurrentLocation}
+              onSelectPlace={handleApplyOrigin}
+            />
+
+            {locationError ? (
+              <Text style={styles.locationErrorText} accessibilityRole="alert">
+                {locationError}
+              </Text>
+            ) : null}
+          </View>
+        ) : (
+          <>
+            <Pressable
+              style={styles.backBtn}
+              onPress={onBack}
+              accessibilityRole="button"
+            >
+              <Text style={styles.backBtnText}>← Lobby</Text>
+            </Pressable>
+
+            <View style={styles.searchWrapper}>
+              <PlaceSearchBar
+                proxyClient={proxyClient}
+                disabled={!canEdit}
+                biasCoords={origin ? { lat: origin.lat, lng: origin.lng } : null}
+                onSelectPlace={(point) => {
+                  useRouteStore.getState().setDestination(point);
+                  setSelectedPlace(point);
+                  setLocationError(null);
+                  setIsPickingOrigin(false);
+                  if (useRouteStore.getState().origin) {
+                    triggerRecalculate();
+                  }
+                }}
+              />
+            </View>
+          </>
+        )}
       </View>
 
       <View style={styles.bottomOverlay}>
+        {selectedPlace && canEdit && !isPickingOrigin ? (
+          <View style={styles.placeCard}>
+            <View style={styles.placeCardHeader}>
+              <View style={styles.placeCardText}>
+                <View style={styles.placeTitleRow}>
+                  <View style={[styles.dotSmall, styles.destinationPin]} />
+                  <Text style={styles.placeTitle} numberOfLines={2}>
+                    {selectedPlace.label}
+                  </Text>
+                </View>
+                <Text style={styles.placeCoords}>
+                  {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
+                </Text>
+              </View>
+              <Pressable
+                style={styles.dismissCardBtn}
+                onPress={() => setSelectedPlace(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar lugar"
+              >
+                <Text style={styles.dismissCardText}>✕</Text>
+              </Pressable>
+            </View>
+
+            <View style={styles.placeActionsRow}>
+              <Pressable
+                style={styles.directionsBtn}
+                onPress={() => handleOpenDirections(selectedPlace)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.directionsBtnText}>Cómo llegar</Text>
+              </Pressable>
+              <Pressable
+                style={styles.secondaryActionBtn}
+                onPress={() => {
+                  setMenuPoint(selectedPlace);
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.secondaryActionText}>Más opciones</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
         <RouteOptionsPanel
           canEdit={canEdit}
           status={status}
@@ -343,11 +563,148 @@ const styles = StyleSheet.create({
   searchWrapper: {
     flex: 1,
   },
+  directionsCard: {
+    flex: 1,
+    backgroundColor: "#ffffff",
+    borderRadius: 14,
+    padding: 12,
+    gap: 8,
+    shadowColor: "#000000",
+    shadowOpacity: 0.16,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 3 },
+    elevation: 6,
+  },
+  directionsHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  closeDirectionsBtn: {
+    backgroundColor: "#f3f4f6",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  closeDirectionsText: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  directionsTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  destPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#f9fafb",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#e5e7eb",
+  },
+  destPillText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#374151",
+  },
+  dotSmall: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+  },
+  locationErrorText: {
+    fontSize: 12,
+    color: "#b91c1c",
+    paddingHorizontal: 4,
+  },
   bottomOverlay: {
     position: "absolute",
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  placeCard: {
+    marginHorizontal: 12,
+    marginBottom: 10,
+    backgroundColor: "#ffffff",
+    borderRadius: 14,
+    padding: 14,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOpacity: 0.14,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  placeCardHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  placeCardText: {
+    flex: 1,
+    gap: 2,
+  },
+  placeTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  placeTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  placeCoords: {
+    fontSize: 12,
+    color: "#6b7280",
+    marginLeft: 18,
+  },
+  dismissCardBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  dismissCardText: {
+    fontSize: 15,
+    color: "#6b7280",
+    fontWeight: "600",
+  },
+  placeActionsRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  directionsBtn: {
+    flex: 1,
+    backgroundColor: "#2563eb",
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: "center",
+  },
+  directionsBtnText: {
+    color: "#ffffff",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  secondaryActionBtn: {
+    backgroundColor: "#f3f4f6",
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  secondaryActionText: {
+    color: "#111827",
+    fontSize: 14,
+    fontWeight: "600",
   },
   pin: {
     width: 16,

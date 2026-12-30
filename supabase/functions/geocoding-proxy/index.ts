@@ -209,7 +209,13 @@ export async function handleGeocodingProxy(
   try {
     upstreamRes = await fetchWithTimeout(
       photonUrl.toString(),
-      { method: "GET" },
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          "User-Agent": "PackRide/1.0 (https://packride.app)",
+        },
+      },
       timeoutMs,
       fetchImpl,
     );

@@ -1,4 +1,6 @@
+import { useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import type {
   ExclusionKey,
   RouteOptions,
@@ -6,6 +8,27 @@ import type {
   RoutingProvider,
   TripStatus,
 } from "@packride/shared-types";
+
+function GearIcon({ color = "#111827", size = 20 }: { color?: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
 
 export interface RouteOptionsPanelProps {
   canEdit: boolean;
@@ -64,8 +87,12 @@ export function RouteOptionsPanel({
   onRemoveWaypoint,
   onStartTrip,
 }: RouteOptionsPanelProps) {
+  const [showExclusions, setShowExclusions] = useState(false);
   const showDegradedBanner = degraded || unappliedExclusions.length > 0;
   const isPlanning = status === "planning";
+  const activeExclusionCount = (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).filter(
+    (key) => options[key],
+  ).length;
 
   return (
     <View style={styles.panel}>
@@ -108,10 +135,33 @@ export function RouteOptionsPanel({
                 : "Planificación"}
           </Text>
         </View>
+        {canEdit && isPlanning ? (
+          <Pressable
+            style={[
+              styles.gearBtn,
+              (showExclusions || activeExclusionCount > 0) && styles.gearBtnActive,
+            ]}
+            onPress={() => setShowExclusions((prev) => !prev)}
+            accessibilityRole="button"
+            accessibilityLabel="Opciones de ruta"
+            accessibilityState={{ expanded: showExclusions }}
+          >
+            <GearIcon
+              color={showExclusions || activeExclusionCount > 0 ? "#1d4ed8" : "#374151"}
+              size={20}
+            />
+            {activeExclusionCount > 0 ? (
+              <View style={styles.gearBadge}>
+                <Text style={styles.gearBadgeText}>{activeExclusionCount}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        ) : null}
       </View>
 
-      {canEdit && isPlanning ? (
+      {canEdit && isPlanning && showExclusions ? (
         <View style={styles.toggles}>
+          <Text style={styles.togglesTitle}>Preferencias de ruta</Text>
           {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
             <View key={key} style={styles.toggleRow}>
               <Text style={styles.toggleLabel}>{EXCLUSION_LABELS[key]}</Text>
@@ -232,6 +282,38 @@ const styles = StyleSheet.create({
   metricsRow: {
     flexDirection: "row",
     justifyContent: "space-between",
+    alignItems: "center",
+    gap: 8,
+  },
+  gearBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 10,
+    backgroundColor: "#f3f4f6",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  gearBtnActive: {
+    backgroundColor: "#dbeafe",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#93c5fd",
+  },
+  gearBadge: {
+    position: "absolute",
+    top: -4,
+    right: -4,
+    minWidth: 16,
+    height: 16,
+    borderRadius: 8,
+    backgroundColor: "#2563eb",
+    alignItems: "center",
+    justifyContent: "center",
+    paddingHorizontal: 3,
+  },
+  gearBadgeText: {
+    color: "#ffffff",
+    fontSize: 10,
+    fontWeight: "700",
   },
   metric: {
     flex: 1,
@@ -249,6 +331,16 @@ const styles = StyleSheet.create({
   },
   toggles: {
     gap: 6,
+    paddingTop: 10,
+    borderTopWidth: StyleSheet.hairlineWidth,
+    borderTopColor: "#e5e7eb",
+  },
+  togglesTitle: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#6b7280",
+    textTransform: "uppercase",
+    marginBottom: 2,
   },
   toggleRow: {
     flexDirection: "row",

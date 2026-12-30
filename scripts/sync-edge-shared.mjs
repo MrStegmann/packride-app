@@ -12,14 +12,30 @@ import { fileURLToPath } from "node:url";
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, "..");
 
-const sourceDir = join(repoRoot, "packages", "shared-types", "src");
-const targetDir = join(
-  repoRoot,
-  "supabase",
-  "functions",
-  "_shared",
-  "shared-types",
-);
+const targets = [
+  {
+    name: "shared-types",
+    sourceDir: join(repoRoot, "packages", "shared-types", "src"),
+    targetDir: join(
+      repoRoot,
+      "supabase",
+      "functions",
+      "_shared",
+      "shared-types",
+    ),
+  },
+  {
+    name: "geo-core",
+    sourceDir: join(repoRoot, "packages", "geo-core", "src"),
+    targetDir: join(
+      repoRoot,
+      "supabase",
+      "functions",
+      "_shared",
+      "geo-core",
+    ),
+  },
+];
 
 const checkOnly = process.argv.includes("--check");
 
@@ -39,58 +55,67 @@ function collectSourceFiles(dir, prefix = "") {
   return files.sort();
 }
 
-const sourceFiles = collectSourceFiles(sourceDir);
-
 if (checkOnly) {
-  const drift = [];
-  const existingFiles = existsSync(targetDir)
-    ? collectSourceFiles(targetDir)
-    : [];
+  let hasDrift = false;
+  for (const { name, sourceDir, targetDir } of targets) {
+    const sourceFiles = collectSourceFiles(sourceDir);
+    const drift = [];
+    const existingFiles = existsSync(targetDir)
+      ? collectSourceFiles(targetDir)
+      : [];
 
-  for (const rel of sourceFiles) {
-    const srcContent = readFileSync(join(sourceDir, rel), "utf8");
-    const dstPath = join(targetDir, rel);
-    if (!existsSync(dstPath)) {
-      drift.push(`missing: ${rel}`);
-      continue;
+    for (const rel of sourceFiles) {
+      const srcContent = readFileSync(join(sourceDir, rel), "utf8");
+      const dstPath = join(targetDir, rel);
+      if (!existsSync(dstPath)) {
+        drift.push(`missing: ${rel}`);
+        continue;
+      }
+      const dstContent = readFileSync(dstPath, "utf8");
+      if (srcContent !== dstContent) {
+        drift.push(`modified: ${rel}`);
+      }
     }
-    const dstContent = readFileSync(dstPath, "utf8");
-    if (srcContent !== dstContent) {
-      drift.push(`modified: ${rel}`);
+
+    for (const rel of existingFiles) {
+      if (!sourceFiles.includes(rel)) {
+        drift.push(`extra: ${rel}`);
+      }
+    }
+
+    if (drift.length > 0) {
+      hasDrift = true;
+      console.error(
+        `Edge ${name} copy is out of sync with packages/${name}/src:`,
+      );
+      for (const item of drift) {
+        console.error(`  - ${item}`);
+      }
     }
   }
 
-  for (const rel of existingFiles) {
-    if (!sourceFiles.includes(rel)) {
-      drift.push(`extra: ${rel}`);
-    }
-  }
-
-  if (drift.length > 0) {
-    console.error(
-      "Edge shared-types copy is out of sync with packages/shared-types/src:",
-    );
-    for (const item of drift) {
-      console.error(`  - ${item}`);
-    }
+  if (hasDrift) {
     console.error("Run `pnpm sync:edge-shared` to update.");
     process.exit(1);
   }
 
-  console.log("Edge shared-types copy is in sync.");
+  console.log("Edge shared copies are in sync.");
   process.exit(0);
 }
 
-rmSync(targetDir, { recursive: true, force: true });
-mkdirSync(targetDir, { recursive: true });
+for (const { name, sourceDir, targetDir } of targets) {
+  const sourceFiles = collectSourceFiles(sourceDir);
+  rmSync(targetDir, { recursive: true, force: true });
+  mkdirSync(targetDir, { recursive: true });
 
-for (const rel of sourceFiles) {
-  const srcPath = join(sourceDir, rel);
-  const dstPath = join(targetDir, rel);
-  mkdirSync(dirname(dstPath), { recursive: true });
-  writeFileSync(dstPath, readFileSync(srcPath));
+  for (const rel of sourceFiles) {
+    const srcPath = join(sourceDir, rel);
+    const dstPath = join(targetDir, rel);
+    mkdirSync(dirname(dstPath), { recursive: true });
+    writeFileSync(dstPath, readFileSync(srcPath));
+  }
+
+  console.log(
+    `Synced ${sourceFiles.length} files from packages/${name}/src to supabase/functions/_shared/${name}.`,
+  );
 }
-
-console.log(
-  `Synced ${sourceFiles.length} files from packages/shared-types/src to supabase/functions/_shared/shared-types.`,
-);

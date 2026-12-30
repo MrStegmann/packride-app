@@ -150,7 +150,7 @@ type Screen =
   | { name: "settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
-  | { name: "map"; groupId: string };
+  | { name: "map"; groupId: string; userMarkerColor: string | null };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -334,7 +334,16 @@ export default function App() {
         currentUserId={currentUserId}
         useGroupStore={useGroupStore}
         onBack={() => setScreen({ name: "home" })}
-        onOpenMap={(groupId) => setScreen({ name: "map", groupId })}
+        onOpenMap={(groupId) => {
+          const member = useGroupStore
+            .getState()
+            .lobbyMembers.find((m) => m.user_id === currentUserId);
+          setScreen({
+            name: "map",
+            groupId,
+            userMarkerColor: member?.marker_color ?? null,
+          });
+        }}
       />
     );
   } else if (screen.name === "map") {
@@ -345,6 +354,7 @@ export default function App() {
       <RoutePlanningScreen
         groupId={screen.groupId}
         currentUserId={currentUserId}
+        userMarkerColor={screen.userMarkerColor}
         isLeader={isLeader}
         useRouteStore={useRouteStore}
         proxyClient={routeProxyClient}
