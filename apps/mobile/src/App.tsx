@@ -1,12 +1,21 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
+import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
 import { getSupabaseClient } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
+import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
+import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
+import { JoinConfirmationModal } from "./features/groups/components/JoinConfirmationModal.tsx";
+import { QrScannerScreen } from "./features/groups/components/QrScannerScreen.tsx";
+import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
+import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
+import { createGroupStore } from "./features/groups/store/use-group-store.ts";
 import {
   LocalRepository,
   type SqliteExecutor,
@@ -15,7 +24,6 @@ import {
   SyncEngine,
   type SyncTransport,
 } from "./features/sync/engine/sync-engine.ts";
-import type { OutboxEventDTO } from "@packride/shared-types";
 
 function createSqliteExecutor(): SqliteExecutor {
   const dbPromise = SQLite.openDatabaseAsync("packride.db");
@@ -84,6 +92,9 @@ function createSupabaseOutboxTransport(): SyncTransport {
 
 const localRepo = new LocalRepository(createSqliteExecutor());
 const authService = createSupabaseAuthService();
+const groupService = createSupabaseGroupService();
+const groupRealtimeManager = createSupabaseGroupRealtimeManager();
+
 const syncEngine = new SyncEngine({
   localRepo,
   transport: createSupabaseOutboxTransport(),
@@ -108,19 +119,75 @@ export const useAuthStore = createAuthStore({
   },
 });
 
+export const useGroupStore = createGroupStore({
+  groupService,
+  localRepo,
+  realtimeManager: groupRealtimeManager,
+});
+
+type Screen =
+  | { name: "home" }
+  | { name: "settings" }
+  | { name: "scanner" }
+  | { name: "lobby"; groupId: string }
+  | { name: "map"; groupId: string };
+
 export default function App() {
-  const [showSettings, setShowSettings] = useState(false);
-  const status = useAuthStore((s) => s.status);
+  const [screen, setScreen] = useState<Screen>({ name: "home" });
+  const [isOnline, setIsOnline] = useState(true);
+  const [isJoiningInvite, setIsJoiningInvite] = useState(false);
+
+  const authStatus = useAuthStore((s) => s.status);
+  const currentUserId = useAuthStore((s) => s.userId);
   const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
   const dismissExpiredGroupNotice = useAuthStore((s) => s.dismissExpiredGroupNotice);
 
-  // Never block initial P-01 render: run bootstrap & connectivity sync in background.
+  const invitationPreview = useGroupStore((s) => s.invitationPreview);
+  const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
+
+  const handleOpenInviteGroupId = useCallback(
+    async (groupId: string) => {
+      const preview = await useGroupStore.getState().loadInvitationPreview(groupId);
+      if (!preview) {
+        return;
+      }
+      useGroupStore.getState().setPendingInviteGroupId(null);
+
+      // Q5 / FR-006: already-claimed member bypasses confirmation modal directly to Lobby.
+      if (preview.is_already_member) {
+        useGroupStore.getState().clearInvitationPreview();
+        setScreen({ name: "lobby", groupId: preview.group_id });
+      }
+    },
+    [],
+  );
+
+  const handleIncomingUrl = useCallback(
+    (rawUrl: string) => {
+      const parsed = parseGroupInviteUrl(rawUrl);
+      if (!parsed.ok) {
+        Alert.alert("Invitación no válida", parsed.message);
+        return;
+      }
+      // Buffer until anonymous/authenticated session holds a valid JWT (cold-start guard).
+      useGroupStore.getState().setPendingInviteGroupId(parsed.invite.group_id);
+      if (isSessionReady) {
+        void handleOpenInviteGroupId(parsed.invite.group_id);
+      }
+    },
+    [isSessionReady, handleOpenInviteGroupId],
+  );
+
+  // Bootstrap identity, connectivity listener, and offline-first Home groups.
   useEffect(() => {
     void useAuthStore.getState().bootstrap();
 
     const unsubscribe = NetInfo.addEventListener((state) => {
-      const isOnline = Boolean(state.isConnected && state.isInternetReachable !== false);
-      void useAuthStore.getState().handleConnectivityChange(isOnline);
+      const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+      setIsOnline(online);
+      void useAuthStore.getState().handleConnectivityChange(online);
+      void useGroupStore.getState().loadGroups(online);
     });
 
     return () => {
@@ -128,38 +195,131 @@ export default function App() {
     };
   }, []);
 
-  if (showSettings) {
-    return (
+  // Refresh Home groups when session becomes ready.
+  useEffect(() => {
+    if (isSessionReady) {
+      void useGroupStore.getState().loadGroups(isOnline);
+    }
+  }, [isSessionReady, isOnline]);
+
+  // Listen to initial & runtime deep links / Universal Links (FR-005).
+  useEffect(() => {
+    void Linking.getInitialURL().then((url) => {
+      if (url) {
+        handleIncomingUrl(url);
+      }
+    });
+
+    const sub = Linking.addEventListener("url", (event) => {
+      handleIncomingUrl(event.url);
+    });
+
+    return () => {
+      sub.remove();
+    };
+  }, [handleIncomingUrl]);
+
+  // Flush buffered cold-start invite once JWT session is ready.
+  useEffect(() => {
+    if (isSessionReady && pendingInviteGroupId) {
+      void handleOpenInviteGroupId(pendingInviteGroupId);
+    }
+  }, [isSessionReady, pendingInviteGroupId, handleOpenInviteGroupId]);
+
+  const handleConfirmJoin = async (input: {
+    displayName: string;
+    claimMemberId: string | null;
+  }) => {
+    if (!invitationPreview || isJoiningInvite) {
+      return;
+    }
+    setIsJoiningInvite(true);
+    const ok = await useGroupStore.getState().joinGroup({
+      groupId: invitationPreview.group_id,
+      displayName: input.displayName,
+      claimMemberId: input.claimMemberId,
+    });
+    setIsJoiningInvite(false);
+    if (ok) {
+      setScreen({ name: "lobby", groupId: invitationPreview.group_id });
+    }
+  };
+
+  let content = (
+    <HomeGroupsScreen
+      useGroupStore={useGroupStore}
+      defaultDisplayName="Piloto"
+      expiredGroupNotice={expiredGroupNotice}
+      onDismissExpiredNotice={dismissExpiredGroupNotice}
+      onOpenSettings={() => setScreen({ name: "settings" })}
+      onOpenScanner={() => setScreen({ name: "scanner" })}
+      onOpenLobby={(groupId) => setScreen({ name: "lobby", groupId })}
+    />
+  );
+
+  if (screen.name === "settings") {
+    content = (
       <AccountSettingsScreen
         useAuthStore={useAuthStore}
-        onBack={() => setShowSettings(false)}
+        onBack={() => setScreen({ name: "home" })}
       />
+    );
+  } else if (screen.name === "scanner") {
+    content = (
+      <QrScannerScreen
+        onInviteValidated={(groupId) => {
+          setScreen({ name: "home" });
+          useGroupStore.getState().setPendingInviteGroupId(groupId);
+          if (isSessionReady) {
+            void handleOpenInviteGroupId(groupId);
+          }
+        }}
+        onCancel={() => setScreen({ name: "home" })}
+      />
+    );
+  } else if (screen.name === "lobby") {
+    content = (
+      <GroupLobbyScreen
+        groupId={screen.groupId}
+        currentUserId={currentUserId}
+        useGroupStore={useGroupStore}
+        onBack={() => setScreen({ name: "home" })}
+        onOpenMap={(groupId) => setScreen({ name: "map", groupId })}
+      />
+    );
+  } else if (screen.name === "map") {
+    content = (
+      <View style={styles.mapPlaceholder}>
+        <Text style={styles.mapTitle}>Mapa del grupo</Text>
+        <Text style={styles.mapSubtitle}>
+          Vista de mapa y ruta compartida (FEAT-004 / FEAT-005).
+        </Text>
+        <Pressable
+          style={styles.backLobbyBtn}
+          onPress={() => setScreen({ name: "lobby", groupId: screen.groupId })}
+          accessibilityRole="button"
+        >
+          <Text style={styles.backLobbyText}>Volver al Lobby</Text>
+        </Pressable>
+      </View>
     );
   }
 
   return (
-    <View style={styles.container}>
-      <Text style={styles.title}>PackRide</Text>
-      <Text style={styles.subtitle}>Estado de identidad: {status}</Text>
+    <View style={styles.root}>
+      {content}
 
-      {expiredGroupNotice ? (
-        <View style={styles.notice}>
-          <Text style={styles.noticeText}>
-            Tu sesión anónima anterior expiró, pero tus datos locales están intactos.
-          </Text>
-          <Pressable onPress={dismissExpiredGroupNotice}>
-            <Text style={styles.noticeAction}>Entendido</Text>
-          </Pressable>
-        </View>
-      ) : null}
-
-      <Pressable
-        style={styles.button}
-        onPress={() => setShowSettings(true)}
-        accessibilityRole="button"
-      >
-        <Text style={styles.buttonText}>Cuenta y ajustes</Text>
-      </Pressable>
+      <JoinConfirmationModal
+        visible={Boolean(invitationPreview)}
+        preview={invitationPreview}
+        defaultDisplayName=""
+        isSubmitting={isJoiningInvite}
+        onAccept={(input) => void handleConfirmJoin(input)}
+        onCancel={() => {
+          useGroupStore.getState().clearInvitationPreview();
+          useGroupStore.getState().setPendingInviteGroupId(null);
+        }}
+      />
 
       <StatusBar style="auto" />
     </View>
@@ -167,49 +327,36 @@ export default function App() {
 }
 
 const styles = StyleSheet.create({
-  container: {
+  root: {
+    flex: 1,
+  },
+  mapPlaceholder: {
     flex: 1,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: "#ffffff",
     padding: 24,
+    backgroundColor: "#f9fafb",
   },
-  title: {
-    fontSize: 28,
+  mapTitle: {
+    fontSize: 22,
     fontWeight: "700",
     color: "#111827",
   },
-  subtitle: {
+  mapSubtitle: {
     marginTop: 8,
-    fontSize: 16,
-    color: "#4b5563",
-  },
-  notice: {
-    marginTop: 16,
-    padding: 12,
-    borderRadius: 8,
-    backgroundColor: "#fef3c7",
-    alignItems: "center",
-  },
-  noticeText: {
-    color: "#92400e",
+    fontSize: 14,
+    color: "#6b7280",
     textAlign: "center",
   },
-  noticeAction: {
-    marginTop: 8,
-    color: "#1d4ed8",
-    fontWeight: "600",
-  },
-  button: {
-    marginTop: 24,
+  backLobbyBtn: {
+    marginTop: 20,
+    backgroundColor: "#111827",
     paddingHorizontal: 20,
     paddingVertical: 12,
-    borderRadius: 8,
-    backgroundColor: "#111827",
+    borderRadius: 10,
   },
-  buttonText: {
+  backLobbyText: {
     color: "#ffffff",
-    fontSize: 16,
     fontWeight: "600",
   },
 });

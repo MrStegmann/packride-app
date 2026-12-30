@@ -86,6 +86,7 @@ describe("error catalog and envelope", () => {
     FORBIDDEN_NOT_LEADER: 403,
     FORBIDDEN_COPILOT_VOTE: 403,
     LEADER_CHANGE_BLOCKED_DRIVING: 409,
+    COPILOT_LIMIT_REACHED: 409,
     PROPOSAL_ALREADY_CLOSED: 409,
     INVALID_ROUTE_TRANSITION: 409,
     VALIDATION_ERROR: 422,
@@ -94,9 +95,9 @@ describe("error catalog and envelope", () => {
     UPSTREAM_TIMEOUT: 504,
   };
 
-  it("exposes exactly the 10 canonical error codes and HTTP status mappings", () => {
+  it("exposes exactly the 11 canonical error codes and HTTP status mappings", () => {
     const codes = ErrorCodeSchema.options;
-    expect(codes).toHaveLength(10);
+    expect(codes).toHaveLength(11);
     expect(Object.keys(ERROR_HTTP_STATUS).sort()).toEqual(
       Object.keys(expectedStatuses).sort(),
     );

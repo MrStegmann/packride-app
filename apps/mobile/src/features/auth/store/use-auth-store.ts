@@ -103,7 +103,19 @@ export function createAuthStore(deps: AuthStoreDeps) {
 
     async bootstrap() {
       await deps.localRepo.initialize();
-      const existing = await deps.authService.getCurrentSession();
+      let existing: Awaited<ReturnType<AuthService["getCurrentSession"]>> = null;
+      try {
+        existing = await deps.authService.getCurrentSession();
+      } catch {
+        set({
+          status: "LocalOnly",
+          userId: null,
+          email: null,
+          isAnonymous: true,
+          lastError: null,
+        });
+        return;
+      }
 
       if (existing) {
         if (!get().isOnline) {

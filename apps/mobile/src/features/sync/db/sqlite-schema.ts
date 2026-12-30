@@ -55,4 +55,38 @@ export const SQLITE_SCHEMA_STATEMENTS: readonly string[] = [
   );`,
 
   `CREATE INDEX IF NOT EXISTS outbox_status_created_idx ON outbox (status, created_at);`,
+
+  `CREATE TABLE IF NOT EXISTS groups_cache (
+    id TEXT PRIMARY KEY NOT NULL,
+    name TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('planning', 'driving', 'archived')),
+    created_by TEXT NOT NULL,
+    leader_id TEXT NOT NULL,
+    budget_note TEXT,
+    settings TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS group_members_cache (
+    id TEXT PRIMARY KEY NOT NULL,
+    group_id TEXT NOT NULL,
+    user_id TEXT,
+    vehicle_id TEXT,
+    display_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK (role IN ('leader', 'member')),
+    claim_status TEXT NOT NULL CHECK (claim_status IN ('unclaimed', 'claimed')),
+    is_copilot INTEGER NOT NULL DEFAULT 0,
+    marker_color TEXT NOT NULL,
+    is_hidden_on_map INTEGER NOT NULL DEFAULT 0,
+    joined_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    vehicle_model_name TEXT,
+    avg_consumption_l_100km REAL,
+    tank_capacity_l REAL,
+    initial_fuel_pct REAL
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS group_members_cache_group_id_idx
+    ON group_members_cache (group_id);`,
 ];
