@@ -14,6 +14,7 @@ import {
 } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
+import { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
 import { LocationService } from "./features/driving/services/location-service.ts";
 import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
 import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
@@ -115,6 +116,9 @@ const groupRouteService = createSupabaseGroupRouteService();
 const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
 const locationService = new LocationService();
 const telemetryChannel = createSupabaseTelemetryChannel(() => getSupabaseClient());
+const liveRouteRerouter = new LiveRouteRerouter({
+  onReroute: (origin) => useRouteStore.getState().rerouteFromGps(origin),
+});
 const telemetryMapController = new TelemetryMapController({
   selfMemberId: null,
   onLaggingAlertChange: (alert) => {
@@ -184,9 +188,12 @@ export default function App() {
   const groups = useGroupStore((s) => s.groups);
   const activeRoutePolyline = useRouteStore((s) => s.polyline);
   const activeRouteOrigin = useRouteStore((s) => s.origin);
+  const activeRouteDestination = useRouteStore((s) => s.destination);
+  const activeRouteWaypoints = useRouteStore((s) => s.waypoints);
   const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
   const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
   const activeRouteId = useRouteStore((s) => s.routeId);
+  const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
   const selfMemberId =
@@ -200,7 +207,8 @@ export default function App() {
   );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
 
-  // Keep member directory & route polyline synchronized with the imperative telemetry controller.
+  // Keep member directory & route polyline synchronized with the imperative telemetry controller
+  // and dynamic GPS route rerouter.
   useEffect(() => {
     const decoded: LatLng[] = activeRoutePolyline
       ? decodePolyline6(activeRoutePolyline)
@@ -210,7 +218,21 @@ export default function App() {
       etaSec: activeRouteEtaSec,
     });
     locationService.updateRoute(decoded);
-  }, [activeRoutePolyline, activeRouteDistanceM, activeRouteEtaSec]);
+    const waypointsKey = activeRouteWaypoints
+      .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+      .join("|");
+    liveRouteRerouter.updateRoute({
+      destination: activeRouteDestination,
+      polyline: decoded,
+      waypointsKey,
+    });
+  }, [
+    activeRoutePolyline,
+    activeRouteDestination,
+    activeRouteWaypoints,
+    activeRouteDistanceM,
+    activeRouteEtaSec,
+  ]);
 
   useEffect(() => {
     const selfMember = lobbyMembers.find((m) => m.user_id === currentUserId);
@@ -258,6 +280,7 @@ export default function App() {
       locationService.stop();
       telemetryChannel.unsubscribe();
       telemetryMapController.clear();
+      liveRouteRerouter.reset();
       return;
     }
 
@@ -285,6 +308,10 @@ export default function App() {
             telemetryMapController.setSelfMemberId(frame.member_id);
             telemetryMapController.ingestFrame(frame);
             void telemetryChannel.sendFrame(frame);
+            void liveRouteRerouter.handleGpsLocation({
+              lat: frame.lat,
+              lng: frame.lng,
+            });
           },
           onHudUpdate: (hud) => {
             const store = useDrivingStore.getState();
@@ -548,6 +575,7 @@ export default function App() {
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}
         isLeader={isLeader}
+        isRerouting={activeRouteIsRerouting}
         proxyClient={routeProxyClient}
         biasCoords={
           activeRouteOrigin
@@ -572,10 +600,19 @@ export default function App() {
         }}
         onAddWaypoint={(point) => {
           const store = useRouteStore.getState();
-          store.addWaypoint(point);
-          if (store.origin && store.destination) {
-            void store.recalculateRoute();
-          }
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              store.setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              store.addWaypoint(point);
+              if (store.origin && store.destination) {
+                void store.recalculateRoute();
+              }
+            });
         }}
         onBackToLobby={() => {
           // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.

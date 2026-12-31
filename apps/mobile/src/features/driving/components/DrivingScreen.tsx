@@ -1,7 +1,12 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
-import type { LatLng } from "@packride/geo-core";
+import {
+  computeCumulativeDistances,
+  haversineDistanceMeters,
+  slicePolylineFromPoint,
+  type LatLng,
+} from "@packride/geo-core";
 import { TELEMETRY_DEFAULTS, type RoutePoint } from "@packride/shared-types";
 import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.tsx";
 import { getCurrentGpsPoint } from "../../route-planning/services/current-location.ts";
@@ -25,6 +30,7 @@ export interface DrivingScreenProps {
   onBackToLobby: () => void;
   onEndTrip?: () => void;
   isLeader?: boolean;
+  isRerouting?: boolean;
   proxyClient?: RouteProxyClient;
   biasCoords?: { lat: number; lng: number } | null;
   onChangeDestination?: (point: RoutePoint) => void;
@@ -38,6 +44,7 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
 const CENTERED_TOLERANCE_M = 80;
+const ROUTE_TRIM_MIN_MOVE_M = 5;
 const FOLLOW_CAMERA_PADDING = {
   paddingTop: 220,
   paddingBottom: 0,
@@ -107,6 +114,7 @@ export function DrivingScreen({
   onBackToLobby,
   onEndTrip,
   isLeader = false,
+  isRerouting = false,
   proxyClient,
   biasCoords = null,
   onChangeDestination,
@@ -115,6 +123,7 @@ export function DrivingScreen({
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [isPointerCentered, setIsPointerCentered] = useState(true);
+  const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
   const [cameraTarget, setCameraTarget] = useState<{
     centerCoordinate: [number, number];
     heading: number;
@@ -132,6 +141,7 @@ export function DrivingScreen({
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
   const lastRegionCenterRef = useRef<[number, number] | null>(null);
   const deviceCoordRef = useRef<[number, number] | null>(null);
+  const lastTrimmedPosRef = useRef<LatLng | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
   const lastCameraTargetRef = useRef<{
     lat: number;
@@ -151,8 +161,21 @@ export function DrivingScreen({
   const isChannelConnected = useDrivingStore((s) => s.isChannelConnected);
   const setCameraMode = useDrivingStore((s) => s.setCameraMode);
 
+  const cumulativeRouteDistances = useMemo(
+    () => computeCumulativeDistances(routePolyline),
+    [routePolyline],
+  );
+
   const routeGeoJson = useMemo(() => {
-    const coords = routePolyline.map((p) => [p.lng, p.lat]);
+    const basePoints =
+      selfPosition && routePolyline.length >= 2
+        ? slicePolylineFromPoint(
+            selfPosition,
+            routePolyline,
+            cumulativeRouteDistances,
+          ).remainingPoints
+        : routePolyline;
+    const coords = basePoints.map((p) => [p.lng, p.lat]);
     return {
       type: "Feature" as const,
       geometry: {
@@ -161,7 +184,7 @@ export function DrivingScreen({
       },
       properties: {},
     };
-  }, [routePolyline]);
+  }, [routePolyline, cumulativeRouteDistances, selfPosition]);
 
   const clearRecenterTimer = useCallback(() => {
     if (recenterTimerRef.current) {
@@ -313,6 +336,11 @@ export function DrivingScreen({
         }
         const coord: [number, number] = [point.lng, point.lat];
         deviceCoordRef.current = coord;
+        if (!lastTrimmedPosRef.current) {
+          const initialPos = { lat: point.lat, lng: point.lng };
+          lastTrimmedPosRef.current = initialPos;
+          setSelfPosition(initialPos);
+        }
         const state = useDrivingStore.getState();
         if (
           isMapReadyRef.current &&
@@ -381,6 +409,18 @@ export function DrivingScreen({
 
       const selfFeature = layers.self.features[0] ?? null;
       latestSelfFeatureRef.current = selfFeature;
+      if (selfFeature) {
+        const [selfLng, selfLat] = selfFeature.geometry.coordinates;
+        const nextPos: LatLng = { lat: selfLat, lng: selfLng };
+        const prevPos = lastTrimmedPosRef.current;
+        if (
+          !prevPos ||
+          haversineDistanceMeters(prevPos, nextPos) >= ROUTE_TRIM_MIN_MOVE_M
+        ) {
+          lastTrimmedPosRef.current = nextPos;
+          setSelfPosition(nextPos);
+        }
+      }
       const regionCenter = lastRegionCenterRef.current;
       if (selfFeature && regionCenter) {
         const centered =
@@ -667,6 +707,11 @@ export function DrivingScreen({
         </View>
 
         {isPlanningFallback && <GpsPermissionBanner />}
+        {isRerouting && (
+          <View style={styles.reroutingPill} accessibilityLiveRegion="polite">
+            <Text style={styles.reroutingPillText}>Recalculando ruta...</Text>
+          </View>
+        )}
         {laggingAlert && <LaggingPill alert={laggingAlert} />}
       </View>
 
@@ -1012,5 +1057,19 @@ const styles = StyleSheet.create({
   },
   recenterButtonTextDisabled: {
     color: "#94A3B8",
+  },
+  reroutingPill: {
+    alignSelf: "center",
+    backgroundColor: "rgba(37, 99, 235, 0.92)",
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+    borderWidth: 1,
+    borderColor: "rgba(191, 219, 254, 0.7)",
+  },
+  reroutingPillText: {
+    color: "#FFFFFF",
+    fontSize: 12,
+    fontWeight: "700",
   },
 });

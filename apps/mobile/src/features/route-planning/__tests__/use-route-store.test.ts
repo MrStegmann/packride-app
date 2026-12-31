@@ -294,4 +294,88 @@ describe("useRouteStore", () => {
     expect(store.getState().status).toBe("planning");
     expect(store.getState().routeId).toBeNull();
   });
+
+  it("reroutes from live GPS origin while keeping destination fixed and immutable", async () => {
+    const deps = makeDeps();
+    const fixedDest = { lat: 36.7213, lng: -4.4214, label: "Málaga" };
+    const gpsOrigin = { lat: 36.59, lng: -4.55, label: "Mi ubicación actual" };
+
+    vi.mocked(deps.proxyClient.calculateRoute).mockResolvedValueOnce({
+      polyline: "rerouted_poly6",
+      distance_m: 18500,
+      eta_sec: 1200,
+      provider: "valhalla",
+      degraded: false,
+      unapplied_exclusions: [],
+      cache_hit: false,
+    });
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(
+      makeSavedRoute({
+        status: "driving",
+        destination: fixedDest,
+      }),
+    );
+
+    const ok = await store.getState().rerouteFromGps(gpsOrigin);
+
+    expect(ok).toBe(true);
+    expect(deps.proxyClient.calculateRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: gpsOrigin,
+        destination: fixedDest,
+      }),
+    );
+    expect(deps.routeService.savePlanningRoute).not.toHaveBeenCalled();
+    expect(store.getState().origin).toEqual(gpsOrigin);
+    expect(store.getState().destination).toEqual(fixedDest);
+    expect(store.getState().polyline).toBe("rerouted_poly6");
+    expect(store.getState().isRerouting).toBe(false);
+  });
+
+  it("discards stale GPS reroute if destination changes while request is in flight", async () => {
+    const deps = makeDeps();
+    const originalDest = { lat: 36.7213, lng: -4.4214, label: "Málaga" };
+    const newDest = { lat: 36.51, lng: -4.88, label: "Marbella" };
+
+    let resolveRoute!: (value: Awaited<ReturnType<RouteProxyClient["calculateRoute"]>>) => void;
+    vi.mocked(deps.proxyClient.calculateRoute).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRoute = resolve;
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(
+      makeSavedRoute({
+        status: "driving",
+        destination: originalDest,
+      }),
+    );
+
+    const reroutePromise = store
+      .getState()
+      .rerouteFromGps({ lat: 36.59, lng: -4.55, label: "Mi ubicación actual" });
+
+    store.getState().setDestination(newDest);
+
+    resolveRoute({
+      polyline: "stale_reroute_poly6",
+      distance_m: 18500,
+      eta_sec: 1200,
+      provider: "valhalla",
+      degraded: false,
+      unapplied_exclusions: [],
+      cache_hit: false,
+    });
+
+    const ok = await reroutePromise;
+    expect(ok).toBe(false);
+    expect(store.getState().destination).toEqual(newDest);
+    expect(store.getState().polyline).toBe("encoded_poly6");
+    expect(store.getState().isRerouting).toBe(false);
+  });
 });

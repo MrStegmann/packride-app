@@ -17,8 +17,10 @@ export {
   computeCumulativeDistances,
   projectPointOntoPolyline,
   pointAtDistanceOnPolyline,
+  slicePolylineFromPoint,
   type PolylineProjectionResult,
   type PolylinePointResult,
+  type SlicedPolylineResult,
 } from "./linear-referencing.ts";
 
 export {

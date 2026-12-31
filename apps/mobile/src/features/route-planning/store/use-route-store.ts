@@ -37,6 +37,7 @@ export interface RouteStoreState {
   unappliedExclusions: ExclusionKey[];
   isLoading: boolean;
   isCalculating: boolean;
+  isRerouting: boolean;
   isSaving: boolean;
   isStarting: boolean;
   isEnding: boolean;
@@ -54,6 +55,10 @@ export interface RouteStoreState {
   moveWaypoint(fromIndex: number, toIndex: number): void;
   toggleExclusion(key: ExclusionKey): void;
   recalculateRoute(): Promise<void>;
+  rerouteFromGps(
+    currentPoint: RoutePoint,
+    opts?: { syncToGroup?: boolean },
+  ): Promise<boolean>;
   startTrip(): Promise<boolean>;
   endTrip(): Promise<boolean>;
   clearError(): void;
@@ -96,6 +101,7 @@ function createInitialData() {
     unappliedExclusions: [] as ExclusionKey[],
     isLoading: false,
     isCalculating: false,
+    isRerouting: false,
     isSaving: false,
     isStarting: false,
     isEnding: false,
@@ -322,6 +328,106 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
       } finally {
         set({ isSaving: false });
       }
+    },
+
+    async rerouteFromGps(currentPoint, opts) {
+      const {
+        groupId,
+        currentUserId,
+        routeId,
+        destination,
+        waypoints,
+        options,
+        status,
+        isRerouting,
+      } = get();
+
+      if (!destination || status === "completed" || isRerouting) {
+        return false;
+      }
+
+      const targetDestLat = destination.lat;
+      const targetDestLng = destination.lng;
+      const targetWaypointsKey = waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|");
+
+      set({ isRerouting: true });
+
+      let proxyResult;
+      try {
+        proxyResult = await deps.proxyClient.calculateRoute({
+          origin: currentPoint,
+          destination,
+          waypoints: waypoints.map((w) => ({
+            lat: w.lat,
+            lng: w.lng,
+            label: w.label,
+          })),
+          options,
+          mode: "planning",
+        });
+      } catch {
+        set({ isRerouting: false });
+        return false;
+      }
+
+      // Discard stale reroute if the fixed destination or waypoints changed while in flight.
+      const latest = get();
+      const latestDest = latest.destination;
+      const latestWaypointsKey = latest.waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|");
+      if (
+        latest.status === "completed" ||
+        !latestDest ||
+        latestDest.lat !== targetDestLat ||
+        latestDest.lng !== targetDestLng ||
+        latestWaypointsKey !== targetWaypointsKey
+      ) {
+        set({ isRerouting: false });
+        return false;
+      }
+
+      // Origin adapts to live GPS; destination remains strictly fixed and immutable.
+      set({
+        isRerouting: false,
+        origin: currentPoint,
+        polyline: proxyResult.polyline,
+        distanceM: proxyResult.distance_m,
+        etaSec: proxyResult.eta_sec,
+        provider: proxyResult.provider,
+        degraded: proxyResult.degraded,
+        unappliedExclusions: [...proxyResult.unapplied_exclusions],
+      });
+
+      if (opts?.syncToGroup && groupId && currentUserId) {
+        set({ isSaving: true });
+        try {
+          const saved = await deps.routeService.savePlanningRoute({
+            routeId,
+            groupId,
+            updatedBy: currentUserId,
+            origin: currentPoint,
+            destination: latestDest,
+            waypoints: latest.waypoints,
+            options: latest.options,
+            polyline: proxyResult.polyline,
+            distance_m: proxyResult.distance_m,
+            eta_sec: proxyResult.eta_sec,
+            degraded: proxyResult.degraded,
+            unapplied_exclusions: proxyResult.unapplied_exclusions,
+            provider: proxyResult.provider,
+          });
+          get().applySyncedRoute(saved);
+        } catch {
+          // Keep local adapted route intact if group sync fails.
+        } finally {
+          set({ isSaving: false });
+        }
+      }
+
+      return true;
     },
 
     async startTrip() {

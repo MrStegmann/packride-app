@@ -5,6 +5,7 @@ import {
   haversineDistanceMeters,
   pointAtDistanceOnPolyline,
   projectPointOntoPolyline,
+  slicePolylineFromPoint,
 } from "../linear-referencing.ts";
 
 describe("linear-referencing", () => {
@@ -73,5 +74,26 @@ describe("linear-referencing", () => {
 
     const nanRes = pointAtDistanceOnPolyline(Number.NaN, straightNorth, cum);
     expect(nanRes.point).toEqual(straightNorth[0]);
+  });
+
+  it("slices remaining polyline from the driver position to the fixed destination", () => {
+    const cum = computeCumulativeDistances(straightNorth);
+    const midpoint = { lat: 36.505, lng: -4.6 };
+    const sliced = slicePolylineFromPoint(midpoint, straightNorth, cum);
+
+    expect(sliced.remainingPoints).toHaveLength(3);
+    expect(sliced.remainingPoints[0]!.lat).toBeCloseTo(36.505, 5);
+    expect(sliced.remainingPoints[1]).toEqual(straightNorth[1]);
+    expect(sliced.remainingPoints[2]).toEqual(straightNorth[2]);
+    expect(sliced.lateralDistanceM).toBeLessThan(1);
+
+    const nearEnd = slicePolylineFromPoint({ lat: 36.52, lng: -4.6 }, straightNorth, cum);
+    expect(nearEnd.remainingPoints).toHaveLength(2);
+    expect(nearEnd.remainingPoints[1]).toEqual(straightNorth[2]);
+
+    expect(slicePolylineFromPoint(midpoint, []).remainingPoints).toEqual([]);
+    expect(slicePolylineFromPoint(midpoint, [straightNorth[0]!]).remainingPoints).toEqual([
+      straightNorth[0],
+    ]);
   });
 });

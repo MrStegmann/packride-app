@@ -222,3 +222,66 @@ export function pointAtDistanceOnPolyline(
     headingDeg: computeBearingDeg(points[lastIdx - 1]!, points[lastIdx]!),
   };
 }
+
+export interface SlicedPolylineResult {
+  remainingPoints: LatLng[];
+  sMeters: number;
+  lateralDistanceM: number;
+  projectedPoint: LatLng;
+}
+
+/**
+ * Slices a polyline from the projection of `point` onward to the fixed destination vertex.
+ * Returns the projected point followed by all remaining vertices so the rendered route
+ * shortens as the vehicle progresses along it.
+ */
+export function slicePolylineFromPoint(
+  point: LatLng,
+  points: readonly LatLng[],
+  cumulativeDistances?: readonly number[],
+): SlicedPolylineResult {
+  if (points.length === 0) {
+    return {
+      remainingPoints: [],
+      sMeters: 0,
+      lateralDistanceM: 0,
+      projectedPoint: { ...point },
+    };
+  }
+
+  if (points.length === 1) {
+    const only = points[0]!;
+    return {
+      remainingPoints: [{ ...only }],
+      sMeters: 0,
+      lateralDistanceM: haversineDistanceMeters(point, only),
+      projectedPoint: { ...only },
+    };
+  }
+
+  const cum =
+    cumulativeDistances && cumulativeDistances.length === points.length
+      ? cumulativeDistances
+      : computeCumulativeDistances(points);
+
+  const projection = projectPointOntoPolyline(point, points, cum);
+  const remaining: LatLng[] = [projection.projectedPoint];
+
+  for (let i = 0; i < points.length; i++) {
+    if ((cum[i] ?? 0) > projection.sMeters + 0.01) {
+      remaining.push(points[i]!);
+    }
+  }
+
+  const destination = points[points.length - 1]!;
+  if (remaining.length < 2) {
+    remaining.push({ ...destination });
+  }
+
+  return {
+    remainingPoints: remaining,
+    sMeters: projection.sMeters,
+    lateralDistanceM: projection.lateralDistanceM,
+    projectedPoint: projection.projectedPoint,
+  };
+}
