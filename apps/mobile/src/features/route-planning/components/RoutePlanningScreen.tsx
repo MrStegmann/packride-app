@@ -171,6 +171,20 @@ export function RoutePlanningScreen({
     };
   }, [usingFallbackStyle]);
 
+  const userLocationGeoJson = useMemo(() => {
+    if (!userLocation) {
+      return null;
+    }
+    return {
+      type: "Feature" as const,
+      properties: {},
+      geometry: {
+        type: "Point" as const,
+        coordinates: [userLocation.lng, userLocation.lat],
+      },
+    };
+  }, [userLocation]);
+
   const routeGeoJson = useMemo(() => {
     if (!polyline) {
       return null;
@@ -308,20 +322,6 @@ export function RoutePlanningScreen({
           }}
         />
 
-        {userLocation ? (
-          <MapLibreGL.PointAnnotation
-            id="current-user-location"
-            coordinate={[userLocation.lng, userLocation.lat]}
-          >
-            <View
-              style={[
-                styles.pin,
-                { backgroundColor: resolvedUserColor },
-              ]}
-            />
-          </MapLibreGL.PointAnnotation>
-        ) : null}
-
         {routeGeoJson ? (
           <MapLibreGL.ShapeSource id="route-source" shape={routeGeoJson}>
             <MapLibreGL.LineLayer
@@ -331,6 +331,33 @@ export function RoutePlanningScreen({
                 lineWidth: 5,
                 lineCap: "round",
                 lineJoin: "round",
+              }}
+            />
+          </MapLibreGL.ShapeSource>
+        ) : null}
+
+        {userLocationGeoJson ? (
+          <MapLibreGL.ShapeSource
+            id="current-user-location-source"
+            shape={userLocationGeoJson}
+          >
+            <MapLibreGL.CircleLayer
+              id="current-user-location-halo"
+              style={{
+                circleRadius: 14,
+                circleColor: resolvedUserColor,
+                circleOpacity: 0.25,
+                circlePitchAlignment: "map",
+              }}
+            />
+            <MapLibreGL.CircleLayer
+              id="current-user-location-dot"
+              style={{
+                circleRadius: 7,
+                circleColor: resolvedUserColor,
+                circleStrokeWidth: 2,
+                circleStrokeColor: "#ffffff",
+                circlePitchAlignment: "map",
               }}
             />
           </MapLibreGL.ShapeSource>
