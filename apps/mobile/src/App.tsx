@@ -4,6 +4,7 @@ import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, View } from "react-native";
+import { decodePolyline6, type LatLng } from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
@@ -12,6 +13,13 @@ import {
   isSupabaseConfigured,
 } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
+import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
+import { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
+import { LocationService } from "./features/driving/services/location-service.ts";
+import { SpeedLimitService } from "./features/driving/services/speed-limit-service.ts";
+import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
+import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
+import { useDrivingStore } from "./features/driving/store/use-driving-store.ts";
 import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
 import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
 import { JoinConfirmationModal } from "./features/groups/components/JoinConfirmationModal.tsx";
@@ -20,6 +28,7 @@ import { createSupabaseGroupRealtimeManager } from "./features/groups/services/g
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
 import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
+import { getCurrentGpsPoint } from "./features/route-planning/services/current-location.ts";
 import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
 import { createSupabaseGroupRouteService } from "./features/route-planning/services/group-route-service.ts";
 import { downloadCorridorOffline } from "./features/route-planning/services/offline-corridor.ts";
@@ -35,7 +44,15 @@ import {
 } from "./features/sync/engine/sync-engine.ts";
 
 function createSqliteExecutor(): SqliteExecutor {
-  const dbPromise = SQLite.openDatabaseAsync("packride.db");
+  const dbPromise = SQLite.openDatabaseAsync("packride.db").then(async (db) => {
+    try {
+      await db.execAsync("PRAGMA busy_timeout = 5000;");
+      await db.execAsync("PRAGMA journal_mode = WAL;");
+    } catch {
+      // Keep default journal mode if platform SQLite build rejects PRAGMA.
+    }
+    return db;
+  });
   return {
     async execAsync(sql) {
       const db = await dbPromise;
@@ -106,6 +123,25 @@ const groupRealtimeManager = createSupabaseGroupRealtimeManager();
 const routeProxyClient = createSupabaseRouteProxyClient();
 const groupRouteService = createSupabaseGroupRouteService();
 const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
+const locationService = new LocationService();
+const telemetryChannel = createSupabaseTelemetryChannel(() => getSupabaseClient());
+const liveRouteRerouter = new LiveRouteRerouter({
+  onReroute: (origin, meta) =>
+    useRouteStore.getState().rerouteFromGps(origin, {
+      headingDeg: meta?.headingDeg,
+    }),
+});
+const speedLimitService = new SpeedLimitService({
+  onRoadMetaChange: (roadMeta) => {
+    locationService.updateRoadMeta(roadMeta);
+  },
+});
+const telemetryMapController = new TelemetryMapController({
+  selfMemberId: null,
+  onLaggingAlertChange: (alert) => {
+    useDrivingStore.getState().setLaggingAlert(alert);
+  },
+});
 
 const syncEngine = new SyncEngine({
   localRepo,
@@ -150,7 +186,8 @@ type Screen =
   | { name: "settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
-  | { name: "map"; groupId: string; userMarkerColor: string | null };
+  | { name: "map"; groupId: string; userMarkerColor: string | null }
+  | { name: "driving"; groupId: string };
 
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
@@ -164,6 +201,23 @@ export default function App() {
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const groups = useGroupStore((s) => s.groups);
+  const activeRoutePolyline = useRouteStore((s) => s.polyline);
+  const activeRouteOrigin = useRouteStore((s) => s.origin);
+  const activeRouteDestination = useRouteStore((s) => s.destination);
+  const activeRouteWaypoints = useRouteStore((s) => s.waypoints);
+  const activeRouteOptions = useRouteStore((s) => s.options);
+  const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
+  const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
+  const activeRouteId = useRouteStore((s) => s.routeId);
+  const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
+  const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
+  const isTripActive = useDrivingStore((s) => s.isTripActive);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const selfMemberId =
+    lobbyMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
+
   const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
   const activeMapGroupLeaderId = useGroupStore((s) =>
     activeMapGroupId
@@ -171,6 +225,158 @@ export default function App() {
       : null,
   );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
+
+  // Keep member directory & route polyline synchronized with the imperative telemetry controller
+  // and dynamic GPS route rerouter.
+  useEffect(() => {
+    const decoded: LatLng[] = activeRoutePolyline
+      ? decodePolyline6(activeRoutePolyline)
+      : [];
+    telemetryMapController.setRoutePolyline(decoded, {
+      distanceM: activeRouteDistanceM,
+      etaSec: activeRouteEtaSec,
+    });
+    locationService.updateRoute(decoded);
+    const waypointsKey = activeRouteWaypoints
+      .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+      .join("|");
+    liveRouteRerouter.updateRoute({
+      destination: activeRouteDestination,
+      polyline: decoded,
+      waypointsKey,
+    });
+  }, [
+    activeRoutePolyline,
+    activeRouteDestination,
+    activeRouteWaypoints,
+    activeRouteDistanceM,
+    activeRouteEtaSec,
+  ]);
+
+  useEffect(() => {
+    const selfMember = lobbyMembers.find((m) => m.user_id === currentUserId);
+    if (selfMember?.id) {
+      telemetryMapController.setSelfMemberId(selfMember.id);
+    } else if (!isTripActive) {
+      telemetryMapController.setSelfMemberId(null);
+    }
+    telemetryMapController.setMemberDirectory(
+      lobbyMembers.map((m) => ({
+        memberId: m.id,
+        displayName: m.display_name,
+        role: m.role,
+        isCopilot: m.is_copilot,
+        isHiddenOnMap: m.is_hidden_on_map,
+        markerColor: m.marker_color,
+      })),
+    );
+    const activeGroup = groups.find((g) => g.id === activeDrivingGroupId);
+    if (activeGroup?.settings) {
+      telemetryMapController.setGroupSettings({
+        peerOpacity: activeGroup.settings.peer_marker_opacity,
+        laggingThresholdKm: activeGroup.settings.lagging_threshold_km,
+        laggingThresholdMin: activeGroup.settings.lagging_threshold_min,
+      });
+    }
+  }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
+
+  // Hydrate active route & subscribe to updates when entering driving mode directly (e.g. after restart).
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      return;
+    }
+    const routeStore = useRouteStore.getState();
+    if (routeStore.groupId !== activeDrivingGroupId || !routeStore.routeId) {
+      routeStore.setContext(activeDrivingGroupId, currentUserId);
+      void routeStore.loadActiveRoute(activeDrivingGroupId);
+    }
+    return routeStore.subscribeToGroupRoute(activeDrivingGroupId);
+  }, [isTripActive, activeDrivingGroupId, currentUserId]);
+
+  // Persistent lifecycle: GPS & Broadcast telemetry stay alive when navigating back to Lobby (FR-015).
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      locationService.stop();
+      telemetryChannel.unsubscribe();
+      telemetryMapController.clear();
+      liveRouteRerouter.reset();
+      speedLimitService.reset();
+      return;
+    }
+
+    const decoded: LatLng[] = useRouteStore.getState().polyline
+      ? decodePolyline6(useRouteStore.getState().polyline!)
+      : [];
+
+    const unsubChannel = isSupabaseConfigured()
+      ? telemetryChannel.subscribe(activeDrivingGroupId, {
+          onFrame: (frame) => {
+            telemetryMapController.ingestFrame(frame);
+          },
+          onStatusChange: (connected) => {
+            useDrivingStore.getState().setChannelConnected(connected);
+          },
+        })
+      : () => undefined;
+
+    if (selfMemberId) {
+      void locationService.start({
+        memberId: selfMemberId,
+        routePolyline: decoded,
+        callbacks: {
+          onLocalFrame: (frame, meta) => {
+            telemetryMapController.setSelfMemberId(frame.member_id);
+            telemetryMapController.ingestFrame(frame);
+            void liveRouteRerouter.handleGpsLocation(
+              {
+                lat: frame.lat,
+                lng: frame.lng,
+              },
+              undefined,
+              {
+                headingDeg: frame.heading_deg,
+                speedKmh: frame.speed_kmh,
+                accuracyM: meta?.accuracyM,
+              },
+            );
+            void speedLimitService.handleLocation(
+              {
+                lat: frame.lat,
+                lng: frame.lng,
+              },
+              {
+                headingDeg: frame.heading_deg,
+                speedKmh: frame.speed_kmh,
+              },
+            );
+          },
+          onFrame: (frame) => {
+            void telemetryChannel.sendFrame(frame);
+          },
+          onHudUpdate: (hud) => {
+            const store = useDrivingStore.getState();
+            store.setIsDriving(hud.isDriving);
+            store.setSamplingIntervalMs(hud.samplingIntervalMs);
+            store.setHudTelemetry({
+              currentSpeedKmh: hud.currentSpeedKmh,
+              speedLimitKmh: hud.speedLimitKmh,
+              isSpeeding: hud.isSpeeding,
+              ownProgressSM: hud.ownProgressSM,
+            });
+            store.setOwnSeq(hud.ownSeq);
+          },
+          onPermissionChange: (status) => {
+            useDrivingStore.getState().setGpsPermissionStatus(status);
+          },
+        },
+      });
+    }
+
+    return () => {
+      locationService.stop();
+      unsubChannel();
+    };
+  }, [isTripActive, activeDrivingGroupId, currentUserId, selfMemberId]);
 
   const handleOpenInviteGroupId = useCallback(
     async (groupId: string) => {
@@ -328,6 +534,7 @@ export default function App() {
       />
     );
   } else if (screen.name === "lobby") {
+    const lobbyGroup = groups.find((g) => g.id === screen.groupId);
     content = (
       <GroupLobbyScreen
         groupId={screen.groupId}
@@ -335,6 +542,28 @@ export default function App() {
         useGroupStore={useGroupStore}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
+          const drivingStore = useDrivingStore.getState();
+          const routeStore = useRouteStore.getState();
+          const isGroupDriving =
+            (drivingStore.isTripActive && drivingStore.activeGroupId === groupId) ||
+            lobbyGroup?.status === "driving" ||
+            (routeStore.groupId === groupId &&
+              routeStore.status === "driving" &&
+              !routeStore.isEnding);
+
+          if (isGroupDriving) {
+            if (!drivingStore.isTripActive || drivingStore.activeGroupId !== groupId) {
+              drivingStore.startTrip({
+                groupId,
+                routeId: routeStore.groupId === groupId ? routeStore.routeId : null,
+                totalDistanceM:
+                  routeStore.groupId === groupId ? routeStore.distanceM : null,
+              });
+            }
+            setScreen({ name: "driving", groupId });
+            return;
+          }
+
           const member = useGroupStore
             .getState()
             .lobbyMembers.find((m) => m.user_id === currentUserId);
@@ -359,6 +588,137 @@ export default function App() {
         useRouteStore={useRouteStore}
         proxyClient={routeProxyClient}
         onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
+        onTripStarted={(routeId) => {
+          useDrivingStore.getState().startTrip({
+            groupId: screen.groupId,
+            routeId: routeId ?? activeRouteId,
+            totalDistanceM: useRouteStore.getState().distanceM,
+          });
+          setScreen({ name: "driving", groupId: screen.groupId });
+        }}
+        onEndTrip={() => {
+          void useRouteStore.getState().endTrip().finally(() => {
+            void useGroupStore.getState().loadGroups(isOnline);
+          });
+          useDrivingStore.getState().endTrip();
+        }}
+      />
+    );
+  } else if (screen.name === "driving") {
+    const drivingGroup = groups.find((g) => g.id === screen.groupId);
+    const isLeader = Boolean(
+      drivingGroup?.leader_id && currentUserId && drivingGroup.leader_id === currentUserId,
+    );
+    const decodedRoute: LatLng[] = activeRoutePolyline
+      ? decodePolyline6(activeRoutePolyline)
+      : [];
+    content = (
+      <DrivingScreen
+        routePolyline={decodedRoute}
+        waypoints={activeRouteWaypoints}
+        controller={telemetryMapController}
+        useDrivingStore={useDrivingStore}
+        isLeader={isLeader}
+        isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
+        destinationLabel={activeRouteDestination?.label ?? null}
+        totalDistanceM={activeRouteDistanceM}
+        etaSec={activeRouteEtaSec}
+        proxyClient={routeProxyClient}
+        biasCoords={
+          activeRouteOrigin
+            ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
+            : null
+        }
+        routeOptions={activeRouteOptions}
+        isCalculatingRoute={activeRouteIsCalculating}
+        onToggleExclusion={(key) => {
+          const store = useRouteStore.getState();
+          store.toggleExclusion(key);
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              useRouteStore.getState().setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              const latest = useRouteStore.getState();
+              if (latest.origin && latest.destination) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(updated.distanceM);
+                  }
+                });
+              }
+            });
+        }}
+        onChangeDestination={(point) => {
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              useRouteStore.getState().setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              const latest = useRouteStore.getState();
+              latest.setDestination(point);
+              if (latest.origin) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(updated.distanceM);
+                  }
+                });
+              }
+            });
+        }}
+        onAddWaypoint={(point) => {
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              useRouteStore.getState().setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              const latest = useRouteStore.getState();
+              latest.addWaypoint(point);
+              if (latest.origin && latest.destination) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(updated.distanceM);
+                  }
+                });
+              }
+            });
+        }}
+        onBackToLobby={() => {
+          // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
+          setScreen({ name: "lobby", groupId: screen.groupId });
+        }}
+        onEndTrip={() => {
+          const member = useGroupStore
+            .getState()
+            .lobbyMembers.find((m) => m.user_id === currentUserId);
+          void useRouteStore.getState().endTrip().finally(() => {
+            void useGroupStore.getState().loadGroups(isOnline);
+          });
+          useDrivingStore.getState().endTrip();
+          setScreen({
+            name: "map",
+            groupId: screen.groupId,
+            userMarkerColor: member?.marker_color ?? null,
+          });
+        }}
       />
     );
   }

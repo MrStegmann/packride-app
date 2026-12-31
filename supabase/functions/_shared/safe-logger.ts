@@ -12,6 +12,10 @@ const SENSITIVE_KEY_NAMES = new Set([
   "cookie",
   "q",
   "query",
+  "lat",
+  "lng",
+  "latitude",
+  "longitude",
 ]);
 
 const REDACTED = "[REDACTED]";

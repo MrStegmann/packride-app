@@ -2,6 +2,8 @@
 node_modules/
 .pnpm-store/
 
+data/
+
 # Turborepo / Build caches
 .turbo/
 dist/

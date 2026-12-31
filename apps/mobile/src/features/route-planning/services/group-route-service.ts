@@ -40,6 +40,7 @@ export interface GroupRouteService {
   getActiveRoute(groupId: string): Promise<GroupRouteDTO | null>;
   savePlanningRoute(input: SaveGroupRouteInput): Promise<GroupRouteDTO>;
   startGroupRoute(routeId: string): Promise<GroupRouteDTO>;
+  completeGroupRoute(routeId: string): Promise<GroupRouteDTO>;
 }
 
 function mapPgError(error: { code?: string | null; message?: string | null }): GroupRouteServiceError {
@@ -127,6 +128,21 @@ export function createSupabaseGroupRouteService(): GroupRouteService {
             .single();
 
       const { data, error } = await query;
+      if (error && !input.routeId && (error.message?.includes("INVALID_ROUTE_TRANSITION") || error.code === "23505")) {
+        const existing = await this.getActiveRoute(input.groupId);
+        if (existing) {
+          const { data: updated, error: updateError } = await client
+            .from("group_routes")
+            .update(payload)
+            .eq("id", existing.id)
+            .select("*")
+            .single();
+          if (updateError || !updated) {
+            throw mapPgError(updateError ?? { message: "No route returned." });
+          }
+          return GroupRouteDTOSchema.parse(updated);
+        }
+      }
       if (error || !data) {
         throw mapPgError(error ?? { message: "No route returned." });
       }
@@ -137,6 +153,19 @@ export function createSupabaseGroupRouteService(): GroupRouteService {
     async startGroupRoute(routeId) {
       const client = getSupabaseClient();
       const { data, error } = await client.rpc("start_group_route", {
+        p_route_id: routeId,
+      });
+
+      if (error || !data) {
+        throw mapPgError(error ?? { message: "No route returned." });
+      }
+
+      return GroupRouteDTOSchema.parse(data);
+    },
+
+    async completeGroupRoute(routeId) {
+      const client = getSupabaseClient();
+      const { data, error } = await client.rpc("complete_group_route", {
         p_route_id: routeId,
       });
 

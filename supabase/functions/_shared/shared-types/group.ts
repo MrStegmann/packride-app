@@ -18,6 +18,7 @@ export const DEFAULT_GROUP_SETTINGS = {
   lagging_threshold_min: 2,
   off_route_leader_alert_km: 3,
   vote_timeout_sec: 10,
+  peer_marker_opacity: 0.75,
   default_poi_categories: ["fuel", "rest_area"] as const,
 } as const;
 
@@ -50,6 +51,11 @@ export const GroupSettingsDTOSchema = z.object({
     .positive()
     .default(DEFAULT_GROUP_SETTINGS.off_route_leader_alert_km),
   vote_timeout_sec: z.number().int().positive().default(DEFAULT_GROUP_SETTINGS.vote_timeout_sec),
+  peer_marker_opacity: z
+    .number()
+    .min(0.2)
+    .max(1)
+    .default(DEFAULT_GROUP_SETTINGS.peer_marker_opacity),
   default_poi_categories: z
     .array(PoiCategorySchema)
     .default([...DEFAULT_GROUP_SETTINGS.default_poi_categories]),

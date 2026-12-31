@@ -4,6 +4,7 @@ import type { RoutePoint } from "@packride/shared-types";
 export interface LongPressContextMenuProps {
   visible: boolean;
   point: RoutePoint | null;
+  canAddWaypoint?: boolean;
   onSetOrigin(point: RoutePoint): void;
   onSetDestination(point: RoutePoint): void;
   onAddWaypoint(point: RoutePoint): void;
@@ -13,6 +14,7 @@ export interface LongPressContextMenuProps {
 export function LongPressContextMenu({
   visible,
   point,
+  canAddWaypoint = true,
   onSetOrigin,
   onSetDestination,
   onAddWaypoint,
@@ -55,16 +57,18 @@ export function LongPressContextMenu({
             <Text style={styles.actionText}>Fijar destino</Text>
           </Pressable>
 
-          <Pressable
-            style={styles.actionBtn}
-            accessibilityRole="button"
-            onPress={() => {
-              onAddWaypoint(point);
-              onClose();
-            }}
-          >
-            <Text style={styles.actionText}>Añadir parada</Text>
-          </Pressable>
+          {canAddWaypoint ? (
+            <Pressable
+              style={styles.actionBtn}
+              accessibilityRole="button"
+              onPress={() => {
+                onAddWaypoint(point);
+                onClose();
+              }}
+            >
+              <Text style={styles.actionText}>Añadir parada</Text>
+            </Pressable>
+          ) : null}
 
           <Pressable
             style={[styles.actionBtn, styles.cancelBtn]}

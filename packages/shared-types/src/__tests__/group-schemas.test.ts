@@ -43,6 +43,7 @@ describe("Group schemas & error codes (FEAT-003)", () => {
       lagging_threshold_min: 2,
       off_route_leader_alert_km: 3,
       vote_timeout_sec: 10,
+      peer_marker_opacity: 0.75,
       default_poi_categories: ["fuel", "rest_area"],
     });
     expect(DEFAULT_GROUP_SETTINGS.stop_frequency_km).toBe(100);

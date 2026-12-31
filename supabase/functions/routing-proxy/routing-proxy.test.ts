@@ -7,8 +7,7 @@ const VALID_BODY = {
   destination: { lat: 36.7213, lng: -4.4214, label: "Málaga" },
   options: {
     avoid_tolls: true,
-    avoid_highways: false,
-    avoid_expressways: true,
+    avoid_highways: true,
   },
   mode: "planning",
 };
@@ -76,13 +75,15 @@ Deno.test("routing-proxy returns Valhalla route and serves cache HIT on repeat",
   assertEquals(fetchCalls, 1);
 });
 
-Deno.test("routing-proxy falls back to OSRM with degraded=true and unapplied_exclusions", async () => {
+Deno.test("routing-proxy falls back to OSRM with degraded=true and exclude param for tolls and highways", async () => {
+  let osrmUrl = "";
   const deps = makeDeps({
     fetchImpl: async (input) => {
       const url = String(input);
       if (url.includes("valhalla")) {
         return new Response("upstream error", { status: 503 });
       }
+      osrmUrl = url;
       return new Response(
         JSON.stringify({
           code: "Ok",
@@ -104,7 +105,9 @@ Deno.test("routing-proxy falls back to OSRM with degraded=true and unapplied_exc
   const data = await res.json();
   assertEquals(data.provider, "osrm");
   assertEquals(data.degraded, true);
-  assertEquals(data.unapplied_exclusions, ["avoid_expressways"]);
+  assertEquals(data.unapplied_exclusions, []);
+  const parsedUrl = new URL(osrmUrl);
+  assertEquals(parsedUrl.searchParams.get("exclude"), "toll,motorway");
 });
 
 Deno.test("routing-proxy returns 502 when both Valhalla and OSRM fail", async () => {
@@ -173,4 +176,234 @@ Deno.test("routing-proxy stitches multi-waypoint Valhalla legs and deduplicates 
   assertEquals(decoded[0], origin);
   assertEquals(decoded[2], waypoint);
   assertEquals(decoded[4], destination);
+});
+
+Deno.test("routing-proxy forwards origin heading to Valhalla and separates cache by direction", async () => {
+  const capturedBodies: Array<{ locations: Array<Record<string, unknown>> }> = [];
+  const deps = makeDeps({
+    fetchImpl: async (_input, init) => {
+      capturedBodies.push(JSON.parse(String(init?.body ?? "{}")));
+      return new Response(
+        JSON.stringify({
+          trip: {
+            summary: { length: 10, time: 600 },
+            legs: [{ shape: "valhalla_heading_poly6" }],
+          },
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const resNorth = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, origin_heading_deg: 12 }),
+    deps,
+  );
+  assertEquals(resNorth.status, 200);
+  assertEquals(resNorth.headers.get("X-Cache"), "MISS");
+  assertEquals(capturedBodies[0].locations[0].heading, 12);
+  assertEquals(capturedBodies[0].locations[0].heading_tolerance, 60);
+
+  // Opposite travel direction must NOT reuse the northbound cached route.
+  const resSouth = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, origin_heading_deg: 192 }),
+    deps,
+  );
+  assertEquals(resSouth.status, 200);
+  assertEquals(resSouth.headers.get("X-Cache"), "MISS");
+  assertEquals(capturedBodies.length, 2);
+  assertEquals(capturedBodies[1].locations[0].heading, 192);
+  assertEquals(capturedBodies[1].locations[0].heading_tolerance, 60);
+});
+
+Deno.test("routing-proxy passes bearings and continue_straight to OSRM fallback when heading is set", async () => {
+  let osrmUrl = "";
+  const deps = makeDeps({
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes("valhalla")) {
+        return new Response("upstream error", { status: 503 });
+      }
+      osrmUrl = url;
+      return new Response(
+        JSON.stringify({
+          code: "Ok",
+          routes: [
+            {
+              geometry: "osrm_heading_poly6",
+              distance: 10200,
+              duration: 620,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const res = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, origin_heading_deg: 185 }),
+    deps,
+  );
+  assertEquals(res.status, 200);
+  const parsedUrl = new URL(osrmUrl);
+  assertEquals(parsedUrl.searchParams.get("bearings"), "185,60;");
+  assertEquals(parsedUrl.searchParams.get("continue_straight"), "true");
+});
+
+Deno.test("routing-proxy detour_check hedges slow Valhalla with OSRM and aborts the loser", async () => {
+  let valhallaAborted = false;
+  let osrmCalls = 0;
+
+  const deps = makeDeps({
+    detourHedgeDelayMs: 25,
+    detourTimeoutMs: 1000,
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      if (url.includes("valhalla")) {
+        return await new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            resolve(
+              new Response(
+                JSON.stringify({
+                  trip: {
+                    summary: { length: 10, time: 600 },
+                    legs: [{ shape: "valhalla_slow" }],
+                  },
+                }),
+                { status: 200 },
+              ),
+            );
+          }, 500);
+          init?.signal?.addEventListener(
+            "abort",
+            () => {
+              valhallaAborted = true;
+              clearTimeout(timer);
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      }
+
+      osrmCalls += 1;
+      return new Response(
+        JSON.stringify({
+          code: "Ok",
+          routes: [
+            {
+              geometry: "osrm_fast_detour",
+              distance: 10100,
+              duration: 610,
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const startedAt = Date.now();
+  const res = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, mode: "detour_check" }),
+    deps,
+  );
+  const elapsedMs = Date.now() - startedAt;
+
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.provider, "osrm");
+  assertEquals(data.degraded, true);
+  assertEquals(data.polyline, "osrm_fast_detour");
+  assertEquals(osrmCalls, 1);
+  assertEquals(valhallaAborted, true);
+  assertEquals(elapsedMs < 350, true);
+});
+
+Deno.test("routing-proxy detour_check skips OSRM when Valhalla responds before hedge delay", async () => {
+  let osrmCalls = 0;
+
+  const deps = makeDeps({
+    detourHedgeDelayMs: 200,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes("osrm")) {
+        osrmCalls += 1;
+      }
+      return new Response(
+        JSON.stringify({
+          trip: {
+            summary: { length: 12, time: 700 },
+            legs: [{ shape: "valhalla_fast_detour" }],
+          },
+        }),
+        { status: 200 },
+      );
+    },
+  });
+
+  const res = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, mode: "detour_check" }),
+    deps,
+  );
+  assertEquals(res.status, 200);
+  const data = await res.json();
+  assertEquals(data.provider, "valhalla");
+  assertEquals(data.degraded, false);
+  assertEquals(osrmCalls, 0);
+});
+
+Deno.test("routing-proxy detour_check returns 502 when both hedged upstreams fail", async () => {
+  const deps = makeDeps({
+    detourHedgeDelayMs: 200,
+    fetchImpl: async () => new Response("down", { status: 503 }),
+  });
+
+  const res = await handleRoutingProxy(
+    makeRequest({ ...VALID_BODY, mode: "detour_check" }),
+    deps,
+  );
+  assertEquals(res.status, 502);
+  const data = await res.json();
+  assertEquals(data.error.code, "UPSTREAM_ROUTING_ERROR");
+});
+
+Deno.test("routing-proxy does not block response on background cache write", async () => {
+  let cacheResolved = false;
+  let bgTask: Promise<unknown> | null = null;
+  let releaseCacheWrite!: () => void;
+
+  const deps = makeDeps({
+    setCache: async () => {
+      await new Promise<void>((resolve) => {
+        releaseCacheWrite = () => {
+          cacheResolved = true;
+          resolve();
+        };
+      });
+    },
+    runInBackground: (task) => {
+      bgTask = task;
+    },
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          trip: {
+            summary: { length: 15, time: 900 },
+            legs: [{ shape: "valhalla_bg_cache" }],
+          },
+        }),
+        { status: 200 },
+      ),
+  });
+
+  const res = await handleRoutingProxy(makeRequest(VALID_BODY), deps);
+  assertEquals(res.status, 200);
+  assertEquals(cacheResolved, false);
+  assertEquals(bgTask !== null, true);
+
+  releaseCacheWrite();
+  await bgTask!;
+  assertEquals(cacheResolved, true);
 });

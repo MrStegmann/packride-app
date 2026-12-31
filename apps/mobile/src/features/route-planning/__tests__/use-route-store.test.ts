@@ -55,6 +55,7 @@ function makeDeps() {
     getActiveRoute: vi.fn(async () => null),
     savePlanningRoute: vi.fn(async () => makeSavedRoute()),
     startGroupRoute: vi.fn(async () => makeSavedRoute({ status: "driving" })),
+    completeGroupRoute: vi.fn(async () => makeSavedRoute({ status: "completed" })),
   };
   const downloadOfflineCorridor = vi.fn(async () => undefined);
   return { proxyClient, routeService, downloadOfflineCorridor };
@@ -66,7 +67,6 @@ describe("useRouteStore", () => {
     expect(store.getState().options).toEqual({
       avoid_tolls: false,
       avoid_highways: false,
-      avoid_expressways: false,
     });
   });
 
@@ -78,7 +78,7 @@ describe("useRouteStore", () => {
       eta_sec: 2050,
       provider: "osrm",
       degraded: true,
-      unapplied_exclusions: ["avoid_expressways"],
+      unapplied_exclusions: ["avoid_highways"],
       cache_hit: false,
     });
     vi.mocked(deps.routeService.savePlanningRoute).mockResolvedValueOnce(
@@ -88,7 +88,7 @@ describe("useRouteStore", () => {
         eta_sec: 2050,
         provider: "osrm",
         degraded: true,
-        unapplied_exclusions: ["avoid_expressways"],
+        unapplied_exclusions: ["avoid_highways"],
       }),
     );
 
@@ -96,14 +96,14 @@ describe("useRouteStore", () => {
     store.getState().setContext(GROUP_ID, USER_ID);
     store.getState().setOrigin({ lat: 36.5417, lng: -4.6247, label: "Fuengirola" });
     store.getState().setDestination({ lat: 36.7213, lng: -4.4214, label: "Málaga" });
-    store.getState().toggleExclusion("avoid_expressways");
+    store.getState().toggleExclusion("avoid_highways");
 
     await store.getState().recalculateRoute();
 
     const state = store.getState();
     expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
     expect(state.degraded).toBe(true);
-    expect(state.unappliedExclusions).toEqual(["avoid_expressways"]);
+    expect(state.unappliedExclusions).toEqual(["avoid_highways"]);
     expect(state.provider).toBe("osrm");
   });
 
@@ -127,6 +127,35 @@ describe("useRouteStore", () => {
     store.getState().removeWaypoint(removeId);
     expect(store.getState().waypoints.map((w) => [w.order, w.label])).toEqual([
       [1, "Stop A"],
+    ]);
+  });
+
+  it("updates an existing waypoint in place without changing id or order", () => {
+    const store = createRouteStore(makeDeps());
+    store.getState().addWaypoint({ lat: 36.6, lng: -4.5, label: "Stop A" });
+    store.getState().addWaypoint({ lat: 36.65, lng: -4.45, label: "Stop B" });
+
+    const targetId = store.getState().waypoints[0]!.id;
+    store.getState().updateWaypoint(targetId, {
+      lat: 36.6123,
+      lng: -4.5123,
+      label: "Stop A moved",
+    });
+
+    expect(store.getState().waypoints).toEqual([
+      {
+        id: targetId,
+        order: 1,
+        lat: 36.6123,
+        lng: -4.5123,
+        label: "Stop A moved",
+      },
+      expect.objectContaining({
+        order: 2,
+        lat: 36.65,
+        lng: -4.45,
+        label: "Stop B",
+      }),
     ]);
   });
 
@@ -175,5 +204,242 @@ describe("useRouteStore", () => {
     expect(ok).toBe(true);
     expect(store.getState().status).toBe("driving");
     expect(deps.downloadOfflineCorridor).toHaveBeenCalledWith("encoded_poly6", ROUTE_ID);
+  });
+
+  it("allows leader to toggle route exclusions while driving and recalculates", async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.routeService.savePlanningRoute).mockResolvedValueOnce(
+      makeSavedRoute({
+        status: "driving",
+        options: { avoid_tolls: true, avoid_highways: true },
+        polyline: "no_toll_no_highway_poly6",
+        distance_m: 41200,
+        eta_sec: 2700,
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    store.getState().toggleExclusion("avoid_tolls");
+    store.getState().toggleExclusion("avoid_highways");
+    await store.getState().recalculateRoute();
+
+    expect(deps.proxyClient.calculateRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: { avoid_tolls: true, avoid_highways: true },
+      }),
+    );
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(store.getState().status).toBe("driving");
+    expect(store.getState().options).toEqual({
+      avoid_tolls: true,
+      avoid_highways: true,
+    });
+    expect(store.getState().polyline).toBe("no_toll_no_highway_poly6");
+  });
+
+  it("allows leader to change destination and add waypoints while driving without blocking", async () => {
+    const deps = makeDeps();
+    const newDest = { lat: 36.51, lng: -4.88, label: "Marbella" };
+    const stopPoint = { lat: 36.6, lng: -4.55, label: "Torremolinos" };
+    vi.mocked(deps.routeService.savePlanningRoute).mockResolvedValueOnce(
+      makeSavedRoute({
+        status: "driving",
+        destination: newDest,
+        waypoints: [{ id: "wp-1", order: 1, ...stopPoint }],
+        polyline: "updated_driving_poly6",
+        distance_m: 45000,
+        eta_sec: 2400,
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    store.getState().setDestination(newDest);
+    store.getState().addWaypoint(stopPoint);
+    await store.getState().recalculateRoute();
+
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(store.getState().status).toBe("driving");
+    expect(store.getState().destination).toEqual(newDest);
+    expect(store.getState().waypoints).toHaveLength(1);
+    expect(store.getState().polyline).toBe("updated_driving_poly6");
+  });
+
+  it("completes an active trip early and resets route state cleanly", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const ok = await store.getState().endTrip();
+
+    expect(ok).toBe(true);
+    expect(deps.routeService.completeGroupRoute).toHaveBeenCalledWith(ROUTE_ID);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().groupId).toBe(GROUP_ID);
+    expect(store.getState().currentUserId).toBe(USER_ID);
+  });
+
+  it("still resets local route state if completeGroupRoute fails", async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.routeService.completeGroupRoute).mockRejectedValueOnce(
+      new GroupRouteServiceError("VALIDATION_ERROR", "Network error"),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const ok = await store.getState().endTrip();
+
+    expect(ok).toBe(false);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().groupId).toBe(GROUP_ID);
+  });
+
+  it("saves route first if startTrip is called with a calculated polyline and null routeId", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().setOrigin({ lat: 36.5417, lng: -4.6247, label: "Fuengirola" });
+    store.getState().setDestination({ lat: 36.7213, lng: -4.4214, label: "Málaga" });
+    store.setState({
+      routeId: null,
+      polyline: "encoded_poly6",
+      distanceM: 32400,
+      etaSec: 1920,
+      provider: "valhalla",
+    });
+
+    const ok = await store.getState().startTrip();
+
+    expect(ok).toBe(true);
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(deps.routeService.startGroupRoute).toHaveBeenCalledWith(ROUTE_ID);
+    expect(store.getState().status).toBe("driving");
+  });
+
+  it("ignores stale driving route returned by loadActiveRoute while endTrip is in flight", async () => {
+    const deps = makeDeps();
+    let resolveComplete!: (value: GroupRouteDTO) => void;
+    vi.mocked(deps.routeService.completeGroupRoute).mockReturnValueOnce(
+      new Promise<GroupRouteDTO>((resolve) => {
+        resolveComplete = resolve;
+      }),
+    );
+    vi.mocked(deps.routeService.getActiveRoute).mockResolvedValueOnce(
+      makeSavedRoute({ status: "driving" }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const endPromise = store.getState().endTrip();
+    expect(store.getState().isEnding).toBe(true);
+
+    await store.getState().loadActiveRoute(GROUP_ID);
+    expect(deps.routeService.getActiveRoute).not.toHaveBeenCalled();
+
+    resolveComplete(makeSavedRoute({ status: "completed" }));
+    const ok = await endPromise;
+
+    expect(ok).toBe(true);
+    expect(store.getState().isEnding).toBe(false);
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().routeId).toBeNull();
+  });
+
+  it("reroutes from live GPS origin while keeping destination fixed and immutable", async () => {
+    const deps = makeDeps();
+    const fixedDest = { lat: 36.7213, lng: -4.4214, label: "Málaga" };
+    const gpsOrigin = { lat: 36.59, lng: -4.55, label: "Mi ubicación actual" };
+
+    vi.mocked(deps.proxyClient.calculateRoute).mockResolvedValueOnce({
+      polyline: "rerouted_poly6",
+      distance_m: 18500,
+      eta_sec: 1200,
+      provider: "valhalla",
+      degraded: false,
+      unapplied_exclusions: [],
+      cache_hit: false,
+    });
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(
+      makeSavedRoute({
+        status: "driving",
+        destination: fixedDest,
+      }),
+    );
+
+    const ok = await store.getState().rerouteFromGps(gpsOrigin, { headingDeg: 185 });
+
+    expect(ok).toBe(true);
+    expect(deps.proxyClient.calculateRoute).toHaveBeenCalledWith(
+      expect.objectContaining({
+        origin: gpsOrigin,
+        destination: fixedDest,
+        mode: "detour_check",
+        origin_heading_deg: 185,
+      }),
+    );
+    expect(deps.routeService.savePlanningRoute).not.toHaveBeenCalled();
+    expect(store.getState().origin).toEqual(gpsOrigin);
+    expect(store.getState().destination).toEqual(fixedDest);
+    expect(store.getState().polyline).toBe("rerouted_poly6");
+    expect(store.getState().isRerouting).toBe(false);
+  });
+
+  it("discards stale GPS reroute if destination changes while request is in flight", async () => {
+    const deps = makeDeps();
+    const originalDest = { lat: 36.7213, lng: -4.4214, label: "Málaga" };
+    const newDest = { lat: 36.51, lng: -4.88, label: "Marbella" };
+
+    let resolveRoute!: (value: Awaited<ReturnType<RouteProxyClient["calculateRoute"]>>) => void;
+    vi.mocked(deps.proxyClient.calculateRoute).mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveRoute = resolve;
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(
+      makeSavedRoute({
+        status: "driving",
+        destination: originalDest,
+      }),
+    );
+
+    const reroutePromise = store
+      .getState()
+      .rerouteFromGps({ lat: 36.59, lng: -4.55, label: "Mi ubicación actual" });
+
+    store.getState().setDestination(newDest);
+
+    resolveRoute({
+      polyline: "stale_reroute_poly6",
+      distance_m: 18500,
+      eta_sec: 1200,
+      provider: "valhalla",
+      degraded: false,
+      unapplied_exclusions: [],
+      cache_hit: false,
+    });
+
+    const ok = await reroutePromise;
+    expect(ok).toBe(false);
+    expect(store.getState().destination).toEqual(newDest);
+    expect(store.getState().polyline).toBe("encoded_poly6");
+    expect(store.getState().isRerouting).toBe(false);
   });
 });

@@ -63,7 +63,7 @@ select lives_ok(
 -- 2. Default exclusions are false
 select is(
   (select options from public.group_routes where id = '40000000-0000-4000-8000-000000000001'),
-  '{"avoid_tolls":false,"avoid_highways":false,"avoid_expressways":false}'::jsonb,
+  '{"avoid_tolls":false,"avoid_highways":false}'::jsonb,
   'Default route options have all exclusions false'
 );
 

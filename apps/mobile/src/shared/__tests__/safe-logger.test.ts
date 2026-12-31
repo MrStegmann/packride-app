@@ -75,4 +75,32 @@ describe("safeLogger", () => {
     expect(first.payload.email).toBe("[REDACTED]");
     expect(first.payload.token).toBe("[REDACTED]");
   });
+
+  it("redacts GPS coordinate keys (lat, lng, latitude, longitude) recursively", () => {
+    const input = {
+      event: "telemetry_frame_dropped",
+      lat: 36.5512,
+      lng: -4.611,
+      latitude: 36.5512,
+      longitude: -4.611,
+      seq: 42,
+      nested: {
+        LAT: 40.4168,
+        LNG: -3.7038,
+        peer_count: 3,
+      },
+    };
+
+    const result = redactSensitive(input) as Record<string, unknown>;
+    expect(result.lat).toBe("[REDACTED]");
+    expect(result.lng).toBe("[REDACTED]");
+    expect(result.latitude).toBe("[REDACTED]");
+    expect(result.longitude).toBe("[REDACTED]");
+    expect(result.seq).toBe(42);
+
+    const nested = result.nested as Record<string, unknown>;
+    expect(nested.LAT).toBe("[REDACTED]");
+    expect(nested.LNG).toBe("[REDACTED]");
+    expect(nested.peer_count).toBe(3);
+  });
 });

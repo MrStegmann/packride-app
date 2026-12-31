@@ -37,8 +37,10 @@ export interface RouteStoreState {
   unappliedExclusions: ExclusionKey[];
   isLoading: boolean;
   isCalculating: boolean;
+  isRerouting: boolean;
   isSaving: boolean;
   isStarting: boolean;
+  isEnding: boolean;
   errorCode: ErrorCode | null;
   errorMessage: string | null;
 
@@ -49,11 +51,17 @@ export interface RouteStoreState {
   setOrigin(point: RoutePoint): void;
   setDestination(point: RoutePoint): void;
   addWaypoint(point: RoutePoint): void;
+  updateWaypoint(waypointId: string, point: RoutePoint): void;
   removeWaypoint(waypointId: string): void;
   moveWaypoint(fromIndex: number, toIndex: number): void;
   toggleExclusion(key: ExclusionKey): void;
   recalculateRoute(): Promise<void>;
+  rerouteFromGps(
+    currentPoint: RoutePoint,
+    opts?: { syncToGroup?: boolean; headingDeg?: number | null },
+  ): Promise<boolean>;
   startTrip(): Promise<boolean>;
+  endTrip(): Promise<boolean>;
   clearError(): void;
   reset(): void;
 }
@@ -94,8 +102,10 @@ function createInitialData() {
     unappliedExclusions: [] as ExclusionKey[],
     isLoading: false,
     isCalculating: false,
+    isRerouting: false,
     isSaving: false,
     isStarting: false,
+    isEnding: false,
     errorCode: null as ErrorCode | null,
     errorMessage: null as string | null,
   };
@@ -128,13 +138,22 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
     },
 
     async loadActiveRoute(groupId) {
+      if (get().isEnding) {
+        return;
+      }
       set({ isLoading: true, errorCode: null, errorMessage: null, groupId });
       try {
         const route = await deps.routeService.getActiveRoute(groupId);
+        if (get().isEnding) {
+          return;
+        }
         if (route) {
           get().applySyncedRoute(route);
         }
       } catch (err) {
+        if (get().isEnding) {
+          return;
+        }
         if (err instanceof GroupRouteServiceError) {
           set({ errorCode: err.code, errorMessage: err.message });
         } else {
@@ -185,6 +204,15 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
           label: point.label,
         },
       ]);
+      set({ waypoints: next, errorCode: null, errorMessage: null });
+    },
+
+    updateWaypoint(waypointId, point) {
+      const next = get().waypoints.map((wp) =>
+        wp.id === waypointId
+          ? { ...wp, lat: point.lat, lng: point.lng, label: point.label }
+          : wp,
+      );
       set({ waypoints: next, errorCode: null, errorMessage: null });
     },
 
@@ -275,7 +303,7 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
         unappliedExclusions: [...proxyResult.unapplied_exclusions],
       });
 
-      if (!groupId || !currentUserId || get().status !== "planning") {
+      if (!groupId || !currentUserId || get().status === "completed") {
         return;
       }
 
@@ -312,19 +340,193 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
       }
     },
 
+    async rerouteFromGps(currentPoint, opts) {
+      const {
+        groupId,
+        currentUserId,
+        routeId,
+        destination,
+        waypoints,
+        options,
+        status,
+        isRerouting,
+      } = get();
+
+      if (!destination || status === "completed" || isRerouting) {
+        return false;
+      }
+
+      const targetDestLat = destination.lat;
+      const targetDestLng = destination.lng;
+      const targetWaypointsKey = waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|");
+
+      set({ isRerouting: true });
+
+      const normalizedHeading =
+        typeof opts?.headingDeg === "number" &&
+        Number.isFinite(opts.headingDeg) &&
+        opts.headingDeg >= 0
+          ? ((opts.headingDeg % 360) + 360) % 360
+          : undefined;
+
+      let proxyResult;
+      try {
+        proxyResult = await deps.proxyClient.calculateRoute({
+          origin: currentPoint,
+          destination,
+          waypoints: waypoints.map((w) => ({
+            lat: w.lat,
+            lng: w.lng,
+            label: w.label,
+          })),
+          options,
+          mode: "detour_check",
+          ...(normalizedHeading !== undefined
+            ? { origin_heading_deg: normalizedHeading }
+            : {}),
+        });
+      } catch {
+        set({ isRerouting: false });
+        return false;
+      }
+
+      // Discard stale reroute if the fixed destination or waypoints changed while in flight.
+      const latest = get();
+      const latestDest = latest.destination;
+      const latestWaypointsKey = latest.waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|");
+      if (
+        latest.status === "completed" ||
+        !latestDest ||
+        latestDest.lat !== targetDestLat ||
+        latestDest.lng !== targetDestLng ||
+        latestWaypointsKey !== targetWaypointsKey
+      ) {
+        set({ isRerouting: false });
+        return false;
+      }
+
+      // Origin adapts to live GPS; destination remains strictly fixed and immutable.
+      set({
+        isRerouting: false,
+        origin: currentPoint,
+        polyline: proxyResult.polyline,
+        distanceM: proxyResult.distance_m,
+        etaSec: proxyResult.eta_sec,
+        provider: proxyResult.provider,
+        degraded: proxyResult.degraded,
+        unappliedExclusions: [...proxyResult.unapplied_exclusions],
+      });
+
+      if (opts?.syncToGroup && groupId && currentUserId) {
+        set({ isSaving: true });
+        try {
+          const saved = await deps.routeService.savePlanningRoute({
+            routeId,
+            groupId,
+            updatedBy: currentUserId,
+            origin: currentPoint,
+            destination: latestDest,
+            waypoints: latest.waypoints,
+            options: latest.options,
+            polyline: proxyResult.polyline,
+            distance_m: proxyResult.distance_m,
+            eta_sec: proxyResult.eta_sec,
+            degraded: proxyResult.degraded,
+            unapplied_exclusions: proxyResult.unapplied_exclusions,
+            provider: proxyResult.provider,
+          });
+          get().applySyncedRoute(saved);
+        } catch {
+          // Keep local adapted route intact if group sync fails.
+        } finally {
+          set({ isSaving: false });
+        }
+      }
+
+      return true;
+    },
+
     async startTrip() {
-      const { routeId, status, polyline } = get();
-      if (!routeId || status !== "planning") {
+      let { routeId, status, polyline } = get();
+      const {
+        groupId,
+        currentUserId,
+        origin,
+        destination,
+        waypoints,
+        options,
+        distanceM,
+        etaSec,
+        degraded,
+        unappliedExclusions,
+        provider,
+      } = get();
+
+      if (!polyline || !origin || !destination) {
         set({
-          errorCode: "INVALID_ROUTE_TRANSITION",
-          errorMessage: "Solo se puede iniciar una ruta en planificación.",
+          errorCode: "VALIDATION_ERROR",
+          errorMessage: "Debes trazar una ruta válida antes de iniciar el viaje.",
         });
         return false;
       }
 
       set({ isStarting: true, errorCode: null, errorMessage: null });
       try {
-        const started = await deps.routeService.startGroupRoute(routeId);
+        // Ensure the route is persisted before transitioning to driving.
+        if (!routeId && groupId && currentUserId) {
+          const saved = await deps.routeService.savePlanningRoute({
+            routeId: null,
+            groupId,
+            updatedBy: currentUserId,
+            origin,
+            destination,
+            waypoints,
+            options,
+            polyline,
+            distance_m: distanceM ?? 0,
+            eta_sec: etaSec ?? 0,
+            degraded,
+            unapplied_exclusions: unappliedExclusions,
+            provider: provider ?? "valhalla",
+          });
+          get().applySyncedRoute(saved);
+          routeId = saved.id;
+          status = saved.status;
+          polyline = saved.polyline;
+        }
+
+        if (!routeId) {
+          set({
+            errorCode: "INVALID_ROUTE_TRANSITION",
+            errorMessage: "No se pudo guardar la ruta antes de iniciar el viaje.",
+          });
+          return false;
+        }
+
+        // If already active/driving in DB (e.g. previous route reused), enter driving directly.
+        const started =
+          status === "driving"
+            ? await deps.routeService.savePlanningRoute({
+                routeId,
+                groupId: groupId!,
+                updatedBy: currentUserId!,
+                origin,
+                destination,
+                waypoints,
+                options,
+                polyline,
+                distance_m: distanceM ?? 0,
+                eta_sec: etaSec ?? 0,
+                degraded,
+                unapplied_exclusions: unappliedExclusions,
+                provider: provider ?? "valhalla",
+              })
+            : await deps.routeService.startGroupRoute(routeId);
+
         get().applySyncedRoute(started);
 
         // Non-blocking background offline corridor download (± 2 km)
@@ -347,6 +549,35 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
         return false;
       } finally {
         set({ isStarting: false });
+      }
+    },
+
+    async endTrip() {
+      const { routeId, status, groupId, currentUserId } = get();
+      if (!routeId || status === "completed") {
+        set({ ...createInitialData(), groupId, currentUserId });
+        return true;
+      }
+
+      set({ isEnding: true, errorCode: null, errorMessage: null });
+      try {
+        await deps.routeService.completeGroupRoute(routeId);
+        set({ ...createInitialData(), groupId, currentUserId });
+        return true;
+      } catch (err) {
+        if (err instanceof GroupRouteServiceError) {
+          set({ errorCode: err.code, errorMessage: err.message });
+        } else {
+          set({
+            errorCode: "INVALID_ROUTE_TRANSITION",
+            errorMessage: "No se pudo finalizar el viaje en el servidor.",
+          });
+        }
+        // Reset local route state so the leader is never trapped on the driving screen.
+        set({ ...createInitialData(), groupId, currentUserId });
+        return false;
+      } finally {
+        set({ isEnding: false });
       }
     },
 

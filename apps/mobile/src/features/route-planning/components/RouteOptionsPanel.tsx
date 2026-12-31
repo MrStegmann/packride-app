@@ -9,7 +9,7 @@ import type {
   TripStatus,
 } from "@packride/shared-types";
 
-function GearIcon({ color = "#111827", size = 20 }: { color?: string; size?: number }) {
+export function GearIcon({ color = "#111827", size = 20 }: { color?: string; size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
@@ -47,12 +47,12 @@ export interface RouteOptionsPanelProps {
   onMoveWaypoint(fromIndex: number, toIndex: number): void;
   onRemoveWaypoint(waypointId: string): void;
   onStartTrip(): void;
+  onCancelRoute?(): void;
 }
 
-const EXCLUSION_LABELS: Record<ExclusionKey, string> = {
+export const EXCLUSION_LABELS: Record<ExclusionKey, string> = {
   avoid_tolls: "Evitar peajes",
-  avoid_highways: "Evitar autopistas",
-  avoid_expressways: "Evitar autovías",
+  avoid_highways: "Evitar autopistas y autovías",
 };
 
 function formatDistance(distanceM: number | null): string {
@@ -86,10 +86,12 @@ export function RouteOptionsPanel({
   onMoveWaypoint,
   onRemoveWaypoint,
   onStartTrip,
+  onCancelRoute,
 }: RouteOptionsPanelProps) {
   const [showExclusions, setShowExclusions] = useState(false);
   const showDegradedBanner = degraded || unappliedExclusions.length > 0;
   const isPlanning = status === "planning";
+  const isEditableStatus = status === "planning" || status === "driving";
   const activeExclusionCount = (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).filter(
     (key) => options[key],
   ).length;
@@ -135,31 +137,43 @@ export function RouteOptionsPanel({
                 : "Planificación"}
           </Text>
         </View>
-        {canEdit && isPlanning ? (
-          <Pressable
-            style={[
-              styles.gearBtn,
-              (showExclusions || activeExclusionCount > 0) && styles.gearBtnActive,
-            ]}
-            onPress={() => setShowExclusions((prev) => !prev)}
-            accessibilityRole="button"
-            accessibilityLabel="Opciones de ruta"
-            accessibilityState={{ expanded: showExclusions }}
-          >
-            <GearIcon
-              color={showExclusions || activeExclusionCount > 0 ? "#1d4ed8" : "#374151"}
-              size={20}
-            />
-            {activeExclusionCount > 0 ? (
-              <View style={styles.gearBadge}>
-                <Text style={styles.gearBadgeText}>{activeExclusionCount}</Text>
-              </View>
+        {canEdit && isEditableStatus ? (
+          <View style={styles.metricActions}>
+            <Pressable
+              style={[
+                styles.gearBtn,
+                (showExclusions || activeExclusionCount > 0) && styles.gearBtnActive,
+              ]}
+              onPress={() => setShowExclusions((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel="Opciones de ruta"
+              accessibilityState={{ expanded: showExclusions }}
+            >
+              <GearIcon
+                color={showExclusions || activeExclusionCount > 0 ? "#1d4ed8" : "#374151"}
+                size={20}
+              />
+              {activeExclusionCount > 0 ? (
+                <View style={styles.gearBadge}>
+                  <Text style={styles.gearBadgeText}>{activeExclusionCount}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+            {onCancelRoute ? (
+              <Pressable
+                style={styles.cancelRouteBtn}
+                onPress={onCancelRoute}
+                accessibilityRole="button"
+                accessibilityLabel="Detener ruta actual"
+              >
+                <Text style={styles.cancelRouteBtnText}>✕</Text>
+              </Pressable>
             ) : null}
-          </Pressable>
+          </View>
         ) : null}
       </View>
 
-      {canEdit && isPlanning && showExclusions ? (
+      {canEdit && isEditableStatus && showExclusions ? (
         <View style={styles.toggles}>
           <Text style={styles.togglesTitle}>Preferencias de ruta</Text>
           {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
@@ -182,7 +196,7 @@ export function RouteOptionsPanel({
               <Text style={styles.waypointLabel} numberOfLines={1}>
                 {idx + 1}. {wp.label}
               </Text>
-              {canEdit && isPlanning ? (
+              {canEdit && isEditableStatus ? (
                 <View style={styles.waypointActions}>
                   <Pressable
                     disabled={idx === 0}
@@ -284,6 +298,25 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     gap: 8,
+  },
+  metricActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  cancelRouteBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#dc2626",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelRouteBtnText: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "700",
+    lineHeight: 20,
   },
   gearBtn: {
     width: 40,

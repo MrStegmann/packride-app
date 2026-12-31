@@ -10,3 +10,58 @@ export {
   computeCorridorBounds,
   type CorridorBounds,
 } from "./corridor.ts";
+
+export {
+  haversineDistanceMeters,
+  computeBearingDeg,
+  computeCumulativeDistances,
+  projectPointOntoPolyline,
+  pointAtDistanceOnPolyline,
+  slicePolylineFromPoint,
+  OFF_ROUTE_DEFAULTS,
+  angularDifferenceDeg,
+  evaluateOffRoute,
+  type PolylineProjectionResult,
+  type PolylinePointResult,
+  type SlicedPolylineResult,
+  type OffRouteEvaluationInput,
+  type OffRouteEvaluationResult,
+} from "./linear-referencing.ts";
+
+export {
+  DRIVING_HYSTERESIS_DEFAULTS,
+  createInitialDrivingHysteresisState,
+  updateDrivingHysteresis,
+  computeAdaptiveGpsIntervalMs,
+  type DrivingHysteresisState,
+} from "./driving-state.ts";
+
+export {
+  smoothGnssSample,
+  getSpeedLimitFallbackKmh,
+  isSpeeding,
+  shouldAcceptTelemetryFrame,
+  type RoadClass,
+  type SmoothedGnssState,
+} from "./telemetry-math.ts";
+
+export {
+  filterVisiblePeers,
+  computeLaggingAlert,
+  computeAntiOverlapOffsets,
+  type PeerVisibilityInput,
+  type LaggingCandidate,
+  type LaggingInput,
+  type LaggingAlertResult,
+} from "./group-visibility.ts";
+
+export {
+  DEAD_RECKONING_DEFAULTS,
+  computeDeadReckoningReferenceSpeedKmh,
+  stepDeadReckoning,
+  interpolateRecoveryPosition,
+  type ReferenceSpeedInput,
+  type DeadReckoningStepInput,
+  type DeadReckoningMode,
+  type DeadReckoningResult,
+} from "./dead-reckoning.ts";
