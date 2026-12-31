@@ -52,7 +52,7 @@ function computeAutoZoomForSpeed(speedKmh: number): number {
  * Live 3D driving view (`P-06`) decoupled from high-frequency React re-renders (`CONST-ARCH-002`).
  * - Heading-up 3D camera (`pitch = 50°`) with self positioned in the lower third (`paddingTop`).
  * - Automatic zoom adjusted by speed.
- * - Manual pan/rotate switches `cameraMode` to `"free"`, showing "Recentrar" with 10 s auto-return.
+ * - Manual pan/rotate switches `cameraMode` to `"free"`, showing "Recentrar" (auto-return after 10 s only while moving).
  * - Three ordered ShapeSources/SymbolLayers: peers (bottom, configurable opacity) -> leader (mid, halo) -> self (top, 100%).
  * - "Volver al Lobby" never stops `LocationService` or `TelemetryChannel`.
  */
@@ -80,6 +80,7 @@ export function DrivingScreen({
 
   // Low-frequency HUD state from Zustand
   const cameraMode = useDrivingStore((s) => s.cameraMode);
+  const isDriving = useDrivingStore((s) => s.isDriving);
   const currentSpeedKmh = useDrivingStore((s) => s.currentSpeedKmh);
   const speedLimitKmh = useDrivingStore((s) => s.speedLimitKmh);
   const isSpeeding = useDrivingStore((s) => s.isSpeeding);
@@ -166,17 +167,40 @@ export function DrivingScreen({
     });
   }, [clearRecenterTimer, moveCameraToSelf, routePolyline, setCameraMode, useDrivingStore]);
 
+  const scheduleAutoRecenter = useCallback(() => {
+    clearRecenterTimer();
+    const state = useDrivingStore.getState();
+    if (!state.isDriving || state.gpsPermissionStatus === "denied") {
+      return;
+    }
+    recenterTimerRef.current = setTimeout(() => {
+      recenterTimerRef.current = null;
+      const latestState = useDrivingStore.getState();
+      if (
+        latestState.cameraMode === "free" &&
+        latestState.isDriving &&
+        latestState.gpsPermissionStatus !== "denied"
+      ) {
+        recenterCamera();
+      }
+    }, TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs);
+  }, [clearRecenterTimer, recenterCamera, useDrivingStore]);
+
   const handleManualInteraction = useCallback(() => {
     if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
       return;
     }
     setCameraMode("free");
+    scheduleAutoRecenter();
+  }, [scheduleAutoRecenter, setCameraMode, useDrivingStore]);
+
+  useEffect(() => {
+    if (cameraMode === "free" && isDriving && gpsPermissionStatus !== "denied") {
+      scheduleAutoRecenter();
+      return;
+    }
     clearRecenterTimer();
-    recenterTimerRef.current = setTimeout(() => {
-      recenterTimerRef.current = null;
-      recenterCamera();
-    }, TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs);
-  }, [clearRecenterTimer, recenterCamera, setCameraMode, useDrivingStore]);
+  }, [cameraMode, isDriving, gpsPermissionStatus, scheduleAutoRecenter, clearRecenterTimer]);
 
   useEffect(() => {
     return () => {
@@ -346,6 +370,7 @@ export function DrivingScreen({
                 ["concat", ["get", "displayName"], "\n", ["get", "statusLabel"]],
                 ["get", "displayName"],
               ],
+              textFont: ["Noto Sans Regular"],
               textSize: 11,
               textOffset: [0, 1.5],
               textColor: "#F8FAFC",
@@ -394,6 +419,7 @@ export function DrivingScreen({
                 ["concat", "★ ", ["get", "displayName"], "\n", ["get", "statusLabel"]],
                 ["concat", "★ ", ["get", "displayName"]],
               ],
+              textFont: ["Noto Sans Regular"],
               textSize: 12,
               textOffset: [0, 1.7],
               textColor: "#FEF08A",
