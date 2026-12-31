@@ -84,7 +84,7 @@ function hasCameraTargetChanged(
   const lngDiff = Math.abs(next.lng - prev.lng);
   const zoomDiff = Math.abs(next.zoom - prev.zoom);
   const headingDiff = Math.abs((((next.heading - prev.heading + 540) % 360) + 360) % 360 - 180);
-  return latDiff > 1e-6 || lngDiff > 1e-6 || zoomDiff >= 0.05 || headingDiff >= 2;
+  return latDiff > 1e-5 || lngDiff > 1e-5 || zoomDiff >= 0.05 || headingDiff >= 2;
 }
 
 /**
@@ -118,11 +118,16 @@ export function DrivingScreen({
   const peersSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isMapReadyRef = useRef(false);
+  const isFollowingRef = useRef(true);
+  const isUserTouchingRef = useRef(false);
+  const userInteractionLockUntilRef = useRef(0);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const lastTrimmedPosRef = useRef<LatLng | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
   const hasCenteredOnSelfRef = useRef(false);
+  const hasInitialCameraMountedRef = useRef(false);
+  const pendingRecenterRef = useRef(false);
   const lastCameraTargetRef = useRef<{
     lat: number;
     lng: number;
@@ -172,8 +177,22 @@ export function DrivingScreen({
     }
   }, []);
 
+  const canFollowCamera = useCallback(() => {
+    const state = useDrivingStore.getState();
+    return (
+      isFollowingRef.current &&
+      state.cameraMode === "follow" &&
+      state.gpsPermissionStatus !== "denied" &&
+      !isUserTouchingRef.current &&
+      Date.now() >= userInteractionLockUntilRef.current
+    );
+  }, [useDrivingStore]);
+
   const applyCameraTarget = useCallback(
     (target: { lat: number; lng: number; heading: number; zoom: number }, force = false) => {
+      if (!canFollowCamera()) {
+        return;
+      }
       const targetChanged = hasCameraTargetChanged(lastCameraTargetRef.current, target);
       if (!force && !targetChanged) {
         return;
@@ -191,7 +210,7 @@ export function DrivingScreen({
         animationMode: "easeTo",
       });
     },
-    [],
+    [canFollowCamera],
   );
 
   const moveCameraToSelf = useCallback(
@@ -213,11 +232,22 @@ export function DrivingScreen({
 
   const recenterCamera = useCallback(() => {
     clearRecenterTimer();
-    setCameraMode("follow");
-
     if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
       return;
     }
+
+    isUserTouchingRef.current = false;
+    userInteractionLockUntilRef.current = 0;
+    isFollowingRef.current = true;
+    lastCameraTargetRef.current = null;
+    if (!cameraRef.current) {
+      // Camera is unmounted in "free" mode to clear Fabric's stale `stop` prop.
+      // Center once it remounts after `setCameraMode("follow")`.
+      pendingRecenterRef.current = true;
+      setCameraMode("follow");
+      return;
+    }
+    setCameraMode("follow");
 
     const selfFeature = latestSelfFeatureRef.current;
     if (selfFeature) {
@@ -260,36 +290,54 @@ export function DrivingScreen({
     clearRecenterTimer();
     const state = useDrivingStore.getState();
     if (
+      isUserTouchingRef.current ||
+      isFollowingRef.current ||
+      state.cameraMode !== "free" ||
       state.currentSpeedKmh <= TELEMETRY_DEFAULTS.drivingStartSpeedKmh ||
       state.gpsPermissionStatus === "denied"
     ) {
       return;
     }
+    const delayMs = Math.max(
+      0,
+      userInteractionLockUntilRef.current - Date.now(),
+    );
+    const waitMs = delayMs > 0 ? delayMs : TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
     recenterTimerRef.current = setTimeout(() => {
       recenterTimerRef.current = null;
       const latestState = useDrivingStore.getState();
       if (
-        latestState.cameraMode === "free" &&
-        latestState.currentSpeedKmh > TELEMETRY_DEFAULTS.drivingStartSpeedKmh &&
-        latestState.gpsPermissionStatus !== "denied"
+        isUserTouchingRef.current ||
+        isFollowingRef.current ||
+        latestState.cameraMode !== "free" ||
+        latestState.currentSpeedKmh <= TELEMETRY_DEFAULTS.drivingStartSpeedKmh ||
+        latestState.gpsPermissionStatus === "denied"
       ) {
-        recenterCamera();
+        return;
       }
-    }, TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs);
+      const remainingMs = userInteractionLockUntilRef.current - Date.now();
+      if (remainingMs > 0) {
+        scheduleAutoRecenter();
+        return;
+      }
+      recenterCamera();
+    }, waitMs);
   }, [clearRecenterTimer, recenterCamera, useDrivingStore]);
 
   const handleManualInteraction = useCallback(() => {
     if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
       return;
     }
-    // Ignore spurious Android MapLibre region events before the map finishes loading.
-    if (!isMapReadyRef.current) {
-      return;
-    }
+    isFollowingRef.current = false;
+    userInteractionLockUntilRef.current =
+      Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
     lastCameraTargetRef.current = null;
+    clearRecenterTimer();
     setCameraMode("free");
-    scheduleAutoRecenter();
-  }, [scheduleAutoRecenter, setCameraMode, useDrivingStore]);
+    if (!isUserTouchingRef.current) {
+      scheduleAutoRecenter();
+    }
+  }, [clearRecenterTimer, scheduleAutoRecenter, setCameraMode, useDrivingStore]);
 
   useEffect(() => {
     if (
@@ -315,18 +363,65 @@ export function DrivingScreen({
     };
   }, [clearRecenterTimer]);
 
+  useEffect(() => {
+    hasInitialCameraMountedRef.current = true;
+  }, []);
+
   // Always start in follow mode when opening the driving map (e.g. after app restart),
   // regardless of any previous cameraMode state.
   useEffect(() => {
+    isFollowingRef.current = true;
+    isUserTouchingRef.current = false;
+    userInteractionLockUntilRef.current = 0;
     lastCameraTargetRef.current = null;
     hasCenteredOnDeviceRef.current = false;
     hasCenteredOnSelfRef.current = false;
+    pendingRecenterRef.current = false;
     setCameraMode("follow");
   }, [setCameraMode]);
 
+  useEffect(() => {
+    if (cameraMode !== "follow" || !pendingRecenterRef.current) {
+      return;
+    }
+    pendingRecenterRef.current = false;
+    if (!canFollowCamera()) {
+      return;
+    }
+    const selfFeature = latestSelfFeatureRef.current;
+    if (selfFeature) {
+      moveCameraToSelf(selfFeature, true);
+      return;
+    }
+    const deviceCoord = deviceCoordRef.current;
+    if (deviceCoord) {
+      applyCameraTarget(
+        {
+          lat: deviceCoord[1],
+          lng: deviceCoord[0],
+          heading: 0,
+          zoom: 16,
+        },
+        true,
+      );
+      return;
+    }
+    const fallbackCoord: [number, number] = routePolyline[0]
+      ? [routePolyline[0].lng, routePolyline[0].lat]
+      : DEFAULT_CENTER;
+    applyCameraTarget(
+      {
+        lat: fallbackCoord[1],
+        lng: fallbackCoord[0],
+        heading: 0,
+        zoom: 16,
+      },
+      true,
+    );
+  }, [applyCameraTarget, cameraMode, canFollowCamera, moveCameraToSelf, routePolyline]);
+
   const centerOnLatestIfFollowing = useCallback(() => {
-    const state = useDrivingStore.getState();
-    if (state.cameraMode !== "follow" || state.gpsPermissionStatus === "denied") {
+    if (!canFollowCamera()) {
       return;
     }
     const selfFeature = latestSelfFeatureRef.current;
@@ -348,7 +443,7 @@ export function DrivingScreen({
         true,
       );
     }
-  }, [applyCameraTarget, moveCameraToSelf, useDrivingStore]);
+  }, [applyCameraTarget, canFollowCamera, moveCameraToSelf]);
 
   // Continuously subscribe to device GPS fixes when entering driving mode so that
   // we center immediately (and re-center if the pointer changes before telemetry starts),
@@ -362,12 +457,7 @@ export function DrivingScreen({
         lastTrimmedPosRef.current = initialPos;
         setSelfPosition(initialPos);
       }
-      const state = useDrivingStore.getState();
-      if (
-        !latestSelfFeatureRef.current &&
-        state.cameraMode === "follow" &&
-        state.gpsPermissionStatus !== "denied"
-      ) {
+      if (!latestSelfFeatureRef.current && canFollowCamera()) {
         const force = !hasCenteredOnDeviceRef.current;
         hasCenteredOnDeviceRef.current = true;
         applyCameraTarget(
@@ -381,7 +471,7 @@ export function DrivingScreen({
         );
       }
     });
-  }, [applyCameraTarget, useDrivingStore]);
+  }, [applyCameraTarget, canFollowCamera]);
 
   // Once the native map style/map finishes loading, immediately center on the latest
   // GPS position if we are in follow mode (avoids dropping the initial camera update).
@@ -415,12 +505,7 @@ export function DrivingScreen({
           setSelfPosition(nextPos);
         }
       }
-      const state = useDrivingStore.getState();
-      if (
-        selfFeature &&
-        state.cameraMode === "follow" &&
-        state.gpsPermissionStatus !== "denied"
-      ) {
+      if (selfFeature && canFollowCamera()) {
         const force = !hasCenteredOnSelfRef.current;
         hasCenteredOnSelfRef.current = true;
         moveCameraToSelf(selfFeature, force);
@@ -436,13 +521,40 @@ export function DrivingScreen({
     return () => {
       clearInterval(interval);
     };
-  }, [controller, moveCameraToSelf, useDrivingStore]);
+  }, [canFollowCamera, controller, moveCameraToSelf]);
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
   const isCentered = !isPlanningFallback && cameraMode === "follow";
 
   return (
     <View style={styles.container}>
+      <View
+        style={styles.map}
+        onTouchStart={() => {
+          isUserTouchingRef.current = true;
+          handleManualInteraction();
+        }}
+        onTouchMove={() => {
+          isUserTouchingRef.current = true;
+          handleManualInteraction();
+        }}
+        onTouchEnd={() => {
+          isUserTouchingRef.current = false;
+          if (!isFollowingRef.current && useDrivingStore.getState().cameraMode === "free") {
+            userInteractionLockUntilRef.current =
+              Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
+            scheduleAutoRecenter();
+          }
+        }}
+        onTouchCancel={() => {
+          isUserTouchingRef.current = false;
+          if (!isFollowingRef.current && useDrivingStore.getState().cameraMode === "free") {
+            userInteractionLockUntilRef.current =
+              Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
+            scheduleAutoRecenter();
+          }
+        }}
+      >
       <MapLibreGL.MapView
         style={styles.map}
         mapStyle={OPENFREEMAP_STYLE_URL}
@@ -460,30 +572,37 @@ export function DrivingScreen({
           centerOnLatestIfFollowing();
         }}
         onRegionWillChange={(feature) => {
-          if (isGenuineUserGesture(feature?.properties)) {
+          if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
         onRegionIsChanging={(feature) => {
-          if (isGenuineUserGesture(feature?.properties)) {
+          if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
         onRegionDidChange={(feature) => {
-          if (isGenuineUserGesture(feature?.properties)) {
+          if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
       >
-        <MapLibreGL.Camera
-          ref={cameraRef}
-          defaultSettings={{
-            centerCoordinate:
-              routePolyline[0] ? [routePolyline[0].lng, routePolyline[0].lat] : DEFAULT_CENTER,
-            zoomLevel: isPlanningFallback ? 12 : 16,
-            pitch: isPlanningFallback ? 0 : TELEMETRY_DEFAULTS.cameraPitchDeg,
-          }}
-        />
+        {cameraMode === "follow" ? (
+          <MapLibreGL.Camera
+            ref={cameraRef}
+            defaultSettings={
+              !hasInitialCameraMountedRef.current
+                ? {
+                    centerCoordinate: routePolyline[0]
+                      ? [routePolyline[0].lng, routePolyline[0].lat]
+                      : DEFAULT_CENTER,
+                    zoomLevel: isPlanningFallback ? 12 : 16,
+                    pitch: isPlanningFallback ? 0 : TELEMETRY_DEFAULTS.cameraPitchDeg,
+                  }
+                : undefined
+            }
+          />
+        ) : null}
 
         <MapLibreGL.Images
           images={{
@@ -640,6 +759,7 @@ export function DrivingScreen({
           />
         </MapLibreGL.ShapeSource>
       </MapLibreGL.MapView>
+      </View>
 
       {/* Top HUD */}
       <View style={styles.topOverlay} pointerEvents="box-none">
