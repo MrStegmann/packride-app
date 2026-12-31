@@ -1,9 +1,11 @@
-import { type ComponentRef, useCallback, useEffect, useMemo, useRef } from "react";
+import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { LatLng } from "@packride/geo-core";
-import { TELEMETRY_DEFAULTS } from "@packride/shared-types";
+import { TELEMETRY_DEFAULTS, type RoutePoint } from "@packride/shared-types";
+import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.tsx";
 import { OPENFREEMAP_STYLE_URL } from "../../route-planning/services/offline-corridor.ts";
+import type { RouteProxyClient } from "../../route-planning/services/route-proxy-client.ts";
 import type {
   RenderedTelemetryLayers,
   TelemetryFeatureCollection,
@@ -22,6 +24,10 @@ export interface DrivingScreenProps {
   onBackToLobby: () => void;
   onEndTrip?: () => void;
   isLeader?: boolean;
+  proxyClient?: RouteProxyClient;
+  biasCoords?: { lat: number; lng: number } | null;
+  onChangeDestination?: (point: RoutePoint) => void;
+  onAddWaypoint?: (point: RoutePoint) => void;
 }
 
 const EMPTY_GEOJSON: TelemetryFeatureCollection = {
@@ -56,7 +62,12 @@ export function DrivingScreen({
   onBackToLobby,
   onEndTrip,
   isLeader = false,
+  proxyClient,
+  biasCoords = null,
+  onChangeDestination,
+  onAddWaypoint,
 }: DrivingScreenProps) {
+  const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
   const selfSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const leaderSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
@@ -346,12 +357,39 @@ export function DrivingScreen({
             <Text style={styles.backButtonText}>← Lobby</Text>
           </Pressable>
 
-          <View
-            style={[
-              styles.connectionDot,
-              isChannelConnected ? styles.connectionOnline : styles.connectionOffline,
-            ]}
-          />
+          {proxyClient && isLeader ? (
+            <View style={styles.searchWrapper}>
+              <PlaceSearchBar
+                proxyClient={proxyClient}
+                placeholder="Buscar destino o parada..."
+                biasCoords={biasCoords}
+                onSelectPlace={(point) => {
+                  setSelectedPlace(point);
+                }}
+              />
+            </View>
+          ) : (
+            <View style={styles.spacer} />
+          )}
+
+          <View style={styles.topRightActions}>
+            <View
+              style={[
+                styles.connectionDot,
+                isChannelConnected ? styles.connectionOnline : styles.connectionOffline,
+              ]}
+            />
+            {onEndTrip ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Finalizar viaje"
+                style={styles.stopTripButton}
+                onPress={onEndTrip}
+              >
+                <Text style={styles.stopTripButtonText}>✕</Text>
+              </Pressable>
+            ) : null}
+          </View>
         </View>
 
         {isPlanningFallback && <GpsPermissionBanner />}
@@ -360,34 +398,76 @@ export function DrivingScreen({
 
       {/* Bottom HUD */}
       <View style={styles.bottomOverlay} pointerEvents="box-none">
-        <SpeedLimitBadge
-          currentSpeedKmh={currentSpeedKmh}
-          speedLimitKmh={speedLimitKmh}
-          isSpeeding={isSpeeding}
-        />
+        {selectedPlace && isLeader ? (
+          <View style={styles.placeCard}>
+            <View style={styles.placeCardHeader}>
+              <View style={styles.placeCardText}>
+                <Text style={styles.placeTitle} numberOfLines={2}>
+                  {selectedPlace.label}
+                </Text>
+                <Text style={styles.placeCoords}>
+                  {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
+                </Text>
+              </View>
+              <Pressable
+                style={styles.dismissCardBtn}
+                onPress={() => setSelectedPlace(null)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Cerrar lugar"
+              >
+                <Text style={styles.dismissCardText}>✕</Text>
+              </Pressable>
+            </View>
 
-        <View style={styles.bottomActions}>
-          {cameraMode === "free" && !isPlanningFallback && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Recentrar"
-              style={styles.recenterButton}
-              onPress={recenterCamera}
-            >
-              <Text style={styles.recenterButtonText}>Recentrar</Text>
-            </Pressable>
-          )}
+            <View style={styles.placeActionsRow}>
+              {onChangeDestination ? (
+                <Pressable
+                  style={styles.changeDestBtn}
+                  onPress={() => {
+                    onChangeDestination(selectedPlace);
+                    setSelectedPlace(null);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
+                </Pressable>
+              ) : null}
+              {onAddWaypoint ? (
+                <Pressable
+                  style={styles.addStopBtn}
+                  onPress={() => {
+                    onAddWaypoint(selectedPlace);
+                    setSelectedPlace(null);
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.addStopBtnText}>Añadir parada</Text>
+                </Pressable>
+              ) : null}
+            </View>
+          </View>
+        ) : null}
 
-          {isLeader && onEndTrip && (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel="Finalizar viaje"
-              style={styles.endTripButton}
-              onPress={onEndTrip}
-            >
-              <Text style={styles.endTripText}>Finalizar</Text>
-            </Pressable>
-          )}
+        <View style={styles.bottomHudRow} pointerEvents="box-none">
+          <SpeedLimitBadge
+            currentSpeedKmh={currentSpeedKmh}
+            speedLimitKmh={speedLimitKmh}
+            isSpeeding={isSpeeding}
+          />
+
+          <View style={styles.bottomActions}>
+            {cameraMode === "free" && !isPlanningFallback && (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Recentrar"
+                style={styles.recenterButton}
+                onPress={recenterCamera}
+              >
+                <Text style={styles.recenterButtonText}>Recentrar</Text>
+              </Pressable>
+            )}
+          </View>
         </View>
       </View>
     </View>
@@ -405,20 +485,50 @@ const styles = StyleSheet.create({
   topOverlay: {
     position: "absolute",
     top: 48,
-    left: 16,
-    right: 16,
+    left: 12,
+    right: 12,
     gap: 10,
   },
   topRow: {
     flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 8,
+  },
+  searchWrapper: {
+    flex: 1,
+  },
+  spacer: {
+    flex: 1,
+  },
+  topRightActions: {
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: 8,
+  },
+  stopTripButton: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#dc2626",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  stopTripButtonText: {
+    color: "#FFFFFF",
+    fontSize: 18,
+    fontWeight: "700",
+    lineHeight: 20,
   },
   backButton: {
     backgroundColor: "rgba(15, 23, 42, 0.88)",
     borderRadius: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     borderWidth: 1,
     borderColor: "rgba(148, 163, 184, 0.35)",
   },
@@ -445,9 +555,81 @@ const styles = StyleSheet.create({
     bottom: 28,
     left: 16,
     right: 16,
+    gap: 10,
+  },
+  bottomHudRow: {
     flexDirection: "row",
     alignItems: "flex-end",
     justifyContent: "space-between",
+  },
+  placeCard: {
+    backgroundColor: "#FFFFFF",
+    borderRadius: 14,
+    padding: 14,
+    gap: 12,
+    shadowColor: "#000000",
+    shadowOpacity: 0.2,
+    shadowRadius: 10,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 8,
+  },
+  placeCardHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  placeCardText: {
+    flex: 1,
+    gap: 2,
+  },
+  placeTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  placeCoords: {
+    fontSize: 12,
+    color: "#6B7280",
+  },
+  dismissCardBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  dismissCardText: {
+    fontSize: 15,
+    color: "#6B7280",
+    fontWeight: "600",
+  },
+  placeActionsRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  changeDestBtn: {
+    flex: 1,
+    backgroundColor: "#2563EB",
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: "center",
+  },
+  changeDestBtnText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  addStopBtn: {
+    flex: 1,
+    backgroundColor: "#EFF6FF",
+    borderRadius: 10,
+    paddingVertical: 11,
+    alignItems: "center",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#93C5FD",
+  },
+  addStopBtnText: {
+    color: "#1D4ED8",
+    fontSize: 14,
+    fontWeight: "700",
   },
   bottomActions: {
     alignItems: "flex-end",
@@ -464,17 +646,6 @@ const styles = StyleSheet.create({
   recenterButtonText: {
     color: "#FFFFFF",
     fontSize: 13,
-    fontWeight: "700",
-  },
-  endTripButton: {
-    backgroundColor: "rgba(185, 28, 28, 0.9)",
-    borderRadius: 10,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
-  },
-  endTripText: {
-    color: "#FFFFFF",
-    fontSize: 12,
     fontWeight: "700",
   },
 });

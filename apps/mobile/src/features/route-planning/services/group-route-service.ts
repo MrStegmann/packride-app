@@ -40,6 +40,7 @@ export interface GroupRouteService {
   getActiveRoute(groupId: string): Promise<GroupRouteDTO | null>;
   savePlanningRoute(input: SaveGroupRouteInput): Promise<GroupRouteDTO>;
   startGroupRoute(routeId: string): Promise<GroupRouteDTO>;
+  completeGroupRoute(routeId: string): Promise<GroupRouteDTO>;
 }
 
 function mapPgError(error: { code?: string | null; message?: string | null }): GroupRouteServiceError {
@@ -137,6 +138,19 @@ export function createSupabaseGroupRouteService(): GroupRouteService {
     async startGroupRoute(routeId) {
       const client = getSupabaseClient();
       const { data, error } = await client.rpc("start_group_route", {
+        p_route_id: routeId,
+      });
+
+      if (error || !data) {
+        throw mapPgError(error ?? { message: "No route returned." });
+      }
+
+      return GroupRouteDTOSchema.parse(data);
+    },
+
+    async completeGroupRoute(routeId) {
+      const client = getSupabaseClient();
+      const { data, error } = await client.rpc("complete_group_route", {
         p_route_id: routeId,
       });
 

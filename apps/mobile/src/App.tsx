@@ -26,6 +26,7 @@ import { createSupabaseGroupRealtimeManager } from "./features/groups/services/g
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
 import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
+import { getCurrentGpsPoint } from "./features/route-planning/services/current-location.ts";
 import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
 import { createSupabaseGroupRouteService } from "./features/route-planning/services/group-route-service.ts";
 import { downloadCorridorOffline } from "./features/route-planning/services/offline-corridor.ts";
@@ -182,6 +183,7 @@ export default function App() {
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
   const groups = useGroupStore((s) => s.groups);
   const activeRoutePolyline = useRouteStore((s) => s.polyline);
+  const activeRouteOrigin = useRouteStore((s) => s.origin);
   const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
   const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
   const activeRouteId = useRouteStore((s) => s.routeId);
@@ -490,6 +492,13 @@ export default function App() {
           });
           setScreen({ name: "driving", groupId: screen.groupId });
         }}
+        onEndTrip={() => {
+          void useRouteStore.getState().endTrip().finally(() => {
+            void useGroupStore.getState().loadGroups(isOnline);
+          });
+          useDrivingStore.getState().endTrip();
+          setScreen({ name: "lobby", groupId: screen.groupId });
+        }}
       />
     );
   } else if (screen.name === "driving") {
@@ -506,11 +515,43 @@ export default function App() {
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}
         isLeader={isLeader}
+        proxyClient={routeProxyClient}
+        biasCoords={
+          activeRouteOrigin
+            ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
+            : null
+        }
+        onChangeDestination={(point) => {
+          const store = useRouteStore.getState();
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              store.setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              store.setDestination(point);
+              if (store.origin) {
+                void store.recalculateRoute();
+              }
+            });
+        }}
+        onAddWaypoint={(point) => {
+          const store = useRouteStore.getState();
+          store.addWaypoint(point);
+          if (store.origin && store.destination) {
+            void store.recalculateRoute();
+          }
+        }}
         onBackToLobby={() => {
           // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
           setScreen({ name: "lobby", groupId: screen.groupId });
         }}
         onEndTrip={() => {
+          void useRouteStore.getState().endTrip().finally(() => {
+            void useGroupStore.getState().loadGroups(isOnline);
+          });
           useDrivingStore.getState().endTrip();
           setScreen({ name: "lobby", groupId: screen.groupId });
         }}

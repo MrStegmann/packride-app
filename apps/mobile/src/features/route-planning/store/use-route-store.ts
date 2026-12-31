@@ -39,6 +39,7 @@ export interface RouteStoreState {
   isCalculating: boolean;
   isSaving: boolean;
   isStarting: boolean;
+  isEnding: boolean;
   errorCode: ErrorCode | null;
   errorMessage: string | null;
 
@@ -54,6 +55,7 @@ export interface RouteStoreState {
   toggleExclusion(key: ExclusionKey): void;
   recalculateRoute(): Promise<void>;
   startTrip(): Promise<boolean>;
+  endTrip(): Promise<boolean>;
   clearError(): void;
   reset(): void;
 }
@@ -96,6 +98,7 @@ function createInitialData() {
     isCalculating: false,
     isSaving: false,
     isStarting: false,
+    isEnding: false,
     errorCode: null as ErrorCode | null,
     errorMessage: null as string | null,
   };
@@ -275,7 +278,7 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
         unappliedExclusions: [...proxyResult.unapplied_exclusions],
       });
 
-      if (!groupId || !currentUserId || get().status !== "planning") {
+      if (!groupId || !currentUserId || get().status === "completed") {
         return;
       }
 
@@ -347,6 +350,35 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
         return false;
       } finally {
         set({ isStarting: false });
+      }
+    },
+
+    async endTrip() {
+      const { routeId, status, groupId, currentUserId } = get();
+      if (!routeId || status === "completed") {
+        set({ ...createInitialData(), groupId, currentUserId });
+        return true;
+      }
+
+      set({ isEnding: true, errorCode: null, errorMessage: null });
+      try {
+        await deps.routeService.completeGroupRoute(routeId);
+        set({ ...createInitialData(), groupId, currentUserId });
+        return true;
+      } catch (err) {
+        if (err instanceof GroupRouteServiceError) {
+          set({ errorCode: err.code, errorMessage: err.message });
+        } else {
+          set({
+            errorCode: "INVALID_ROUTE_TRANSITION",
+            errorMessage: "No se pudo finalizar el viaje en el servidor.",
+          });
+        }
+        // Reset local route state so the leader is never trapped on the driving screen.
+        set({ ...createInitialData(), groupId, currentUserId });
+        return false;
+      } finally {
+        set({ isEnding: false });
       }
     },
 

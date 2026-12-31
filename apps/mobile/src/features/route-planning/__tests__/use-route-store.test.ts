@@ -55,6 +55,7 @@ function makeDeps() {
     getActiveRoute: vi.fn(async () => null),
     savePlanningRoute: vi.fn(async () => makeSavedRoute()),
     startGroupRoute: vi.fn(async () => makeSavedRoute({ status: "driving" })),
+    completeGroupRoute: vi.fn(async () => makeSavedRoute({ status: "completed" })),
   };
   const downloadOfflineCorridor = vi.fn(async () => undefined);
   return { proxyClient, routeService, downloadOfflineCorridor };
@@ -175,5 +176,69 @@ describe("useRouteStore", () => {
     expect(ok).toBe(true);
     expect(store.getState().status).toBe("driving");
     expect(deps.downloadOfflineCorridor).toHaveBeenCalledWith("encoded_poly6", ROUTE_ID);
+  });
+
+  it("allows leader to change destination and add waypoints while driving without blocking", async () => {
+    const deps = makeDeps();
+    const newDest = { lat: 36.51, lng: -4.88, label: "Marbella" };
+    const stopPoint = { lat: 36.6, lng: -4.55, label: "Torremolinos" };
+    vi.mocked(deps.routeService.savePlanningRoute).mockResolvedValueOnce(
+      makeSavedRoute({
+        status: "driving",
+        destination: newDest,
+        waypoints: [{ id: "wp-1", order: 1, ...stopPoint }],
+        polyline: "updated_driving_poly6",
+        distance_m: 45000,
+        eta_sec: 2400,
+      }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    store.getState().setDestination(newDest);
+    store.getState().addWaypoint(stopPoint);
+    await store.getState().recalculateRoute();
+
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(store.getState().status).toBe("driving");
+    expect(store.getState().destination).toEqual(newDest);
+    expect(store.getState().waypoints).toHaveLength(1);
+    expect(store.getState().polyline).toBe("updated_driving_poly6");
+  });
+
+  it("completes an active trip early and resets route state cleanly", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const ok = await store.getState().endTrip();
+
+    expect(ok).toBe(true);
+    expect(deps.routeService.completeGroupRoute).toHaveBeenCalledWith(ROUTE_ID);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().groupId).toBe(GROUP_ID);
+    expect(store.getState().currentUserId).toBe(USER_ID);
+  });
+
+  it("still resets local route state if completeGroupRoute fails", async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.routeService.completeGroupRoute).mockRejectedValueOnce(
+      new GroupRouteServiceError("VALIDATION_ERROR", "Network error"),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const ok = await store.getState().endTrip();
+
+    expect(ok).toBe(false);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().groupId).toBe(GROUP_ID);
   });
 });

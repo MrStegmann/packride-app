@@ -25,6 +25,7 @@ export interface RoutePlanningScreenProps {
   proxyClient: RouteProxyClient;
   onBack(): void;
   onTripStarted?(routeId: string | null): void;
+  onEndTrip?(): void;
 }
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213]; // Málaga
@@ -54,6 +55,7 @@ export function RoutePlanningScreen({
   proxyClient,
   onBack,
   onTripStarted,
+  onEndTrip,
 }: RoutePlanningScreenProps) {
   const [styleURL, setStyleURL] = useState(OPENFREEMAP_STYLE_URL);
   const [usingFallbackStyle, setUsingFallbackStyle] = useState(false);
@@ -115,7 +117,7 @@ export function RoutePlanningScreen({
   const isStarting = useRouteStore((s) => s.isStarting);
   const errorMessage = useRouteStore((s) => s.errorMessage);
 
-  const canEdit = isLeader && status === "planning";
+  const canEdit = isLeader && status !== "completed";
 
   useEffect(() => {
     const store = useRouteStore.getState();
@@ -419,18 +421,31 @@ export function RoutePlanningScreen({
               <PlaceSearchBar
                 proxyClient={proxyClient}
                 disabled={!canEdit}
-                biasCoords={origin ? { lat: origin.lat, lng: origin.lng } : null}
+                biasCoords={
+                  userLocation
+                    ? { lat: userLocation.lat, lng: userLocation.lng }
+                    : origin
+                      ? { lat: origin.lat, lng: origin.lng }
+                      : null
+                }
                 onSelectPlace={(point) => {
-                  useRouteStore.getState().setDestination(point);
                   setSelectedPlace(point);
                   setLocationError(null);
                   setIsPickingOrigin(false);
-                  if (useRouteStore.getState().origin) {
-                    triggerRecalculate();
-                  }
                 }}
               />
             </View>
+
+            {isLeader && status === "driving" && onEndTrip ? (
+              <Pressable
+                style={styles.stopTripBtn}
+                onPress={onEndTrip}
+                accessibilityRole="button"
+                accessibilityLabel="Finalizar viaje"
+              >
+                <Text style={styles.stopTripBtnText}>✕</Text>
+              </Pressable>
+            ) : null}
           </>
         )}
       </View>
@@ -464,10 +479,39 @@ export function RoutePlanningScreen({
             <View style={styles.placeActionsRow}>
               <Pressable
                 style={styles.directionsBtn}
-                onPress={() => handleOpenDirections(selectedPlace)}
+                onPress={() => {
+                  const store = useRouteStore.getState();
+                  if (status === "driving") {
+                    if (!store.origin && userLocation) {
+                      store.setOrigin(userLocation);
+                    } else if (userLocation) {
+                      store.setOrigin(userLocation);
+                    }
+                    store.setDestination(selectedPlace);
+                    setSelectedPlace(null);
+                    setLocationError(null);
+                    triggerRecalculate();
+                  } else {
+                    handleOpenDirections(selectedPlace);
+                  }
+                }}
                 accessibilityRole="button"
               >
-                <Text style={styles.directionsBtnText}>Cómo llegar</Text>
+                <Text style={styles.directionsBtnText}>
+                  {status === "driving" ? "Cambiar destino" : "Cómo llegar"}
+                </Text>
+              </Pressable>
+              <Pressable
+                style={styles.addStopBtn}
+                onPress={() => {
+                  useRouteStore.getState().addWaypoint(selectedPlace);
+                  setSelectedPlace(null);
+                  setLocationError(null);
+                  triggerRecalculate();
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.addStopBtnText}>Añadir parada</Text>
               </Pressable>
               <Pressable
                 style={styles.secondaryActionBtn}
@@ -476,7 +520,7 @@ export function RoutePlanningScreen({
                 }}
                 accessibilityRole="button"
               >
-                <Text style={styles.secondaryActionText}>Más opciones</Text>
+                <Text style={styles.secondaryActionText}>+</Text>
               </Pressable>
             </View>
           </View>
@@ -571,6 +615,25 @@ const styles = StyleSheet.create({
   },
   searchWrapper: {
     flex: 1,
+  },
+  stopTripBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#dc2626",
+    alignItems: "center",
+    justifyContent: "center",
+    shadowColor: "#000000",
+    shadowOpacity: 0.2,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 5,
+  },
+  stopTripBtnText: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "700",
+    lineHeight: 20,
   },
   directionsCard: {
     flex: 1,
@@ -700,6 +763,21 @@ const styles = StyleSheet.create({
   directionsBtnText: {
     color: "#ffffff",
     fontSize: 14,
+    fontWeight: "700",
+  },
+  addStopBtn: {
+    backgroundColor: "#eff6ff",
+    borderRadius: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 11,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "#93c5fd",
+  },
+  addStopBtnText: {
+    color: "#1d4ed8",
+    fontSize: 13,
     fontWeight: "700",
   },
   secondaryActionBtn: {

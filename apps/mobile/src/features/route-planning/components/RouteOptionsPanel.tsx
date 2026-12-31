@@ -90,6 +90,7 @@ export function RouteOptionsPanel({
   const [showExclusions, setShowExclusions] = useState(false);
   const showDegradedBanner = degraded || unappliedExclusions.length > 0;
   const isPlanning = status === "planning";
+  const isEditableStatus = status === "planning" || status === "driving";
   const activeExclusionCount = (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).filter(
     (key) => options[key],
   ).length;
@@ -135,7 +136,7 @@ export function RouteOptionsPanel({
                 : "Planificación"}
           </Text>
         </View>
-        {canEdit && isPlanning ? (
+        {canEdit && isEditableStatus ? (
           <Pressable
             style={[
               styles.gearBtn,
@@ -159,7 +160,7 @@ export function RouteOptionsPanel({
         ) : null}
       </View>
 
-      {canEdit && isPlanning && showExclusions ? (
+      {canEdit && isEditableStatus && showExclusions ? (
         <View style={styles.toggles}>
           <Text style={styles.togglesTitle}>Preferencias de ruta</Text>
           {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
@@ -182,7 +183,7 @@ export function RouteOptionsPanel({
               <Text style={styles.waypointLabel} numberOfLines={1}>
                 {idx + 1}. {wp.label}
               </Text>
-              {canEdit && isPlanning ? (
+              {canEdit && isEditableStatus ? (
                 <View style={styles.waypointActions}>
                   <Pressable
                     disabled={idx === 0}
