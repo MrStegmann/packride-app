@@ -189,6 +189,8 @@ export default function App() {
   const activeRouteId = useRouteStore((s) => s.routeId);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const selfMemberId =
+    lobbyMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
 
   const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
   const activeMapGroupLeaderId = useGroupStore((s) =>
@@ -233,6 +235,19 @@ export default function App() {
     }
   }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId]);
 
+  // Hydrate active route & subscribe to updates when entering driving mode directly (e.g. after restart).
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      return;
+    }
+    const routeStore = useRouteStore.getState();
+    if (routeStore.groupId !== activeDrivingGroupId || !routeStore.routeId) {
+      routeStore.setContext(activeDrivingGroupId, currentUserId);
+      void routeStore.loadActiveRoute(activeDrivingGroupId);
+    }
+    return routeStore.subscribeToGroupRoute(activeDrivingGroupId);
+  }, [isTripActive, activeDrivingGroupId, currentUserId]);
+
   // Persistent lifecycle: GPS & Broadcast telemetry stay alive when navigating back to Lobby (FR-015).
   useEffect(() => {
     if (!isTripActive || !activeDrivingGroupId) {
@@ -242,9 +257,6 @@ export default function App() {
       return;
     }
 
-    const selfMember = useGroupStore
-      .getState()
-      .lobbyMembers.find((m) => m.user_id === currentUserId);
     const decoded: LatLng[] = useRouteStore.getState().polyline
       ? decodePolyline6(useRouteStore.getState().polyline!)
       : [];
@@ -260,9 +272,9 @@ export default function App() {
         })
       : () => undefined;
 
-    if (selfMember) {
+    if (selfMemberId) {
       void locationService.start({
-        memberId: selfMember.id,
+        memberId: selfMemberId,
         routePolyline: decoded,
         callbacks: {
           onFrame: (frame) => {
@@ -292,7 +304,7 @@ export default function App() {
       locationService.stop();
       unsubChannel();
     };
-  }, [isTripActive, activeDrivingGroupId, currentUserId]);
+  }, [isTripActive, activeDrivingGroupId, currentUserId, selfMemberId]);
 
   const handleOpenInviteGroupId = useCallback(
     async (groupId: string) => {
@@ -450,14 +462,34 @@ export default function App() {
       />
     );
   } else if (screen.name === "lobby") {
+    const lobbyGroup = groups.find((g) => g.id === screen.groupId);
     content = (
       <GroupLobbyScreen
         groupId={screen.groupId}
         currentUserId={currentUserId}
         useGroupStore={useGroupStore}
-        isTripActive={isTripActive && activeDrivingGroupId === screen.groupId}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
+          const drivingStore = useDrivingStore.getState();
+          const routeStore = useRouteStore.getState();
+          const isGroupDriving =
+            (drivingStore.isTripActive && drivingStore.activeGroupId === groupId) ||
+            lobbyGroup?.status === "driving" ||
+            (routeStore.groupId === groupId &&
+              routeStore.status === "driving" &&
+              !routeStore.isEnding);
+
+          if (isGroupDriving) {
+            if (!drivingStore.isTripActive || drivingStore.activeGroupId !== groupId) {
+              drivingStore.startTrip({
+                groupId,
+                routeId: routeStore.groupId === groupId ? routeStore.routeId : null,
+              });
+            }
+            setScreen({ name: "driving", groupId });
+            return;
+          }
+
           const member = useGroupStore
             .getState()
             .lobbyMembers.find((m) => m.user_id === currentUserId);
@@ -466,9 +498,6 @@ export default function App() {
             groupId,
             userMarkerColor: member?.marker_color ?? null,
           });
-        }}
-        onResumeDriving={(groupId) => {
-          setScreen({ name: "driving", groupId });
         }}
       />
     );

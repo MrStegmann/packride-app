@@ -131,13 +131,22 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
     },
 
     async loadActiveRoute(groupId) {
+      if (get().isEnding) {
+        return;
+      }
       set({ isLoading: true, errorCode: null, errorMessage: null, groupId });
       try {
         const route = await deps.routeService.getActiveRoute(groupId);
+        if (get().isEnding) {
+          return;
+        }
         if (route) {
           get().applySyncedRoute(route);
         }
       } catch (err) {
+        if (get().isEnding) {
+          return;
+        }
         if (err instanceof GroupRouteServiceError) {
           set({ errorCode: err.code, errorMessage: err.message });
         } else {

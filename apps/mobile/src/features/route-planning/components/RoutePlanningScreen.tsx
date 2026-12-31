@@ -103,6 +103,8 @@ export function RoutePlanningScreen({
   }, []);
 
   const status = useRouteStore((s) => s.status);
+  const routeId = useRouteStore((s) => s.routeId);
+  const routeGroupId = useRouteStore((s) => s.groupId);
   const options = useRouteStore((s) => s.options);
   const origin = useRouteStore((s) => s.origin);
   const destination = useRouteStore((s) => s.destination);
@@ -115,9 +117,11 @@ export function RoutePlanningScreen({
   const unappliedExclusions = useRouteStore((s) => s.unappliedExclusions);
   const isCalculating = useRouteStore((s) => s.isCalculating);
   const isStarting = useRouteStore((s) => s.isStarting);
+  const isEnding = useRouteStore((s) => s.isEnding);
   const errorMessage = useRouteStore((s) => s.errorMessage);
 
   const canEdit = isLeader && status !== "completed";
+  const hasAutoEnteredDrivingRef = useRef<string | null>(null);
 
   useEffect(() => {
     const store = useRouteStore.getState();
@@ -128,6 +132,22 @@ export function RoutePlanningScreen({
       unsubscribe();
     };
   }, [groupId, currentUserId, useRouteStore]);
+
+  // Restore driving mode automatically if the active route for this group is already in "driving" state
+  // (e.g. after app restart or when the leader starts the trip remotely).
+  useEffect(() => {
+    if (status !== "driving" || isEnding || routeGroupId !== groupId || !routeId) {
+      if (status !== "driving") {
+        hasAutoEnteredDrivingRef.current = null;
+      }
+      return;
+    }
+    if (hasAutoEnteredDrivingRef.current === routeId) {
+      return;
+    }
+    hasAutoEnteredDrivingRef.current = routeId;
+    onTripStarted?.(routeId);
+  }, [status, isEnding, routeGroupId, groupId, routeId, onTripStarted]);
 
   // Inject/refresh JWT header ONLY while fallback `map-tile-proxy` style is active.
   useEffect(() => {

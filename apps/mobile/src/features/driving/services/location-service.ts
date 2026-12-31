@@ -139,7 +139,9 @@ export class LocationService {
     this.smoothedGnss = null;
     this.lastProgressSM = 0;
     this.seq = 0;
-    this.currentIntervalMs = TELEMETRY_DEFAULTS.stoppedIntervalMs;
+    // Start in high-accuracy city sampling so initial movement/fix is detected immediately
+    // rather than stalling up to 30 s on a Balanced watcher; hysteresis will adapt afterwards.
+    this.currentIntervalMs = TELEMETRY_DEFAULTS.cityIntervalMs;
 
     const permission = await this.checkAndRequestPermission();
     options.callbacks.onPermissionChange(permission);
@@ -148,8 +150,39 @@ export class LocationService {
     }
 
     this.isRunning = true;
+    await this.emitInitialFix();
     await this.attachWatcher(this.currentIntervalMs);
     return true;
+  }
+
+  private async emitInitialFix(): Promise<void> {
+    if (!this.isRunning || this.seq > 0) {
+      return;
+    }
+
+    try {
+      const lastKnown = await Location.getLastKnownPositionAsync();
+      if (lastKnown && this.isRunning && this.seq === 0) {
+        this.handleLocationSample(lastKnown);
+      }
+    } catch {
+      // Ignore last-known lookup errors and fall back to active fix/watcher.
+    }
+
+    if (!this.isRunning || this.seq > 0) {
+      return;
+    }
+
+    try {
+      const current = await Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.Balanced,
+      });
+      if (current && this.isRunning && this.seq === 0) {
+        this.handleLocationSample(current);
+      }
+    } catch {
+      // Watcher will emit once a GNSS fix is available.
+    }
   }
 
   public updateRoute(points: readonly LatLng[], roadMeta?: LocationSampleMeta) {

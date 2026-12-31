@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from "react-native";
 import type { LatLng } from "@packride/geo-core";
 import { TELEMETRY_DEFAULTS, type RoutePoint } from "@packride/shared-types";
 import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.tsx";
+import { getCurrentGpsPoint } from "../../route-planning/services/current-location.ts";
 import { OPENFREEMAP_STYLE_URL } from "../../route-planning/services/offline-corridor.ts";
 import type { RouteProxyClient } from "../../route-planning/services/route-proxy-client.ts";
 import type {
@@ -74,6 +75,8 @@ export function DrivingScreen({
   const peersSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
+  const deviceCoordRef = useRef<[number, number] | null>(null);
+  const hasCenteredOnDeviceRef = useRef(false);
 
   // Low-frequency HUD state from Zustand
   const cameraMode = useDrivingStore((s) => s.cameraMode);
@@ -135,6 +138,20 @@ export function DrivingScreen({
       return;
     }
 
+    const deviceCoord = deviceCoordRef.current;
+    if (deviceCoord) {
+      cameraRef.current?.setCamera({
+        centerCoordinate: deviceCoord,
+        heading: 0,
+        pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
+        zoomLevel: 16,
+        padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
+        animationDuration: 350,
+        animationMode: "easeTo",
+      });
+      return;
+    }
+
     const fallbackCoord: [number, number] = routePolyline[0]
       ? [routePolyline[0].lng, routePolyline[0].lat]
       : DEFAULT_CENTER;
@@ -166,6 +183,44 @@ export function DrivingScreen({
       clearRecenterTimer();
     };
   }, [clearRecenterTimer]);
+
+  // Immediately center on the device GPS position when entering driving mode
+  // before the telemetry watcher emits its first frame (e.g. after app restart).
+  useEffect(() => {
+    let active = true;
+    void getCurrentGpsPoint()
+      .then((point) => {
+        if (!active) {
+          return;
+        }
+        const coord: [number, number] = [point.lng, point.lat];
+        deviceCoordRef.current = coord;
+        const state = useDrivingStore.getState();
+        if (
+          !latestSelfFeatureRef.current &&
+          !hasCenteredOnDeviceRef.current &&
+          state.cameraMode === "follow" &&
+          state.gpsPermissionStatus !== "denied"
+        ) {
+          hasCenteredOnDeviceRef.current = true;
+          cameraRef.current?.setCamera({
+            centerCoordinate: coord,
+            heading: 0,
+            pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
+            zoomLevel: 16,
+            padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
+            animationDuration: 350,
+            animationMode: "easeTo",
+          });
+        }
+      })
+      .catch(() => {
+        // Ignore transient lookup failures; telemetry watcher will keep trying.
+      });
+    return () => {
+      active = false;
+    };
+  }, [useDrivingStore]);
 
   // Imperatively push GeoJSON FeatureCollections directly to MapLibre ShapeSources
   // without triggering React re-renders per GPS frame.
@@ -209,6 +264,11 @@ export function DrivingScreen({
         attributionEnabled={false}
         compassEnabled
         onRegionWillChange={(feature) => {
+          if (feature?.properties?.isUserInteraction) {
+            handleManualInteraction();
+          }
+        }}
+        onRegionDidChange={(feature) => {
           if (feature?.properties?.isUserInteraction) {
             handleManualInteraction();
           }

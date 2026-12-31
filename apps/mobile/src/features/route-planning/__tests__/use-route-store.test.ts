@@ -263,4 +263,35 @@ describe("useRouteStore", () => {
     expect(deps.routeService.startGroupRoute).toHaveBeenCalledWith(ROUTE_ID);
     expect(store.getState().status).toBe("driving");
   });
+
+  it("ignores stale driving route returned by loadActiveRoute while endTrip is in flight", async () => {
+    const deps = makeDeps();
+    let resolveComplete!: (value: GroupRouteDTO) => void;
+    vi.mocked(deps.routeService.completeGroupRoute).mockReturnValueOnce(
+      new Promise<GroupRouteDTO>((resolve) => {
+        resolveComplete = resolve;
+      }),
+    );
+    vi.mocked(deps.routeService.getActiveRoute).mockResolvedValueOnce(
+      makeSavedRoute({ status: "driving" }),
+    );
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const endPromise = store.getState().endTrip();
+    expect(store.getState().isEnding).toBe(true);
+
+    await store.getState().loadActiveRoute(GROUP_ID);
+    expect(deps.routeService.getActiveRoute).not.toHaveBeenCalled();
+
+    resolveComplete(makeSavedRoute({ status: "completed" }));
+    const ok = await endPromise;
+
+    expect(ok).toBe(true);
+    expect(store.getState().isEnding).toBe(false);
+    expect(store.getState().status).toBe("planning");
+    expect(store.getState().routeId).toBeNull();
+  });
 });

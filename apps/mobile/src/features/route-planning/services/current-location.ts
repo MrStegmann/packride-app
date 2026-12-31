@@ -119,6 +119,7 @@ export function subscribeToGpsLocation(
       return;
     }
     MapLibreGL.LocationManager.addListener(onUpdate);
+    MapLibreGL.LocationManager.start();
   };
 
   void start().catch(() => {
