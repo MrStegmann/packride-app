@@ -61,7 +61,13 @@ export const BACKGROUND_LOCATION_TASK_NAME = "PACKRIDE_BACKGROUND_LOCATION_TASK"
 const LOCAL_SAMPLING_INTERVAL_MS = 1_000;
 const LAST_KNOWN_MAX_AGE_MS = 10_000;
 const LAST_KNOWN_REQUIRED_ACCURACY_M = 100;
+const INITIAL_FIX_SPEED_MAX_AGE_MS = 2_000;
 const FALLBACK_MIN_DISPLACEMENT_M = 1.5;
+const STATIONARY_RADIUS_M = 3.0;
+const STATIONARY_HOLD_MS = 2_000;
+const STALE_SPEED_CHECK_INTERVAL_MS = 1_000;
+const STALE_SPEED_TIMEOUT_MS = 3_500;
+const ZERO_SPEED_DEADBAND_KMH = 1.5;
 const MAX_PLAUSIBLE_SPEED_KMH = 350;
 
 const activeBackgroundHandlers = new Set<(location: Location.LocationObject | null) => void>();
@@ -85,6 +91,7 @@ export function dispatchBackgroundLocations(locations: readonly Location.Locatio
  */
 export class LocationService {
   private subscription: Location.LocationSubscription | null = null;
+  private staleSpeedTimer: ReturnType<typeof setInterval> | null = null;
   private isUsingBackgroundUpdates = false;
   private isRunning = false;
   private attachGeneration = 0;
@@ -93,6 +100,9 @@ export class LocationService {
   private smoothedGnss: SmoothedGnssState | null = null;
   private lastSampleCoords: LatLng | null = null;
   private lastSampleTimestampMs: number | null = null;
+  private lastSampleReceivedAtMs: number | null = null;
+  private stationaryAnchorCoords: LatLng | null = null;
+  private stationaryAnchorTimestampMs: number | null = null;
   private lastBroadcastAtMs = 0;
   private lastBroadcastDriving = false;
   private lastBroadcastOffRoute = false;
@@ -157,6 +167,9 @@ export class LocationService {
     this.smoothedGnss = null;
     this.lastSampleCoords = null;
     this.lastSampleTimestampMs = null;
+    this.lastSampleReceivedAtMs = null;
+    this.stationaryAnchorCoords = null;
+    this.stationaryAnchorTimestampMs = null;
     this.lastBroadcastAtMs = 0;
     this.lastBroadcastDriving = false;
     this.lastBroadcastOffRoute = false;
@@ -173,6 +186,7 @@ export class LocationService {
     }
 
     this.isRunning = true;
+    this.startStaleSpeedWatchdog();
     await this.emitInitialFix();
     await this.attachWatcher();
     return true;
@@ -222,6 +236,7 @@ export class LocationService {
   public stop() {
     this.isRunning = false;
     this.attachGeneration += 1;
+    this.stopStaleSpeedWatchdog();
     activeBackgroundHandlers.delete(this.backgroundHandler);
     if (this.subscription) {
       try {
@@ -325,6 +340,87 @@ export class LocationService {
     }
   }
 
+  private startStaleSpeedWatchdog() {
+    this.stopStaleSpeedWatchdog();
+    this.staleSpeedTimer = setInterval(() => {
+      this.checkStaleSpeed();
+    }, STALE_SPEED_CHECK_INTERVAL_MS);
+  }
+
+  private stopStaleSpeedWatchdog() {
+    if (this.staleSpeedTimer) {
+      clearInterval(this.staleSpeedTimer);
+      this.staleSpeedTimer = null;
+    }
+  }
+
+  private checkStaleSpeed(nowMs = Date.now()) {
+    if (!this.isRunning || !this.memberId || !this.callbacks) {
+      return;
+    }
+    if (
+      this.lastSampleReceivedAtMs === null ||
+      nowMs - this.lastSampleReceivedAtMs < STALE_SPEED_TIMEOUT_MS
+    ) {
+      return;
+    }
+    if ((this.smoothedGnss?.speedKmh ?? 0) <= 0) {
+      return;
+    }
+
+    // No fresh GNSS fix within STALE_SPEED_TIMEOUT_MS: clear stale speed so the HUD
+    // never stays stuck at a previous non-zero value when the user/pointer is stopped.
+    if (this.smoothedGnss) {
+      this.smoothedGnss = {
+        ...this.smoothedGnss,
+        speedKmh: 0,
+      };
+    }
+
+    // Pass `null` to hysteresis to retain `isDriving` safely during brief signal drops.
+    this.hysteresisState = updateDrivingHysteresis(this.hysteresisState, {
+      speedKmh: null,
+      nowMs,
+    });
+
+    this.currentIntervalMs = computeAdaptiveGpsIntervalMs({
+      speedKmh: 0,
+      isDriving: this.hysteresisState.isDriving,
+    });
+
+    this.callbacks.onHudUpdate({
+      isDriving: this.hysteresisState.isDriving,
+      samplingIntervalMs: this.currentIntervalMs,
+      currentSpeedKmh: 0,
+      speedLimitKmh: this.resolveSpeedLimitKmh(),
+      isSpeeding: false,
+      ownProgressSM: this.lastProgressSM,
+      ownSeq: this.seq,
+    });
+
+    if (this.lastSampleCoords) {
+      this.seq += 1;
+      const frame: TelemetryFrameDTO = {
+        member_id: this.memberId,
+        seq: this.seq,
+        lat: this.lastSampleCoords.lat,
+        lng: this.lastSampleCoords.lng,
+        heading_deg: this.smoothedGnss?.headingDeg ?? 0,
+        speed_kmh: 0,
+        progress_s_m: this.lastProgressSM,
+        is_driving: this.hysteresisState.isDriving,
+        is_off_route: this.lastBroadcastOffRoute,
+        is_estimated_dead_reckoning: false,
+        estimated_range_km: this.estimatedRangeKm,
+        ts: new Date(nowMs).toISOString(),
+      };
+      this.callbacks.onLocalFrame?.(frame);
+      this.lastBroadcastAtMs = nowMs;
+      this.lastBroadcastDriving = this.hysteresisState.isDriving;
+      this.callbacks.onFrame(frame);
+    }
+  }
+
   private handleLocationSample(location: Location.LocationObject | null) {
     if (!this.isRunning || !this.memberId || !this.callbacks) {
       return;
@@ -339,7 +435,7 @@ export class LocationService {
     if (
       location?.coords &&
       this.lastSampleTimestampMs !== null &&
-      sampleTsMs < this.lastSampleTimestampMs
+      sampleTsMs <= this.lastSampleTimestampMs
     ) {
       return;
     }
@@ -348,25 +444,71 @@ export class LocationService {
       this.lastSampleTimestampMs !== null && sampleTsMs > this.lastSampleTimestampMs
         ? sampleTsMs - this.lastSampleTimestampMs
         : undefined;
+    const sampleAgeMs = Math.max(0, nowMs - sampleTsMs);
 
     const rawSpeedMs = location?.coords?.speed;
-    let rawSpeedKmh: number | null =
-      typeof rawSpeedMs === "number" && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
-        ? Math.min(MAX_PLAUSIBLE_SPEED_KMH, rawSpeedMs * 3.6)
-        : null;
+    let rawSpeedKmh: number | null;
+    if (this.seq === 0 && sampleAgeMs > INITIAL_FIX_SPEED_MAX_AGE_MS) {
+      // Never seed the speedometer with a stale cached fix's speed.
+      rawSpeedKmh = 0;
+    } else if (
+      typeof rawSpeedMs === "number" &&
+      Number.isFinite(rawSpeedMs) &&
+      rawSpeedMs >= 0
+    ) {
+      const converted = Math.min(MAX_PLAUSIBLE_SPEED_KMH, rawSpeedMs * 3.6);
+      rawSpeedKmh = converted < ZERO_SPEED_DEADBAND_KMH ? 0 : converted;
+    } else {
+      rawSpeedKmh = null;
+    }
 
-    if (rawSpeedKmh === null && location?.coords && this.lastSampleCoords && dtMs && dtMs > 0) {
-      const distanceM = haversineDistanceMeters(this.lastSampleCoords, {
+    let distanceM: number | null = null;
+    let isStationary = false;
+    if (location?.coords) {
+      const currentCoords: LatLng = {
         lat: location.coords.latitude,
         lng: location.coords.longitude,
-      });
-      if (distanceM < FALLBACK_MIN_DISPLACEMENT_M) {
-        rawSpeedKmh = 0;
+      };
+      distanceM = this.lastSampleCoords
+        ? haversineDistanceMeters(this.lastSampleCoords, currentCoords)
+        : null;
+
+      if (this.stationaryAnchorCoords === null || this.stationaryAnchorTimestampMs === null) {
+        this.stationaryAnchorCoords = currentCoords;
+        this.stationaryAnchorTimestampMs = sampleTsMs;
       } else {
-        const derivedKmh = (distanceM / (dtMs / 1000)) * 3.6;
-        if (Number.isFinite(derivedKmh) && derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH) {
-          rawSpeedKmh = derivedKmh;
+        const distFromAnchorM = haversineDistanceMeters(
+          this.stationaryAnchorCoords,
+          currentCoords,
+        );
+        if (distFromAnchorM >= STATIONARY_RADIUS_M) {
+          this.stationaryAnchorCoords = currentCoords;
+          this.stationaryAnchorTimestampMs = sampleTsMs;
+        } else if (sampleTsMs - this.stationaryAnchorTimestampMs >= STATIONARY_HOLD_MS) {
+          isStationary = true;
         }
+      }
+
+      if (rawSpeedKmh === null && distanceM !== null && dtMs && dtMs > 0) {
+        if (distanceM < FALLBACK_MIN_DISPLACEMENT_M) {
+          rawSpeedKmh = 0;
+        } else {
+          const derivedKmh = (distanceM / (dtMs / 1000)) * 3.6;
+          if (Number.isFinite(derivedKmh) && derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH) {
+            rawSpeedKmh = derivedKmh < ZERO_SPEED_DEADBAND_KMH ? 0 : derivedKmh;
+          }
+        }
+      }
+
+      // Override stale non-zero OS speed when the pointer has not physically moved.
+      if (
+        isStationary ||
+        (distanceM !== null &&
+          dtMs !== undefined &&
+          dtMs >= 1_500 &&
+          distanceM < FALLBACK_MIN_DISPLACEMENT_M)
+      ) {
+        rawSpeedKmh = 0;
       }
     }
 
@@ -396,17 +538,32 @@ export class LocationService {
         ? location.coords.heading
         : (this.smoothedGnss?.headingDeg ?? 0);
 
-    this.smoothedGnss = smoothGnssSample(this.smoothedGnss, {
-      speedKmh: rawSpeedKmh ?? (this.smoothedGnss?.speedKmh ?? 0),
-      headingDeg: rawHeadingDeg,
-      dtMs,
-    });
+    if (!this.smoothedGnss) {
+      this.smoothedGnss = smoothGnssSample(null, {
+        speedKmh: rawSpeedKmh ?? 0,
+        headingDeg: rawHeadingDeg,
+        dtMs,
+      });
+    } else if (rawSpeedKmh === 0) {
+      // Snap immediately to 0 when stopped instead of decaying slowly via EMA.
+      this.smoothedGnss = {
+        ...this.smoothedGnss,
+        speedKmh: 0,
+      };
+    } else if (rawSpeedKmh !== null) {
+      this.smoothedGnss = smoothGnssSample(this.smoothedGnss, {
+        speedKmh: rawSpeedKmh,
+        headingDeg: rawHeadingDeg,
+        dtMs,
+      });
+    }
 
     this.lastSampleCoords = {
       lat: location.coords.latitude,
       lng: location.coords.longitude,
     };
     this.lastSampleTimestampMs = sampleTsMs;
+    this.lastSampleReceivedAtMs = nowMs;
 
     const projection = projectPointOntoPolyline(
       this.lastSampleCoords,

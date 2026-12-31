@@ -10,6 +10,7 @@ export const USER_UI_PREF_KEYS = {
   dismissedSyncWarningIds: "ui.dismissed_sync_warning_ids",
   preferredTheme: "ui.preferred_theme",
   lastSettingsTab: "ui.last_settings_tab",
+  drivingAutoRotate: "ui.driving_auto_rotate",
 } as const;
 
 export const APP_UI_PREF_KEYS = {

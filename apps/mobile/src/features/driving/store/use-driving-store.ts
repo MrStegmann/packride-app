@@ -27,11 +27,17 @@ export interface DrivingState {
   laggingAlert: LaggingAlert | null;
   gpsPermissionStatus: GpsPermissionStatus;
   isChannelConnected: boolean;
+  autoRotateEnabled: boolean;
+  tripTotalDistanceM: number | null;
   ownSeq: number;
 }
 
 export interface DrivingActions {
-  startTrip: (input: { groupId: string; routeId: string | null }) => void;
+  startTrip: (input: {
+    groupId: string;
+    routeId: string | null;
+    totalDistanceM?: number | null;
+  }) => void;
   endTrip: () => void;
   setIsDriving: (isDriving: boolean) => void;
   setSamplingIntervalMs: (intervalMs: AdaptiveSamplingIntervalMs) => void;
@@ -45,6 +51,8 @@ export interface DrivingActions {
   setLaggingAlert: (alert: LaggingAlert | null) => void;
   setGpsPermissionStatus: (status: GpsPermissionStatus) => void;
   setChannelConnected: (connected: boolean) => void;
+  setAutoRotateEnabled: (enabled: boolean) => void;
+  setTripTotalDistanceM: (distanceM: number | null) => void;
   setOwnSeq: (seq: number) => void;
   reset: () => void;
 }
@@ -65,8 +73,17 @@ export const INITIAL_DRIVING_STATE: DrivingState = {
   laggingAlert: null,
   gpsPermissionStatus: "unknown",
   isChannelConnected: false,
+  autoRotateEnabled: false,
+  tripTotalDistanceM: null,
   ownSeq: 0,
 };
+
+function normalizeDistanceM(distanceM: number | null | undefined): number | null {
+  if (typeof distanceM !== "number" || !Number.isFinite(distanceM) || distanceM <= 0) {
+    return null;
+  }
+  return distanceM;
+}
 
 function isSameLaggingAlert(a: LaggingAlert | null, b: LaggingAlert | null): boolean {
   if (a === b) return true;
@@ -84,18 +101,20 @@ export function createDrivingStore() {
   return create<DrivingStore>((set) => ({
     ...INITIAL_DRIVING_STATE,
 
-    startTrip: ({ groupId, routeId }) =>
+    startTrip: ({ groupId, routeId, totalDistanceM }) =>
       set({
         activeGroupId: groupId,
         activeRouteId: routeId,
         isTripActive: true,
         cameraMode: "follow",
+        tripTotalDistanceM: normalizeDistanceM(totalDistanceM),
       }),
 
     endTrip: () =>
-      set({
+      set((state) => ({
         ...INITIAL_DRIVING_STATE,
-      }),
+        autoRotateEnabled: state.autoRotateEnabled,
+      })),
 
     setIsDriving: (isDriving) =>
       set((state) => (state.isDriving === isDriving ? state : { isDriving })),
@@ -150,6 +169,21 @@ export function createDrivingStore() {
           ? state
           : { isChannelConnected },
       ),
+
+    setAutoRotateEnabled: (autoRotateEnabled) =>
+      set((state) =>
+        state.autoRotateEnabled === autoRotateEnabled
+          ? state
+          : { autoRotateEnabled },
+      ),
+
+    setTripTotalDistanceM: (distanceM) =>
+      set((state) => {
+        const normalized = normalizeDistanceM(distanceM);
+        return state.tripTotalDistanceM === normalized
+          ? state
+          : { tripTotalDistanceM: normalized };
+      }),
 
     setOwnSeq: (ownSeq) =>
       set((state) => (state.ownSeq === ownSeq ? state : { ownSeq })),

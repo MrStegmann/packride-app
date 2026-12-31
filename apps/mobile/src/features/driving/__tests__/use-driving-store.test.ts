@@ -12,10 +12,11 @@ describe("useDrivingStore", () => {
 
   it("handles startTrip and endTrip lifecycle", () => {
     const store = createDrivingStore();
-    store.getState().startTrip({ groupId: "g-1", routeId: "r-1" });
+    store.getState().startTrip({ groupId: "g-1", routeId: "r-1", totalDistanceM: 12500 });
     expect(store.getState().isTripActive).toBe(true);
     expect(store.getState().activeGroupId).toBe("g-1");
     expect(store.getState().activeRouteId).toBe("r-1");
+    expect(store.getState().tripTotalDistanceM).toBe(12500);
     expect(store.getState().cameraMode).toBe("follow");
 
     store.getState().setIsDriving(true);
@@ -36,6 +37,19 @@ describe("useDrivingStore", () => {
     expect(store.getState().isTripActive).toBe(false);
     expect(store.getState().activeGroupId).toBeNull();
     expect(store.getState().isDriving).toBe(false);
+    expect(store.getState().tripTotalDistanceM).toBeNull();
+  });
+
+  it("normalizes and updates tripTotalDistanceM", () => {
+    const store = createDrivingStore();
+    store.getState().startTrip({ groupId: "g-1", routeId: "r-1", totalDistanceM: -10 });
+    expect(store.getState().tripTotalDistanceM).toBeNull();
+
+    store.getState().setTripTotalDistanceM(15400);
+    expect(store.getState().tripTotalDistanceM).toBe(15400);
+
+    store.getState().setTripTotalDistanceM(Number.NaN);
+    expect(store.getState().tripTotalDistanceM).toBeNull();
   });
 
   it("avoids redundant state updates for identical HUD and laggingAlert values", () => {
@@ -87,8 +101,21 @@ describe("useDrivingStore", () => {
     store.getState().setOwnSeq(0);
     expect(notifications).toBe(3);
 
+    store.getState().setAutoRotateEnabled(true);
+    expect(notifications).toBe(4);
+    expect(store.getState().autoRotateEnabled).toBe(true);
+
+    // Identical value -> no notification
+    store.getState().setAutoRotateEnabled(true);
+    expect(notifications).toBe(4);
+
+    // Preserved across endTrip
+    store.getState().endTrip();
+    expect(store.getState().autoRotateEnabled).toBe(true);
+
     store.getState().reset();
     expect(store.getState().currentSpeedKmh).toBe(0);
+    expect(store.getState().autoRotateEnabled).toBe(false);
     unsub();
   });
 });

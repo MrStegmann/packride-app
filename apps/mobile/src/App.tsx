@@ -537,6 +537,8 @@ export default function App() {
               drivingStore.startTrip({
                 groupId,
                 routeId: routeStore.groupId === groupId ? routeStore.routeId : null,
+                totalDistanceM:
+                  routeStore.groupId === groupId ? routeStore.distanceM : null,
               });
             }
             setScreen({ name: "driving", groupId });
@@ -571,6 +573,7 @@ export default function App() {
           useDrivingStore.getState().startTrip({
             groupId: screen.groupId,
             routeId: routeId ?? activeRouteId,
+            totalDistanceM: useRouteStore.getState().distanceM,
           });
           setScreen({ name: "driving", groupId: screen.groupId });
         }}
@@ -597,6 +600,9 @@ export default function App() {
         useDrivingStore={useDrivingStore}
         isLeader={isLeader}
         isRerouting={activeRouteIsRerouting}
+        destinationLabel={activeRouteDestination?.label ?? null}
+        totalDistanceM={activeRouteDistanceM}
+        etaSec={activeRouteEtaSec}
         proxyClient={routeProxyClient}
         biasCoords={
           activeRouteOrigin
@@ -615,7 +621,14 @@ export default function App() {
             .finally(() => {
               store.setDestination(point);
               if (store.origin) {
-                void store.recalculateRoute();
+                void store.recalculateRoute().then(() => {
+                  const latestRoute = useRouteStore.getState();
+                  if (!latestRoute.errorCode && latestRoute.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(latestRoute.distanceM);
+                  }
+                });
               }
             });
         }}

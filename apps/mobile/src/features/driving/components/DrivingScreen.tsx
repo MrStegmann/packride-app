@@ -1,6 +1,6 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import {
   computeCumulativeDistances,
   haversineDistanceMeters,
@@ -12,6 +12,11 @@ import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.t
 import { subscribeToGpsLocation } from "../../route-planning/services/current-location.ts";
 import { OPENFREEMAP_STYLE_URL } from "../../route-planning/services/offline-corridor.ts";
 import type { RouteProxyClient } from "../../route-planning/services/route-proxy-client.ts";
+import { USER_UI_PREF_KEYS, uiPrefs } from "../../../shared/mmkv-prefs.ts";
+import {
+  applyDrivingOrientationLock,
+  restorePortraitOrientation,
+} from "../services/orientation-service.ts";
 import type {
   RenderedTelemetryLayers,
   TelemetryFeatureCollection,
@@ -21,6 +26,7 @@ import type { DrivingStore } from "../store/use-driving-store.ts";
 import { GpsPermissionBanner } from "./GpsPermissionBanner.tsx";
 import { LaggingPill } from "./LaggingPill.tsx";
 import { SpeedLimitBadge } from "./SpeedLimitBadge.tsx";
+import { TripSummaryPanel } from "./TripSummaryPanel.tsx";
 import type { StoreApi, UseBoundStore } from "zustand";
 
 export interface DrivingScreenProps {
@@ -31,6 +37,9 @@ export interface DrivingScreenProps {
   onEndTrip?: () => void;
   isLeader?: boolean;
   isRerouting?: boolean;
+  destinationLabel?: string | null;
+  totalDistanceM?: number | null;
+  etaSec?: number | null;
   proxyClient?: RouteProxyClient;
   biasCoords?: { lat: number; lng: number } | null;
   onChangeDestination?: (point: RoutePoint) => void;
@@ -44,21 +53,17 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
 const ROUTE_TRIM_MIN_MOVE_M = 5;
-const FOLLOW_CAMERA_PADDING = {
-  paddingTop: 220,
-  paddingBottom: 0,
-  paddingLeft: 0,
-  paddingRight: 0,
-};
+const PORTRAIT_CAMERA_PADDING_TOP = 220;
 const MOTO_MARKER_IMAGE_NAME = "moto-marker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MOTO_MARKER_ASSET = require("../../../../assets/moto-marker.png") as number;
 
+const BASE_DRIVING_ZOOM = Number((16.8 + Math.log2(1.1)).toFixed(2));
+const HIGH_SPEED_ZOOM = Number((BASE_DRIVING_ZOOM * 0.99).toFixed(2));
+
 function computeAutoZoomForSpeed(speedKmh: number): number {
-  if (speedKmh > 100) return 14.2;
-  if (speedKmh > 70) return 15.0;
-  if (speedKmh > 40) return 16.0;
-  return 16.8;
+  if (speedKmh > 100) return HIGH_SPEED_ZOOM;
+  return BASE_DRIVING_ZOOM;
 }
 
 /**
@@ -104,11 +109,30 @@ export function DrivingScreen({
   onEndTrip,
   isLeader = false,
   isRerouting = false,
+  destinationLabel = null,
+  totalDistanceM = null,
+  etaSec = null,
   proxyClient,
   biasCoords = null,
   onChangeDestination,
   onAddWaypoint,
 }: DrivingScreenProps) {
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const isLandscape = windowWidth > windowHeight;
+  const followCameraPadding = useMemo(
+    () => ({
+      paddingTop: isLandscape
+        ? Math.max(80, Math.round(windowHeight * 0.3))
+        : PORTRAIT_CAMERA_PADDING_TOP,
+      paddingBottom: 0,
+      paddingLeft: 0,
+      paddingRight: 0,
+    }),
+    [isLandscape, windowHeight],
+  );
+  const followCameraPaddingRef = useRef(followCameraPadding);
+  followCameraPaddingRef.current = followCameraPadding;
+
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
@@ -140,15 +164,53 @@ export function DrivingScreen({
   const currentSpeedKmh = useDrivingStore((s) => s.currentSpeedKmh);
   const speedLimitKmh = useDrivingStore((s) => s.speedLimitKmh);
   const isSpeeding = useDrivingStore((s) => s.isSpeeding);
+  const ownProgressSM = useDrivingStore((s) => s.ownProgressSM);
   const laggingAlert = useDrivingStore((s) => s.laggingAlert);
   const gpsPermissionStatus = useDrivingStore((s) => s.gpsPermissionStatus);
   const isChannelConnected = useDrivingStore((s) => s.isChannelConnected);
+  const autoRotateEnabled = useDrivingStore((s) => s.autoRotateEnabled);
+  const tripTotalDistanceM = useDrivingStore((s) => s.tripTotalDistanceM);
   const setCameraMode = useDrivingStore((s) => s.setCameraMode);
+  const setAutoRotateEnabled = useDrivingStore((s) => s.setAutoRotateEnabled);
+  const setTripTotalDistanceM = useDrivingStore((s) => s.setTripTotalDistanceM);
 
   const cumulativeRouteDistances = useMemo(
     () => computeCumulativeDistances(routePolyline),
     [routePolyline],
   );
+
+  const routeLengthM =
+    cumulativeRouteDistances[cumulativeRouteDistances.length - 1] ?? 0;
+
+  const candidateTotalM =
+    typeof totalDistanceM === "number" && Number.isFinite(totalDistanceM) && totalDistanceM > 0
+      ? totalDistanceM
+      : routeLengthM > 0
+        ? routeLengthM
+        : null;
+
+  useEffect(() => {
+    if (tripTotalDistanceM === null && candidateTotalM !== null) {
+      setTripTotalDistanceM(candidateTotalM);
+    }
+  }, [tripTotalDistanceM, candidateTotalM, setTripTotalDistanceM]);
+
+  const remainingDistanceM =
+    routeLengthM > 0
+      ? Math.max(0, routeLengthM - ownProgressSM)
+      : candidateTotalM;
+
+  const effectiveTotalDistanceM = tripTotalDistanceM ?? candidateTotalM;
+
+  const remainingEtaSec = (() => {
+    if (etaSec === null || !Number.isFinite(etaSec)) return null;
+    const safeEta = Math.max(0, etaSec);
+    if (routeLengthM > 0 && remainingDistanceM !== null) {
+      const ratio = Math.max(0, Math.min(1, remainingDistanceM / routeLengthM));
+      return Math.round(safeEta * ratio);
+    }
+    return Math.round(safeEta);
+  })();
 
   const routeGeoJson = useMemo(() => {
     const basePoints =
@@ -205,7 +267,7 @@ export function DrivingScreen({
         heading: target.heading,
         pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
         zoomLevel: target.zoom,
-        padding: FOLLOW_CAMERA_PADDING,
+        padding: followCameraPaddingRef.current,
         animationDuration: 200,
         animationMode: "easeTo",
       });
@@ -367,6 +429,39 @@ export function DrivingScreen({
     hasInitialCameraMountedRef.current = true;
   }, []);
 
+  // Hydrate persisted auto-rotate preference when entering driving mode.
+  useEffect(() => {
+    try {
+      const saved = uiPrefs.getBoolean(USER_UI_PREF_KEYS.drivingAutoRotate);
+      if (typeof saved === "boolean") {
+        setAutoRotateEnabled(saved);
+      }
+    } catch {
+      // Ignore storage read errors and keep current store default.
+    }
+  }, [setAutoRotateEnabled]);
+
+  // Apply screen orientation lock while driving and restore portrait on exit.
+  useEffect(() => {
+    void applyDrivingOrientationLock(autoRotateEnabled);
+  }, [autoRotateEnabled]);
+
+  useEffect(() => {
+    return () => {
+      void restorePortraitOrientation();
+    };
+  }, []);
+
+  const handleToggleAutoRotate = useCallback(() => {
+    const next = !useDrivingStore.getState().autoRotateEnabled;
+    setAutoRotateEnabled(next);
+    try {
+      uiPrefs.setBoolean(USER_UI_PREF_KEYS.drivingAutoRotate, next);
+    } catch {
+      // Ignore storage write errors while keeping runtime state updated.
+    }
+  }, [setAutoRotateEnabled, useDrivingStore]);
+
   // Always start in follow mode when opening the driving map (e.g. after app restart),
   // regardless of any previous cameraMode state.
   useEffect(() => {
@@ -480,7 +575,7 @@ export function DrivingScreen({
       return;
     }
     centerOnLatestIfFollowing();
-  }, [centerOnLatestIfFollowing, isMapReady]);
+  }, [centerOnLatestIfFollowing, isMapReady, followCameraPadding]);
 
   // Imperatively push GeoJSON FeatureCollections directly to MapLibre ShapeSources
   // without triggering React re-renders per GPS frame.
@@ -762,7 +857,10 @@ export function DrivingScreen({
       </View>
 
       {/* Top HUD */}
-      <View style={styles.topOverlay} pointerEvents="box-none">
+      <View
+        style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
+        pointerEvents="box-none"
+      >
         <View style={styles.topRow}>
           <Pressable
             accessibilityRole="button"
@@ -808,7 +906,10 @@ export function DrivingScreen({
       </View>
 
       {/* Bottom HUD */}
-      <View style={styles.bottomOverlay} pointerEvents="box-none">
+      <View
+        style={[styles.bottomOverlay, isLandscape && styles.bottomOverlayLandscape]}
+        pointerEvents="box-none"
+      >
         {selectedPlace && isLeader ? (
           <View style={styles.placeCard}>
             <View style={styles.placeCardHeader}>
@@ -871,6 +972,33 @@ export function DrivingScreen({
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={
+                autoRotateEnabled
+                  ? "Desactivar rotación automática"
+                  : "Activar rotación automática"
+              }
+              accessibilityState={{ selected: autoRotateEnabled }}
+              style={[
+                styles.orientationButton,
+                autoRotateEnabled
+                  ? styles.orientationButtonAuto
+                  : styles.orientationButtonLocked,
+              ]}
+              onPress={handleToggleAutoRotate}
+            >
+              <Text
+                style={[
+                  styles.orientationButtonText,
+                  autoRotateEnabled
+                    ? styles.orientationButtonTextAuto
+                    : styles.orientationButtonTextLocked,
+                ]}
+              >
+                {autoRotateEnabled ? "↻ Auto" : "↻ Vertical"}
+              </Text>
+            </Pressable>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
                 isPlanningFallback
                   ? "Sin GPS"
                   : isCentered
@@ -919,18 +1047,17 @@ export function DrivingScreen({
                     : "Recentrar"}
               </Text>
             </Pressable>
-            {isLeader && onEndTrip ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Detener ruta actual"
-                style={styles.stopTripButton}
-                onPress={onEndTrip}
-              >
-                <Text style={styles.stopTripButtonText}>✕</Text>
-              </Pressable>
-            ) : null}
           </View>
         </View>
+
+        <TripSummaryPanel
+          destinationLabel={destinationLabel}
+          remainingDistanceM={remainingDistanceM}
+          totalDistanceM={effectiveTotalDistanceM}
+          remainingEtaSec={remainingEtaSec}
+          onCancelTrip={isLeader && onEndTrip ? onEndTrip : undefined}
+          compact={isLandscape}
+        />
       </View>
     </View>
   );
@@ -951,6 +1078,9 @@ const styles = StyleSheet.create({
     right: 12,
     gap: 10,
   },
+  topOverlayLandscape: {
+    top: 16,
+  },
   topRow: {
     flexDirection: "row",
     alignItems: "flex-start",
@@ -966,25 +1096,6 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-  },
-  stopTripButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#dc2626",
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 6,
-  },
-  stopTripButtonText: {
-    color: "#FFFFFF",
-    fontSize: 18,
-    fontWeight: "700",
-    lineHeight: 20,
   },
   backButton: {
     backgroundColor: "rgba(15, 23, 42, 0.88)",
@@ -1014,10 +1125,13 @@ const styles = StyleSheet.create({
   },
   bottomOverlay: {
     position: "absolute",
-    bottom: 28,
-    left: 16,
-    right: 16,
+    bottom: 20,
+    left: 12,
+    right: 12,
     gap: 10,
+  },
+  bottomOverlayLandscape: {
+    bottom: 12,
   },
   bottomHudRow: {
     flexDirection: "row",
@@ -1096,6 +1210,35 @@ const styles = StyleSheet.create({
   bottomActions: {
     alignItems: "flex-end",
     gap: 8,
+  },
+  orientationButton: {
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  orientationButtonAuto: {
+    backgroundColor: "rgba(30, 64, 175, 0.92)",
+    borderColor: "#60A5FA",
+  },
+  orientationButtonLocked: {
+    backgroundColor: "rgba(30, 41, 59, 0.85)",
+    borderColor: "rgba(148, 163, 184, 0.45)",
+  },
+  orientationButtonText: {
+    fontSize: 12,
+    fontWeight: "700",
+  },
+  orientationButtonTextAuto: {
+    color: "#DBEAFE",
+  },
+  orientationButtonTextLocked: {
+    color: "#CBD5E1",
   },
   recenterButton: {
     flexDirection: "row",
