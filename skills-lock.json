@@ -1,5 +1,12 @@
 {
   "skills": {
+    "create-readme": {
+      "commit": "a76e5d427864407dd014a49602153da65083da3e",
+      "computedHash": "59e7a20cc6e183f31c0161a619b66f96d05656378c1cef886522b6845d33c953",
+      "skillPath": "skills/create-readme/SKILL.md",
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
+    },
     "deno": {
       "commit": "d5f6ace6b113aee71ba5286612fa1bde34c7d102",
       "computedHash": "11d6ffb965afbc8ecb4249f215af5c15746f503e7a4b82050914daa4b4d9689f",

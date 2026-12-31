@@ -218,7 +218,6 @@ export function DrivingScreen({
               circleStrokeWidth: 1.5,
               circleStrokeColor: "#FFFFFF",
               circleStrokeOpacity: ["get", "opacity"],
-              circleTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -232,7 +231,6 @@ export function DrivingScreen({
               iconRotationAlignment: "map",
               iconAllowOverlap: true,
               iconIgnorePlacement: true,
-              iconTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -250,7 +248,6 @@ export function DrivingScreen({
               textHaloColor: "rgba(15, 23, 42, 0.85)",
               textHaloWidth: 1.5,
               textAllowOverlap: true,
-              textTranslate: ["get", "translate"],
             }}
           />
         </MapLibreGL.ShapeSource>
@@ -269,7 +266,6 @@ export function DrivingScreen({
               circleOpacity: 0.35,
               circleStrokeWidth: 2,
               circleStrokeColor: "#FACC15",
-              circleTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -283,7 +279,6 @@ export function DrivingScreen({
               iconRotationAlignment: "map",
               iconAllowOverlap: true,
               iconIgnorePlacement: true,
-              iconTranslate: ["get", "translate"],
             }}
           />
           <MapLibreGL.SymbolLayer
@@ -301,7 +296,6 @@ export function DrivingScreen({
               textHaloColor: "rgba(15, 23, 42, 0.9)",
               textHaloWidth: 1.5,
               textAllowOverlap: true,
-              textTranslate: ["get", "translate"],
             }}
           />
         </MapLibreGL.ShapeSource>

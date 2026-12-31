@@ -97,6 +97,8 @@ const EMPTY_COLLECTION: TelemetryFeatureCollection = {
 };
 
 const STOPPED_SPEED_THRESHOLD_KMH = 5;
+const ANTI_OVERLAP_METERS_PER_PX = 0.8;
+const METERS_PER_DEG_LAT = 111_320;
 
 function statusLabelFor(
   state: "online" | "dead_reckoning" | "frozen_no_signal",
@@ -457,11 +459,19 @@ export class TelemetryMapController {
       const effectiveOpacity =
         track.connectivityState === "online" ? baseOpacity : Math.min(baseOpacity, 0.5);
 
+      const latOffsetDeg =
+        offsetY === 0 ? 0 : (offsetY * ANTI_OVERLAP_METERS_PER_PX) / METERS_PER_DEG_LAT;
+      const cosLat = Math.max(0.01, Math.cos((track.displayLat * Math.PI) / 180));
+      const lngOffsetDeg =
+        offsetX === 0
+          ? 0
+          : (offsetX * ANTI_OVERLAP_METERS_PER_PX) / (METERS_PER_DEG_LAT * cosLat);
+
       const feature: TelemetryPointFeature = {
         type: "Feature",
         geometry: {
           type: "Point",
-          coordinates: [track.displayLng, track.displayLat],
+          coordinates: [track.displayLng + lngOffsetDeg, track.displayLat + latOffsetDeg],
         },
         properties: {
           memberId: track.memberId,

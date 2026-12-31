@@ -143,4 +143,31 @@ describe("TelemetryMapController", () => {
     expect(controller.getTrack(PEER_ID)?.recoveryTransition).toBeNull();
     expect(controller.getTrack(PEER_ID)?.connectivityState).toBe("online");
   });
+
+  it("nudges overlapping peer GeoJSON coordinates without moving self or internal track", () => {
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      scheduleFrame: (cb) => cb(),
+    });
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1000,
+    );
+    controller.ingestFrame(
+      makeFrame({ member_id: PEER_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 505 }),
+      1000,
+    );
+
+    const layers = controller.tick(1000);
+    const selfCoords = layers.self.features[0]!.geometry.coordinates;
+    const peerCoords = layers.peers.features[0]!.geometry.coordinates;
+    const peerTrack = controller.getTrack(PEER_ID)!;
+
+    expect(selfCoords).toEqual([-4.6, 36.505]);
+    expect(peerCoords[0] !== -4.6 || peerCoords[1] !== 36.505).toBe(true);
+    expect(peerTrack.displayLng).toBe(-4.6);
+    expect(peerTrack.displayLat).toBe(36.505);
+  });
 });
