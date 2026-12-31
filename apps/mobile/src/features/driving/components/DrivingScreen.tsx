@@ -37,6 +37,13 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 };
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
+const CENTERED_TOLERANCE_M = 80;
+const FOLLOW_CAMERA_PADDING = {
+  paddingTop: 220,
+  paddingBottom: 0,
+  paddingLeft: 0,
+  paddingRight: 0,
+};
 const MOTO_MARKER_IMAGE_NAME = "moto-marker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
 const MOTO_MARKER_ASSET = require("../../../../assets/moto-marker.png") as number;
@@ -58,6 +65,16 @@ function isGenuineUserGesture(
   properties?: { isUserInteraction?: boolean; animated?: boolean } | null,
 ): boolean {
   return Boolean(properties?.isUserInteraction && !properties?.animated);
+}
+
+function distanceBetweenCoordsM(
+  a: readonly [number, number],
+  b: readonly [number, number],
+): number {
+  const latMidRad = (((a[1] + b[1]) / 2) * Math.PI) / 180;
+  const dLatM = (b[1] - a[1]) * 111_320;
+  const dLngM = (b[0] - a[0]) * 111_320 * Math.cos(latMidRad);
+  return Math.hypot(dLatM, dLngM);
 }
 
 function hasCameraTargetChanged(
@@ -96,12 +113,24 @@ export function DrivingScreen({
   onAddWaypoint,
 }: DrivingScreenProps) {
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
+  const [isMapReady, setIsMapReady] = useState(false);
+  const [isPointerCentered, setIsPointerCentered] = useState(true);
+  const [cameraTarget, setCameraTarget] = useState<{
+    centerCoordinate: [number, number];
+    heading: number;
+    zoomLevel: number;
+    pitch: number;
+    seq: number;
+  } | null>(null);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
   const selfSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const leaderSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const peersSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isMapReadyRef = useRef(false);
+  const cameraSeqRef = useRef(0);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
+  const lastRegionCenterRef = useRef<[number, number] | null>(null);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
   const lastCameraTargetRef = useRef<{
@@ -141,31 +170,52 @@ export function DrivingScreen({
     }
   }, []);
 
+  const applyCameraTarget = useCallback(
+    (target: { lat: number; lng: number; heading: number; zoom: number }, force = false) => {
+      const targetChanged = hasCameraTargetChanged(lastCameraTargetRef.current, target);
+      if (!force && !targetChanged) {
+        return;
+      }
+      if (!isMapReadyRef.current) {
+        return;
+      }
+      lastCameraTargetRef.current = target;
+      const nextStop = {
+        centerCoordinate: [target.lng, target.lat] as [number, number],
+        heading: target.heading,
+        pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
+        zoomLevel: target.zoom,
+      };
+      if (force && !targetChanged) {
+        cameraRef.current?.setCamera({
+          ...nextStop,
+          padding: FOLLOW_CAMERA_PADDING,
+          animationDuration: 350,
+          animationMode: "easeTo",
+        });
+        return;
+      }
+      cameraSeqRef.current += 1;
+      setCameraTarget({ ...nextStop, seq: cameraSeqRef.current });
+    },
+    [],
+  );
+
   const moveCameraToSelf = useCallback(
     (selfFeature: TelemetryFeatureCollection["features"][number], force = false) => {
       const state = useDrivingStore.getState();
       const [lng, lat] = selfFeature.geometry.coordinates;
-      const nextTarget = {
-        lat,
-        lng,
-        heading: selfFeature.properties.headingDeg,
-        zoom: computeAutoZoomForSpeed(state.currentSpeedKmh),
-      };
-      if (!force && !hasCameraTargetChanged(lastCameraTargetRef.current, nextTarget)) {
-        return;
-      }
-      lastCameraTargetRef.current = nextTarget;
-      cameraRef.current?.setCamera({
-        centerCoordinate: [lng, lat],
-        heading: nextTarget.heading,
-        pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-        zoomLevel: nextTarget.zoom,
-        padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
-        animationDuration: 350,
-        animationMode: "easeTo",
-      });
+      applyCameraTarget(
+        {
+          lat,
+          lng,
+          heading: selfFeature.properties.headingDeg,
+          zoom: computeAutoZoomForSpeed(state.currentSpeedKmh),
+        },
+        force,
+      );
     },
-    [useDrivingStore],
+    [applyCameraTarget, useDrivingStore],
   );
 
   const recenterCamera = useCallback(() => {
@@ -184,43 +234,31 @@ export function DrivingScreen({
 
     const deviceCoord = deviceCoordRef.current;
     if (deviceCoord) {
-      lastCameraTargetRef.current = {
-        lat: deviceCoord[1],
-        lng: deviceCoord[0],
-        heading: 0,
-        zoom: 16,
-      };
-      cameraRef.current?.setCamera({
-        centerCoordinate: deviceCoord,
-        heading: 0,
-        pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-        zoomLevel: 16,
-        padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
-        animationDuration: 350,
-        animationMode: "easeTo",
-      });
+      applyCameraTarget(
+        {
+          lat: deviceCoord[1],
+          lng: deviceCoord[0],
+          heading: 0,
+          zoom: 16,
+        },
+        true,
+      );
       return;
     }
 
     const fallbackCoord: [number, number] = routePolyline[0]
       ? [routePolyline[0].lng, routePolyline[0].lat]
       : DEFAULT_CENTER;
-    lastCameraTargetRef.current = {
-      lat: fallbackCoord[1],
-      lng: fallbackCoord[0],
-      heading: 0,
-      zoom: 16,
-    };
-    cameraRef.current?.setCamera({
-      centerCoordinate: fallbackCoord,
-      heading: 0,
-      pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-      zoomLevel: 16,
-      padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
-      animationDuration: 350,
-      animationMode: "easeTo",
-    });
-  }, [clearRecenterTimer, moveCameraToSelf, routePolyline, setCameraMode, useDrivingStore]);
+    applyCameraTarget(
+      {
+        lat: fallbackCoord[1],
+        lng: fallbackCoord[0],
+        heading: 0,
+        zoom: 16,
+      },
+      true,
+    );
+  }, [applyCameraTarget, clearRecenterTimer, moveCameraToSelf, routePolyline, setCameraMode, useDrivingStore]);
 
   const scheduleAutoRecenter = useCallback(() => {
     clearRecenterTimer();
@@ -277,22 +315,22 @@ export function DrivingScreen({
         deviceCoordRef.current = coord;
         const state = useDrivingStore.getState();
         if (
-          cameraRef.current &&
+          isMapReadyRef.current &&
           !latestSelfFeatureRef.current &&
           !hasCenteredOnDeviceRef.current &&
           state.cameraMode === "follow" &&
           state.gpsPermissionStatus !== "denied"
         ) {
           hasCenteredOnDeviceRef.current = true;
-          cameraRef.current.setCamera({
-            centerCoordinate: coord,
-            heading: 0,
-            pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-            zoomLevel: 16,
-            padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
-            animationDuration: 350,
-            animationMode: "easeTo",
-          });
+          applyCameraTarget(
+            {
+              lat: coord[1],
+              lng: coord[0],
+              heading: 0,
+              zoom: 16,
+            },
+            true,
+          );
         }
       })
       .catch(() => {
@@ -301,7 +339,37 @@ export function DrivingScreen({
     return () => {
       active = false;
     };
-  }, [useDrivingStore]);
+  }, [applyCameraTarget, useDrivingStore]);
+
+  // Once the native map finishes loading, immediately center on the latest GPS position
+  // if we are in follow mode (avoids dropping the initial camera update before map mount).
+  useEffect(() => {
+    if (!isMapReady) {
+      return;
+    }
+    const state = useDrivingStore.getState();
+    if (state.cameraMode !== "follow" || state.gpsPermissionStatus === "denied") {
+      return;
+    }
+    const selfFeature = latestSelfFeatureRef.current;
+    if (selfFeature) {
+      moveCameraToSelf(selfFeature, true);
+      return;
+    }
+    const deviceCoord = deviceCoordRef.current;
+    if (deviceCoord && !hasCenteredOnDeviceRef.current) {
+      hasCenteredOnDeviceRef.current = true;
+      applyCameraTarget(
+        {
+          lat: deviceCoord[1],
+          lng: deviceCoord[0],
+          heading: 0,
+          zoom: 16,
+        },
+        true,
+      );
+    }
+  }, [applyCameraTarget, isMapReady, moveCameraToSelf, useDrivingStore]);
 
   // Imperatively push GeoJSON FeatureCollections directly to MapLibre ShapeSources
   // without triggering React re-renders per GPS frame.
@@ -313,6 +381,13 @@ export function DrivingScreen({
 
       const selfFeature = layers.self.features[0] ?? null;
       latestSelfFeatureRef.current = selfFeature;
+      const regionCenter = lastRegionCenterRef.current;
+      if (selfFeature && regionCenter) {
+        const centered =
+          distanceBetweenCoordsM(regionCenter, selfFeature.geometry.coordinates) <=
+          CENTERED_TOLERANCE_M;
+        setIsPointerCentered((prev) => (prev === centered ? prev : centered));
+      }
       const state = useDrivingStore.getState();
       if (
         selfFeature &&
@@ -335,6 +410,7 @@ export function DrivingScreen({
   }, [controller, moveCameraToSelf, useDrivingStore]);
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
+  const isCentered = !isPlanningFallback && cameraMode === "follow" && isPointerCentered;
 
   return (
     <View style={styles.container}>
@@ -344,6 +420,10 @@ export function DrivingScreen({
         logoEnabled={false}
         attributionEnabled={false}
         compassEnabled
+        onDidFinishLoadingMap={() => {
+          isMapReadyRef.current = true;
+          setIsMapReady(true);
+        }}
         onRegionWillChange={(feature) => {
           if (isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
@@ -355,6 +435,18 @@ export function DrivingScreen({
           }
         }}
         onRegionDidChange={(feature) => {
+          const coords = feature?.geometry?.coordinates;
+          if (Array.isArray(coords) && coords.length >= 2) {
+            const center: [number, number] = [coords[0]!, coords[1]!];
+            lastRegionCenterRef.current = center;
+            const selfFeature = latestSelfFeatureRef.current;
+            if (selfFeature) {
+              const centered =
+                distanceBetweenCoordsM(center, selfFeature.geometry.coordinates) <=
+                CENTERED_TOLERANCE_M;
+              setIsPointerCentered((prev) => (prev === centered ? prev : centered));
+            }
+          }
           if (isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
@@ -368,6 +460,17 @@ export function DrivingScreen({
             zoomLevel: isPlanningFallback ? 12 : 16,
             pitch: isPlanningFallback ? 0 : TELEMETRY_DEFAULTS.cameraPitchDeg,
           }}
+          {...(cameraTarget
+            ? {
+                centerCoordinate: cameraTarget.centerCoordinate,
+                heading: cameraTarget.heading,
+                pitch: cameraTarget.pitch,
+                zoomLevel: cameraTarget.zoomLevel,
+                padding: FOLLOW_CAMERA_PADDING,
+                animationDuration: 350,
+                animationMode: "easeTo" as const,
+              }
+            : {})}
         />
 
         <MapLibreGL.Images
@@ -633,20 +736,20 @@ export function DrivingScreen({
               accessibilityLabel={
                 isPlanningFallback
                   ? "Sin GPS"
-                  : cameraMode === "follow"
+                  : isCentered
                     ? "Cámara centrada en GPS"
                     : "Recentrar en GPS"
               }
               accessibilityState={{
                 disabled: isPlanningFallback,
-                selected: !isPlanningFallback && cameraMode === "follow",
+                selected: isCentered,
               }}
               disabled={isPlanningFallback}
               style={[
                 styles.recenterButton,
                 isPlanningFallback
                   ? styles.recenterButtonDisabled
-                  : cameraMode === "follow"
+                  : isCentered
                     ? styles.recenterButtonFollowing
                     : styles.recenterButtonFree,
               ]}
@@ -657,7 +760,7 @@ export function DrivingScreen({
                   styles.recenterDot,
                   isPlanningFallback
                     ? styles.recenterDotDisabled
-                    : cameraMode === "follow"
+                    : isCentered
                       ? styles.recenterDotFollowing
                       : styles.recenterDotFree,
                 ]}
@@ -667,14 +770,14 @@ export function DrivingScreen({
                   styles.recenterButtonText,
                   isPlanningFallback
                     ? styles.recenterButtonTextDisabled
-                    : cameraMode === "follow"
+                    : isCentered
                       ? styles.recenterButtonTextFollowing
                       : styles.recenterButtonTextFree,
                 ]}
               >
                 {isPlanningFallback
                   ? "Sin GPS"
-                  : cameraMode === "follow"
+                  : isCentered
                     ? "Centrado"
                     : "Recentrar"}
               </Text>

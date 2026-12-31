@@ -214,7 +214,11 @@ export default function App() {
 
   useEffect(() => {
     const selfMember = lobbyMembers.find((m) => m.user_id === currentUserId);
-    telemetryMapController.setSelfMemberId(selfMember?.id ?? null);
+    if (selfMember?.id) {
+      telemetryMapController.setSelfMemberId(selfMember.id);
+    } else if (!isTripActive) {
+      telemetryMapController.setSelfMemberId(null);
+    }
     telemetryMapController.setMemberDirectory(
       lobbyMembers.map((m) => ({
         memberId: m.id,
@@ -233,7 +237,7 @@ export default function App() {
         laggingThresholdMin: activeGroup.settings.lagging_threshold_min,
       });
     }
-  }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId]);
+  }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
 
   // Hydrate active route & subscribe to updates when entering driving mode directly (e.g. after restart).
   useEffect(() => {
@@ -278,6 +282,7 @@ export default function App() {
         routePolyline: decoded,
         callbacks: {
           onFrame: (frame) => {
+            telemetryMapController.setSelfMemberId(frame.member_id);
             telemetryMapController.ingestFrame(frame);
             void telemetryChannel.sendFrame(frame);
           },
