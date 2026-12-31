@@ -59,7 +59,6 @@ function normalizeOptions(options?: RouteOptions): Required<RouteOptions> {
   return {
     avoid_tolls: Boolean(options?.avoid_tolls),
     avoid_highways: Boolean(options?.avoid_highways),
-    avoid_expressways: Boolean(options?.avoid_expressways),
   };
 }
 
@@ -95,7 +94,6 @@ function buildRoutingCachePayload(req: RoutingProxyRequest) {
     destination: normalizePointForCache(req.destination),
     waypoints: (req.waypoints ?? []).map(normalizePointForCache),
     options: {
-      avoid_expressways: options.avoid_expressways,
       avoid_highways: options.avoid_highways,
       avoid_tolls: options.avoid_tolls,
     },
@@ -188,7 +186,7 @@ async function callValhalla(
   if (options.avoid_tolls) {
     motorcycleOptions.use_tolls = 0;
   }
-  if (options.avoid_highways || options.avoid_expressways) {
+  if (options.avoid_highways) {
     motorcycleOptions.use_highways = 0;
   }
 
@@ -293,10 +291,6 @@ function computeOsrmExclusions(options: Required<RouteOptions>): {
   }
   if (options.avoid_highways) {
     excludes.push("motorway");
-  }
-  if (options.avoid_expressways) {
-    // Public OSRM profiles cannot distinguish expressways from general highways granularly.
-    unapplied.push("avoid_expressways");
   }
 
   return {

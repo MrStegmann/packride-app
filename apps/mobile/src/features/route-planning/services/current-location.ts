@@ -161,16 +161,17 @@ export function subscribeToGpsLocation(
     }
 
     if (!hasReceivedFix) {
-      try {
-        const current = await Location.getCurrentPositionAsync({
-          accuracy: Location.Accuracy.High,
+      void Location.getCurrentPositionAsync({
+        accuracy: Location.Accuracy.High,
+      })
+        .then((current) => {
+          if (active && !hasReceivedFix && hasValidCoords(current)) {
+            emitLocation(current);
+          }
+        })
+        .catch(() => {
+          // Watcher will emit once a GNSS fix is available.
         });
-        if (active && !hasReceivedFix && hasValidCoords(current)) {
-          emitLocation(current);
-        }
-      } catch {
-        // Watcher will emit once a GNSS fix is available.
-      }
     }
 
     if (!active) {

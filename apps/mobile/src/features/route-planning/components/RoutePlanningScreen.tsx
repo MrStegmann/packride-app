@@ -1,8 +1,12 @@
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
-import { Pressable, StyleSheet, Text, View } from "react-native";
-import { decodePolyline6 } from "@packride/geo-core";
-import { MARKER_COLOR_PALETTE, type RoutePoint } from "@packride/shared-types";
+import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import { decodePolyline6, haversineDistanceMeters } from "@packride/geo-core";
+import {
+  MARKER_COLOR_PALETTE,
+  type RoutePoint,
+  type RouteWaypointDTO,
+} from "@packride/shared-types";
 import { getSupabaseClient } from "../../auth/services/supabase-client.ts";
 import {
   CurrentLocationError,
@@ -29,6 +33,19 @@ export interface RoutePlanningScreenProps {
 }
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213]; // Málaga
+const DRAG_MOVE_THRESHOLD_PX = 12;
+const DRAG_MOVE_THRESHOLD_M = 15;
+const LONG_PRESS_WAYPOINT_RADIUS_PX = 28;
+const LONG_PRESS_WAYPOINT_RADIUS_M = 35;
+
+interface ActiveWaypointDrag {
+  id: string;
+  startLat: number;
+  startLng: number;
+  startScreenX: number | null;
+  startScreenY: number | null;
+  moved: boolean;
+}
 
 function getFallbackStyleUrl(): string | null {
   const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL ?? "";
@@ -69,7 +86,9 @@ export function RoutePlanningScreen({
   const fallbackAttemptedRef = useRef(false);
   const isMountedRef = useRef(true);
   const hasCenteredOnGpsRef = useRef(false);
+  const mapRef = useRef<ComponentRef<typeof MapLibreGL.MapView>>(null);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
+  const activeWaypointDragRef = useRef<ActiveWaypointDrag | null>(null);
 
   const resolvedUserColor = userMarkerColor ?? MARKER_COLOR_PALETTE.color_1;
 
@@ -125,6 +144,7 @@ export function RoutePlanningScreen({
   const errorMessage = useRouteStore((s) => s.errorMessage);
 
   const canEdit = isLeader && status !== "completed";
+  const canAddWaypoint = Boolean(origin && destination);
   const hasAutoEnteredDrivingRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -232,6 +252,74 @@ export function RoutePlanningScreen({
     })();
   };
 
+  const triggerRecalculate = () => {
+    const state = useRouteStore.getState();
+    if (state.origin && state.destination) {
+      void state.recalculateRoute();
+    }
+  };
+
+  const confirmRemoveWaypoint = (wp: RouteWaypointDTO) => {
+    Alert.alert(
+      "Eliminar parada",
+      `¿Quieres eliminar "${wp.label}" de la ruta?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Eliminar",
+          style: "destructive",
+          onPress: () => {
+            useRouteStore.getState().removeWaypoint(wp.id);
+            triggerRecalculate();
+          },
+        },
+      ],
+    );
+  };
+
+  const findWaypointAtLongPress = async (
+    lat: number,
+    lng: number,
+    screenX: number | null,
+    screenY: number | null,
+  ): Promise<RouteWaypointDTO | null> => {
+    const currentWaypoints = useRouteStore.getState().waypoints;
+    if (currentWaypoints.length === 0) {
+      return null;
+    }
+
+    if (mapRef.current && screenX !== null && screenY !== null) {
+      let closest: RouteWaypointDTO | null = null;
+      let closestPx = LONG_PRESS_WAYPOINT_RADIUS_PX;
+      for (const wp of currentWaypoints) {
+        try {
+          const [wx, wy] = await mapRef.current.getPointInView([wp.lng, wp.lat]);
+          const distPx = Math.hypot(wx - screenX, wy - screenY);
+          if (distPx <= closestPx) {
+            closestPx = distPx;
+            closest = wp;
+          }
+        } catch {
+          // Fall back to geographic distance below if view projection is unavailable.
+        }
+      }
+      if (closest) {
+        return closest;
+      }
+    }
+
+    let closestGeo: RouteWaypointDTO | null = null;
+    let closestM = LONG_PRESS_WAYPOINT_RADIUS_M;
+    for (const wp of currentWaypoints) {
+      const distM = haversineDistanceMeters({ lat, lng }, { lat: wp.lat, lng: wp.lng });
+      if (distM <= closestM) {
+        closestM = distM;
+        closestGeo = wp;
+      }
+    }
+    return closestGeo;
+  };
+
   const handleMapLongPress = (feature: GeoJSON.Feature) => {
     if (!canEdit || feature.geometry.type !== "Point") {
       return;
@@ -240,18 +328,151 @@ export function RoutePlanningScreen({
     if (typeof lat !== "number" || typeof lng !== "number") {
       return;
     }
-    setMenuPoint({
-      lat,
-      lng,
-      label: `Punto (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+    const props = feature.properties as
+      | { screenPointX?: unknown; screenPointY?: unknown }
+      | null
+      | undefined;
+    const screenX =
+      typeof props?.screenPointX === "number" ? props.screenPointX : null;
+    const screenY =
+      typeof props?.screenPointY === "number" ? props.screenPointY : null;
+
+    void findWaypointAtLongPress(lat, lng, screenX, screenY).then((hitWp) => {
+      if (!isMountedRef.current) {
+        return;
+      }
+      if (hitWp) {
+        confirmRemoveWaypoint(hitWp);
+        return;
+      }
+      setMenuPoint({
+        lat,
+        lng,
+        label: `Punto (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+      });
     });
   };
 
-  const triggerRecalculate = () => {
-    const state = useRouteStore.getState();
-    if (state.origin && state.destination) {
-      void state.recalculateRoute();
+  const handleDestinationDragEnd = (feature: GeoJSON.Feature<GeoJSON.Point>) => {
+    if (!canEdit) {
+      return;
     }
+    const [lng, lat] = feature.geometry.coordinates;
+    if (typeof lat !== "number" || typeof lng !== "number") {
+      return;
+    }
+    const updated: RoutePoint = {
+      lat,
+      lng,
+      label: `Destino (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+    };
+    useRouteStore.getState().setDestination(updated);
+    setSelectedPlace((prev) =>
+      prev && destination && prev.lat === destination.lat && prev.lng === destination.lng
+        ? updated
+        : prev,
+    );
+    triggerRecalculate();
+  };
+
+  const handleWaypointDragStart = (
+    wp: RouteWaypointDTO,
+    feature: GeoJSON.Feature<GeoJSON.Point, { screenPointX: number; screenPointY: number }>,
+  ) => {
+    if (!canEdit) {
+      return;
+    }
+    const [lng, lat] = feature.geometry.coordinates;
+    activeWaypointDragRef.current = {
+      id: wp.id,
+      startLat: typeof lat === "number" ? lat : wp.lat,
+      startLng: typeof lng === "number" ? lng : wp.lng,
+      startScreenX:
+        typeof feature.properties?.screenPointX === "number"
+          ? feature.properties.screenPointX
+          : null,
+      startScreenY:
+        typeof feature.properties?.screenPointY === "number"
+          ? feature.properties.screenPointY
+          : null,
+      moved: false,
+    };
+  };
+
+  const handleWaypointDrag = (
+    waypointId: string,
+    feature: GeoJSON.Feature<GeoJSON.Point, { screenPointX: number; screenPointY: number }>,
+  ) => {
+    const active = activeWaypointDragRef.current;
+    if (!active || active.id !== waypointId || active.moved) {
+      return;
+    }
+    const [lng, lat] = feature.geometry.coordinates;
+    const screenX = feature.properties?.screenPointX;
+    const screenY = feature.properties?.screenPointY;
+    if (
+      active.startScreenX !== null &&
+      active.startScreenY !== null &&
+      typeof screenX === "number" &&
+      typeof screenY === "number"
+    ) {
+      if (
+        Math.hypot(screenX - active.startScreenX, screenY - active.startScreenY) >=
+        DRAG_MOVE_THRESHOLD_PX
+      ) {
+        active.moved = true;
+      }
+      return;
+    }
+    if (typeof lat === "number" && typeof lng === "number") {
+      const distM = haversineDistanceMeters(
+        { lat: active.startLat, lng: active.startLng },
+        { lat, lng },
+      );
+      if (distM >= DRAG_MOVE_THRESHOLD_M) {
+        active.moved = true;
+      }
+    }
+  };
+
+  const handleWaypointDragEnd = (
+    wp: RouteWaypointDTO,
+    feature: GeoJSON.Feature<GeoJSON.Point, { screenPointX: number; screenPointY: number }>,
+  ) => {
+    if (!canEdit) {
+      activeWaypointDragRef.current = null;
+      return;
+    }
+    const active = activeWaypointDragRef.current;
+    activeWaypointDragRef.current = null;
+
+    const [lng, lat] = feature.geometry.coordinates;
+    if (typeof lat !== "number" || typeof lng !== "number") {
+      return;
+    }
+
+    let moved = Boolean(active && active.id === wp.id && active.moved);
+    if (!moved) {
+      const distM = haversineDistanceMeters(
+        { lat: wp.lat, lng: wp.lng },
+        { lat, lng },
+      );
+      if (distM >= DRAG_MOVE_THRESHOLD_M) {
+        moved = true;
+      }
+    }
+
+    if (!moved) {
+      confirmRemoveWaypoint(wp);
+      return;
+    }
+
+    useRouteStore.getState().updateWaypoint(wp.id, {
+      lat,
+      lng,
+      label: `Parada (${lat.toFixed(4)}, ${lng.toFixed(4)})`,
+    });
+    triggerRecalculate();
   };
 
   const handleOpenDirections = (place: RoutePoint) => {
@@ -309,6 +530,7 @@ export function RoutePlanningScreen({
   return (
     <View style={styles.root}>
       <MapLibreGL.MapView
+        ref={mapRef}
         style={styles.map}
         mapStyle={styleURL}
         onDidFailLoadingMap={handleMapLoadError}
@@ -381,6 +603,8 @@ export function RoutePlanningScreen({
           <MapLibreGL.PointAnnotation
             id="route-destination"
             coordinate={[destination.lng, destination.lat]}
+            draggable={canEdit}
+            onDragEnd={handleDestinationDragEnd}
             onSelected={() => {
               if (!canEdit) {
                 return;
@@ -399,6 +623,10 @@ export function RoutePlanningScreen({
             key={wp.id}
             id={`route-wp-${wp.id}`}
             coordinate={[wp.lng, wp.lat]}
+            draggable={canEdit}
+            onDragStart={(feature) => handleWaypointDragStart(wp, feature)}
+            onDrag={(feature) => handleWaypointDrag(wp.id, feature)}
+            onDragEnd={(feature) => handleWaypointDragEnd(wp, feature)}
           >
             <View style={[styles.pin, styles.waypointPin]} />
           </MapLibreGL.PointAnnotation>
@@ -536,18 +764,20 @@ export function RoutePlanningScreen({
                   {status === "driving" ? "Cambiar destino" : "Cómo llegar"}
                 </Text>
               </Pressable>
-              <Pressable
-                style={styles.addStopBtn}
-                onPress={() => {
-                  useRouteStore.getState().addWaypoint(selectedPlace);
-                  setSelectedPlace(null);
-                  setLocationError(null);
-                  triggerRecalculate();
-                }}
-                accessibilityRole="button"
-              >
-                <Text style={styles.addStopBtnText}>Añadir parada</Text>
-              </Pressable>
+              {canAddWaypoint ? (
+                <Pressable
+                  style={styles.addStopBtn}
+                  onPress={() => {
+                    useRouteStore.getState().addWaypoint(selectedPlace);
+                    setSelectedPlace(null);
+                    setLocationError(null);
+                    triggerRecalculate();
+                  }}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.addStopBtnText}>Añadir parada</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 style={styles.secondaryActionBtn}
                 onPress={() => {
@@ -613,6 +843,7 @@ export function RoutePlanningScreen({
       <LongPressContextMenu
         visible={Boolean(menuPoint)}
         point={menuPoint}
+        canAddWaypoint={canAddWaypoint}
         onSetOrigin={(pt) => {
           useRouteStore.getState().setOrigin(pt);
           triggerRecalculate();

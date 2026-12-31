@@ -26,12 +26,10 @@ describe("route and proxy Zod schemas", () => {
     expect(RouteOptionsSchema.parse({})).toEqual({
       avoid_tolls: false,
       avoid_highways: false,
-      avoid_expressways: false,
     });
     expect(DEFAULT_ROUTE_OPTIONS).toEqual({
       avoid_tolls: false,
       avoid_highways: false,
-      avoid_expressways: false,
     });
   });
 
@@ -71,11 +69,11 @@ describe("route and proxy Zod schemas", () => {
       eta_sec: 2050,
       provider: "osrm",
       degraded: true,
-      unapplied_exclusions: ["avoid_expressways"],
+      unapplied_exclusions: ["avoid_highways"],
       cache_hit: false,
     });
     expect(ok.provider).toBe("osrm");
-    expect(ok.unapplied_exclusions).toEqual(["avoid_expressways"]);
+    expect(ok.unapplied_exclusions).toEqual(["avoid_highways"]);
   });
 
   it("validates GeocodingProxyQuerySchema rules", () => {

@@ -91,7 +91,12 @@ describe("LocationService speed accuracy", () => {
   });
 
   async function startService() {
-    const hudUpdates: Array<{ currentSpeedKmh: number; isDriving: boolean; isSpeeding: boolean }> = [];
+    const hudUpdates: Array<{
+      currentSpeedKmh: number;
+      speedLimitKmh: number;
+      isDriving: boolean;
+      isSpeeding: boolean;
+    }> = [];
     const frames: Array<{ speed_kmh: number; seq: number }> = [];
     const service = new LocationService();
 
@@ -106,6 +111,7 @@ describe("LocationService speed accuracy", () => {
         onHudUpdate: (hud) =>
           hudUpdates.push({
             currentSpeedKmh: hud.currentSpeedKmh,
+            speedLimitKmh: hud.speedLimitKmh,
             isDriving: hud.isDriving,
             isSpeeding: hud.isSpeeding,
           }),
@@ -217,6 +223,41 @@ describe("LocationService speed accuracy", () => {
     vi.advanceTimersByTime(1_000);
     emit(makeLocation({ lat: latOffsetMeters(0), lng: BASE_LNG, speedMs: null, timestamp: t0 + 1_000 }));
     expect(hudUpdates.at(-1)?.currentSpeedKmh).toBe(0);
+
+    service.stop();
+  });
+
+  it("attaches watcher immediately even when getCurrentPositionAsync hangs after cold start", async () => {
+    mockLocation.getLastKnownPositionAsync.mockResolvedValue(null);
+    mockLocation.getCurrentPositionAsync.mockImplementation(
+      () => new Promise<Location.LocationObject | null>(() => undefined),
+    );
+
+    const { service, hudUpdates, frames, emit } = await startService();
+    const t0 = Date.now();
+
+    emit(makeLocation({ lat: latOffsetMeters(0), lng: BASE_LNG, speedMs: 8, timestamp: t0 }));
+    expect(frames.length).toBe(1);
+    expect(hudUpdates.at(-1)?.currentSpeedKmh).toBe(29);
+
+    service.stop();
+  });
+
+  it("updates HUD speed limit and speeding state immediately when updateRoadMeta is called", async () => {
+    const { service, hudUpdates, emit } = await startService();
+    const t0 = Date.now();
+
+    emit(makeLocation({ lat: latOffsetMeters(0), lng: BASE_LNG, speedMs: 12, timestamp: t0 })); // ~43 km/h
+    expect(hudUpdates.at(-1)?.speedLimitKmh).toBe(90);
+    expect(hudUpdates.at(-1)?.isSpeeding).toBe(false);
+
+    service.updateRoadMeta({ maxspeedKmh: 30, roadClass: "residential" });
+    expect(hudUpdates.at(-1)?.speedLimitKmh).toBe(30);
+    expect(hudUpdates.at(-1)?.isSpeeding).toBe(true);
+
+    service.updateRoadMeta({ maxspeedKmh: null, roadClass: "motorway" });
+    expect(hudUpdates.at(-1)?.speedLimitKmh).toBe(120);
+    expect(hudUpdates.at(-1)?.isSpeeding).toBe(false);
 
     service.stop();
   });

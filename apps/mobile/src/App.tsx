@@ -16,6 +16,7 @@ import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
 import { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
 import { LocationService } from "./features/driving/services/location-service.ts";
+import { SpeedLimitService } from "./features/driving/services/speed-limit-service.ts";
 import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
 import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
 import { useDrivingStore } from "./features/driving/store/use-driving-store.ts";
@@ -130,6 +131,11 @@ const liveRouteRerouter = new LiveRouteRerouter({
       headingDeg: meta?.headingDeg,
     }),
 });
+const speedLimitService = new SpeedLimitService({
+  onRoadMetaChange: (roadMeta) => {
+    locationService.updateRoadMeta(roadMeta);
+  },
+});
 const telemetryMapController = new TelemetryMapController({
   selfMemberId: null,
   onLaggingAlertChange: (alert) => {
@@ -201,9 +207,11 @@ export default function App() {
   const activeRouteOrigin = useRouteStore((s) => s.origin);
   const activeRouteDestination = useRouteStore((s) => s.destination);
   const activeRouteWaypoints = useRouteStore((s) => s.waypoints);
+  const activeRouteOptions = useRouteStore((s) => s.options);
   const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
   const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
   const activeRouteId = useRouteStore((s) => s.routeId);
+  const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
   const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
@@ -292,6 +300,7 @@ export default function App() {
       telemetryChannel.unsubscribe();
       telemetryMapController.clear();
       liveRouteRerouter.reset();
+      speedLimitService.reset();
       return;
     }
 
@@ -328,6 +337,16 @@ export default function App() {
                 headingDeg: frame.heading_deg,
                 speedKmh: frame.speed_kmh,
                 accuracyM: meta?.accuracyM,
+              },
+            );
+            void speedLimitService.handleLocation(
+              {
+                lat: frame.lat,
+                lng: frame.lng,
+              },
+              {
+                headingDeg: frame.heading_deg,
+                speedKmh: frame.speed_kmh,
               },
             );
           },
@@ -596,10 +615,11 @@ export default function App() {
     content = (
       <DrivingScreen
         routePolyline={decodedRoute}
+        waypoints={activeRouteWaypoints}
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}
         isLeader={isLeader}
-        isRerouting={activeRouteIsRerouting}
+        isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
         destinationLabel={activeRouteDestination?.label ?? null}
         totalDistanceM={activeRouteDistanceM}
         etaSec={activeRouteEtaSec}
@@ -609,42 +629,75 @@ export default function App() {
             ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
             : null
         }
-        onChangeDestination={(point) => {
+        routeOptions={activeRouteOptions}
+        isCalculatingRoute={activeRouteIsCalculating}
+        onToggleExclusion={(key) => {
           const store = useRouteStore.getState();
+          store.toggleExclusion(key);
           void getCurrentGpsPoint()
             .then((gpsPoint) => {
-              store.setOrigin(gpsPoint);
+              useRouteStore.getState().setOrigin(gpsPoint);
             })
             .catch(() => {
               // Keep existing origin if GPS lookup fails transiently.
             })
             .finally(() => {
-              store.setDestination(point);
-              if (store.origin) {
-                void store.recalculateRoute().then(() => {
-                  const latestRoute = useRouteStore.getState();
-                  if (!latestRoute.errorCode && latestRoute.distanceM !== null) {
+              const latest = useRouteStore.getState();
+              if (latest.origin && latest.destination) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
                     useDrivingStore
                       .getState()
-                      .setTripTotalDistanceM(latestRoute.distanceM);
+                      .setTripTotalDistanceM(updated.distanceM);
+                  }
+                });
+              }
+            });
+        }}
+        onChangeDestination={(point) => {
+          void getCurrentGpsPoint()
+            .then((gpsPoint) => {
+              useRouteStore.getState().setOrigin(gpsPoint);
+            })
+            .catch(() => {
+              // Keep existing origin if GPS lookup fails transiently.
+            })
+            .finally(() => {
+              const latest = useRouteStore.getState();
+              latest.setDestination(point);
+              if (latest.origin) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(updated.distanceM);
                   }
                 });
               }
             });
         }}
         onAddWaypoint={(point) => {
-          const store = useRouteStore.getState();
           void getCurrentGpsPoint()
             .then((gpsPoint) => {
-              store.setOrigin(gpsPoint);
+              useRouteStore.getState().setOrigin(gpsPoint);
             })
             .catch(() => {
               // Keep existing origin if GPS lookup fails transiently.
             })
             .finally(() => {
-              store.addWaypoint(point);
-              if (store.origin && store.destination) {
-                void store.recalculateRoute();
+              const latest = useRouteStore.getState();
+              latest.addWaypoint(point);
+              if (latest.origin && latest.destination) {
+                void latest.recalculateRoute().then(() => {
+                  const updated = useRouteStore.getState();
+                  if (!updated.errorCode && updated.distanceM !== null) {
+                    useDrivingStore
+                      .getState()
+                      .setTripTotalDistanceM(updated.distanceM);
+                  }
+                });
               }
             });
         }}

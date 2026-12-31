@@ -187,12 +187,13 @@ export class LocationService {
 
     this.isRunning = true;
     this.startStaleSpeedWatchdog();
-    await this.emitInitialFix();
+    await this.emitLastKnownFix();
+    this.requestInitialCurrentPosition();
     await this.attachWatcher();
     return true;
   }
 
-  private async emitInitialFix(): Promise<void> {
+  private async emitLastKnownFix(): Promise<void> {
     if (!this.isRunning || this.seq > 0) {
       return;
     }
@@ -208,29 +209,61 @@ export class LocationService {
     } catch {
       // Ignore last-known lookup errors and fall back to active fix/watcher.
     }
+  }
 
+  private requestInitialCurrentPosition(): void {
     if (!this.isRunning || this.seq > 0) {
       return;
     }
 
-    try {
-      const current = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.High,
+    const generation = this.attachGeneration;
+    void Location.getCurrentPositionAsync({
+      accuracy: Location.Accuracy.High,
+    })
+      .then((current) => {
+        if (
+          current &&
+          this.isRunning &&
+          generation === this.attachGeneration &&
+          this.seq === 0
+        ) {
+          this.handleLocationSample(current);
+        }
+      })
+      .catch(() => {
+        // Watcher will emit once a GNSS fix is available.
       });
-      if (current && this.isRunning && this.seq === 0) {
-        this.handleLocationSample(current);
-      }
-    } catch {
-      // Watcher will emit once a GNSS fix is available.
-    }
   }
 
   public updateRoute(points: readonly LatLng[], roadMeta?: LocationSampleMeta) {
     this.routePolyline = points;
     this.cumulativeDistances = computeCumulativeDistances(points);
     if (roadMeta) {
-      this.roadMeta = roadMeta;
+      this.updateRoadMeta(roadMeta);
     }
+  }
+
+  public updateRoadMeta(roadMeta: LocationSampleMeta | undefined) {
+    this.roadMeta = roadMeta;
+    if (!this.isRunning || !this.callbacks) {
+      return;
+    }
+    const speedLimitKmh = this.resolveSpeedLimitKmh();
+    const currentSpeed = this.smoothedGnss?.speedKmh ?? 0;
+    const speeding = isSpeeding(
+      currentSpeed,
+      speedLimitKmh,
+      TELEMETRY_DEFAULTS.speedWarningDeltaKmh,
+    );
+    this.callbacks.onHudUpdate({
+      isDriving: this.hysteresisState.isDriving,
+      samplingIntervalMs: this.currentIntervalMs,
+      currentSpeedKmh: Math.round(currentSpeed),
+      speedLimitKmh,
+      isSpeeding: speeding,
+      ownProgressSM: this.lastProgressSM,
+      ownSeq: this.seq,
+    });
   }
 
   public stop() {

@@ -51,6 +51,7 @@ export interface RouteStoreState {
   setOrigin(point: RoutePoint): void;
   setDestination(point: RoutePoint): void;
   addWaypoint(point: RoutePoint): void;
+  updateWaypoint(waypointId: string, point: RoutePoint): void;
   removeWaypoint(waypointId: string): void;
   moveWaypoint(fromIndex: number, toIndex: number): void;
   toggleExclusion(key: ExclusionKey): void;
@@ -203,6 +204,15 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
           label: point.label,
         },
       ]);
+      set({ waypoints: next, errorCode: null, errorMessage: null });
+    },
+
+    updateWaypoint(waypointId, point) {
+      const next = get().waypoints.map((wp) =>
+        wp.id === waypointId
+          ? { ...wp, lat: point.lat, lng: point.lng, label: point.label }
+          : wp,
+      );
       set({ waypoints: next, errorCode: null, errorMessage: null });
     },
 

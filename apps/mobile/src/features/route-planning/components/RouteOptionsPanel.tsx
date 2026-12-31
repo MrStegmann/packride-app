@@ -9,7 +9,7 @@ import type {
   TripStatus,
 } from "@packride/shared-types";
 
-function GearIcon({ color = "#111827", size = 20 }: { color?: string; size?: number }) {
+export function GearIcon({ color = "#111827", size = 20 }: { color?: string; size?: number }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
       <Path
@@ -50,10 +50,9 @@ export interface RouteOptionsPanelProps {
   onCancelRoute?(): void;
 }
 
-const EXCLUSION_LABELS: Record<ExclusionKey, string> = {
+export const EXCLUSION_LABELS: Record<ExclusionKey, string> = {
   avoid_tolls: "Evitar peajes",
-  avoid_highways: "Evitar autopistas",
-  avoid_expressways: "Evitar autovías",
+  avoid_highways: "Evitar autopistas y autovías",
 };
 
 function formatDistance(distanceM: number | null): string {

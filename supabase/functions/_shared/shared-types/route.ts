@@ -10,7 +10,6 @@ import { PoiCategorySchema, TripStatusSchema } from "./enums.ts";
 export const ExclusionKeySchema = z.enum([
   "avoid_tolls",
   "avoid_highways",
-  "avoid_expressways",
 ]);
 export type ExclusionKey = z.infer<typeof ExclusionKeySchema>;
 
@@ -24,13 +23,11 @@ export type RoutingMode = z.infer<typeof RoutingModeSchema>;
 export const DEFAULT_ROUTE_OPTIONS = {
   avoid_tolls: false,
   avoid_highways: false,
-  avoid_expressways: false,
 } as const;
 
 export const RouteOptionsSchema = z.object({
   avoid_tolls: z.boolean().default(false),
   avoid_highways: z.boolean().default(false),
-  avoid_expressways: z.boolean().default(false),
 });
 export type RouteOptions = z.infer<typeof RouteOptionsSchema>;
 

@@ -7,8 +7,7 @@ const VALID_BODY = {
   destination: { lat: 36.7213, lng: -4.4214, label: "Málaga" },
   options: {
     avoid_tolls: true,
-    avoid_highways: false,
-    avoid_expressways: true,
+    avoid_highways: true,
   },
   mode: "planning",
 };
@@ -76,13 +75,15 @@ Deno.test("routing-proxy returns Valhalla route and serves cache HIT on repeat",
   assertEquals(fetchCalls, 1);
 });
 
-Deno.test("routing-proxy falls back to OSRM with degraded=true and unapplied_exclusions", async () => {
+Deno.test("routing-proxy falls back to OSRM with degraded=true and exclude param for tolls and highways", async () => {
+  let osrmUrl = "";
   const deps = makeDeps({
     fetchImpl: async (input) => {
       const url = String(input);
       if (url.includes("valhalla")) {
         return new Response("upstream error", { status: 503 });
       }
+      osrmUrl = url;
       return new Response(
         JSON.stringify({
           code: "Ok",
@@ -104,7 +105,9 @@ Deno.test("routing-proxy falls back to OSRM with degraded=true and unapplied_exc
   const data = await res.json();
   assertEquals(data.provider, "osrm");
   assertEquals(data.degraded, true);
-  assertEquals(data.unapplied_exclusions, ["avoid_expressways"]);
+  assertEquals(data.unapplied_exclusions, []);
+  const parsedUrl = new URL(osrmUrl);
+  assertEquals(parsedUrl.searchParams.get("exclude"), "toll,motorway");
 });
 
 Deno.test("routing-proxy returns 502 when both Valhalla and OSRM fail", async () => {

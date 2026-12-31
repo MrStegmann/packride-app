@@ -19,7 +19,7 @@ export const TELEMETRY_DEFAULTS = {
   deadReckoningRecoveryMs: 1_200,
   speedWarningDeltaKmh: 5,
   defaultPeerOpacity: 0.75,
-  offRouteThresholdM: 50,
+  offRouteThresholdM: 25,
 } as const;
 
 export const TelemetryFrameDTOSchema = z.object({
