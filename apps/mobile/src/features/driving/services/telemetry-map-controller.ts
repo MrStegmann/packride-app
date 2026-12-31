@@ -4,6 +4,7 @@ import {
   computeDeadReckoningReferenceSpeedKmh,
   computeLaggingAlert,
   filterVisiblePeers,
+  haversineDistanceMeters,
   interpolateRecoveryPosition,
   shouldAcceptTelemetryFrame,
   stepDeadReckoning,
@@ -99,6 +100,9 @@ const EMPTY_COLLECTION: TelemetryFeatureCollection = {
 const STOPPED_SPEED_THRESHOLD_KMH = 5;
 const ANTI_OVERLAP_METERS_PER_PX = 0.8;
 const METERS_PER_DEG_LAT = 111_320;
+const SELF_INTERPOLATION_MIN_MS = 250;
+const SELF_INTERPOLATION_MAX_MS = 900;
+const SELF_INTERPOLATION_MAX_JUMP_M = 250;
 
 function statusLabelFor(
   state: "online" | "dead_reckoning" | "frozen_no_signal",
@@ -269,14 +273,42 @@ export class TelemetryMapController {
         ? (existing?.stoppedSinceMs ?? nowMs)
         : null;
 
-    const recoveryTransition = wasEstimated
-      ? {
-          fromLat: existing.displayLat,
-          fromLng: existing.displayLng,
-          startedAtMs: nowMs,
-          durationMs: TELEMETRY_DEFAULTS.deadReckoningRecoveryMs,
-        }
-      : existing?.recoveryTransition ?? null;
+    const isSelf = frame.member_id === this.selfMemberId;
+    const distanceFromCurrentM = existing
+      ? haversineDistanceMeters(
+          { lat: existing.displayLat, lng: existing.displayLng },
+          { lat: frame.lat, lng: frame.lng },
+        )
+      : 0;
+
+    let recoveryTransition: LiveMemberTrack["recoveryTransition"] = null;
+    if (wasEstimated && existing) {
+      recoveryTransition = {
+        fromLat: existing.displayLat,
+        fromLng: existing.displayLng,
+        startedAtMs: nowMs,
+        durationMs: TELEMETRY_DEFAULTS.deadReckoningRecoveryMs,
+      };
+    } else if (
+      isSelf &&
+      existing &&
+      distanceFromCurrentM > 0.25 &&
+      distanceFromCurrentM <= SELF_INTERPOLATION_MAX_JUMP_M
+    ) {
+      const sampleGapMs = Math.max(0, nowMs - existing.lastReceivedAtMs);
+      const durationMs = Math.min(
+        SELF_INTERPOLATION_MAX_MS,
+        Math.max(SELF_INTERPOLATION_MIN_MS, sampleGapMs || 500),
+      );
+      recoveryTransition = {
+        fromLat: existing.displayLat,
+        fromLng: existing.displayLng,
+        startedAtMs: nowMs,
+        durationMs,
+      };
+    } else {
+      recoveryTransition = existing?.recoveryTransition ?? null;
+    }
 
     const displayLat = recoveryTransition ? recoveryTransition.fromLat : frame.lat;
     const displayLng = recoveryTransition ? recoveryTransition.fromLng : frame.lng;
@@ -295,7 +327,7 @@ export class TelemetryMapController {
       recoveryTransition,
     });
 
-    this.requestRender(nowMs);
+    this.requestRender(receivedAtMs);
     return true;
   }
 
@@ -309,14 +341,14 @@ export class TelemetryMapController {
     return layers;
   }
 
-  private requestRender(nowMs: number) {
+  private requestRender(explicitNowMs?: number) {
     if (this.renderPending) {
       return;
     }
     this.renderPending = true;
     this.scheduleFrame(() => {
       this.renderPending = false;
-      const layers = this.buildLayers(nowMs);
+      const layers = this.buildLayers(explicitNowMs ?? this.now());
       this.onRenderLayers?.(layers);
     });
   }

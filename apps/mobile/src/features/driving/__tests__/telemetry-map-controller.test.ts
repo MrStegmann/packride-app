@@ -170,4 +170,30 @@ describe("TelemetryMapController", () => {
     expect(peerTrack.displayLng).toBe(-4.6);
     expect(peerTrack.displayLat).toBe(36.505);
   });
+
+  it("interpolates self marker smoothly between nearby GPS frames", () => {
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      scheduleFrame: (cb) => cb(),
+    });
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1_000,
+    );
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 2, lat: 36.5055, lng: -4.6, progress_s_m: 555 }),
+      1_800,
+    );
+
+    const mid = controller.tick(2_200);
+    const midLat = mid.self.features[0]!.geometry.coordinates[1];
+    expect(midLat).toBeGreaterThan(36.505);
+    expect(midLat).toBeLessThan(36.5055);
+
+    const done = controller.tick(2_700);
+    expect(done.self.features[0]!.geometry.coordinates[1]).toBeCloseTo(36.5055, 6);
+    expect(controller.getTrack(SELF_ID)?.recoveryTransition).toBeNull();
+  });
 });

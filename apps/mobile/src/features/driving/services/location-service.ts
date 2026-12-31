@@ -4,6 +4,7 @@ import {
   computeCumulativeDistances,
   createInitialDrivingHysteresisState,
   getSpeedLimitFallbackKmh,
+  haversineDistanceMeters,
   isSpeeding,
   projectPointOntoPolyline,
   smoothGnssSample,
@@ -30,6 +31,7 @@ export interface LocationSampleMeta {
 
 export interface LocationServiceCallbacks {
   onFrame: (frame: TelemetryFrameDTO) => void;
+  onLocalFrame?: (frame: TelemetryFrameDTO) => void;
   onHudUpdate: (hud: {
     isDriving: boolean;
     samplingIntervalMs: AdaptiveSamplingIntervalMs;
@@ -51,6 +53,11 @@ export interface LocationServiceStartOptions {
 }
 
 export const BACKGROUND_LOCATION_TASK_NAME = "PACKRIDE_BACKGROUND_LOCATION_TASK";
+const LOCAL_SAMPLING_INTERVAL_MS = 1_000;
+const LAST_KNOWN_MAX_AGE_MS = 10_000;
+const LAST_KNOWN_REQUIRED_ACCURACY_M = 100;
+const FALLBACK_MIN_DISPLACEMENT_M = 1.5;
+const MAX_PLAUSIBLE_SPEED_KMH = 350;
 
 const activeBackgroundHandlers = new Set<(location: Location.LocationObject | null) => void>();
 
@@ -75,9 +82,15 @@ export class LocationService {
   private subscription: Location.LocationSubscription | null = null;
   private isUsingBackgroundUpdates = false;
   private isRunning = false;
-  private currentIntervalMs: AdaptiveSamplingIntervalMs = TELEMETRY_DEFAULTS.stoppedIntervalMs;
+  private attachGeneration = 0;
+  private currentIntervalMs: AdaptiveSamplingIntervalMs = TELEMETRY_DEFAULTS.cityIntervalMs;
   private hysteresisState: DrivingHysteresisState = createInitialDrivingHysteresisState();
   private smoothedGnss: SmoothedGnssState | null = null;
+  private lastSampleCoords: LatLng | null = null;
+  private lastSampleTimestampMs: number | null = null;
+  private lastBroadcastAtMs = 0;
+  private lastBroadcastDriving = false;
+  private lastBroadcastOffRoute = false;
   private lastProgressSM = 0;
   private seq = 0;
 
@@ -137,10 +150,15 @@ export class LocationService {
     this.callbacks = options.callbacks;
     this.hysteresisState = createInitialDrivingHysteresisState();
     this.smoothedGnss = null;
+    this.lastSampleCoords = null;
+    this.lastSampleTimestampMs = null;
+    this.lastBroadcastAtMs = 0;
+    this.lastBroadcastDriving = false;
+    this.lastBroadcastOffRoute = false;
     this.lastProgressSM = 0;
     this.seq = 0;
-    // Start in high-accuracy city sampling so initial movement/fix is detected immediately
-    // rather than stalling up to 30 s on a Balanced watcher; hysteresis will adapt afterwards.
+    // Keep local GNSS sampling at high accuracy (`1 s`, BestForNavigation) while
+    // `currentIntervalMs` adapts (`2 s / 5 s / 30 s`) for outbound network broadcasts.
     this.currentIntervalMs = TELEMETRY_DEFAULTS.cityIntervalMs;
 
     const permission = await this.checkAndRequestPermission();
@@ -151,7 +169,7 @@ export class LocationService {
 
     this.isRunning = true;
     await this.emitInitialFix();
-    await this.attachWatcher(this.currentIntervalMs);
+    await this.attachWatcher();
     return true;
   }
 
@@ -161,7 +179,10 @@ export class LocationService {
     }
 
     try {
-      const lastKnown = await Location.getLastKnownPositionAsync();
+      const lastKnown = await Location.getLastKnownPositionAsync({
+        maxAge: LAST_KNOWN_MAX_AGE_MS,
+        requiredAccuracy: LAST_KNOWN_REQUIRED_ACCURACY_M,
+      });
       if (lastKnown && this.isRunning && this.seq === 0) {
         this.handleLocationSample(lastKnown);
       }
@@ -175,7 +196,7 @@ export class LocationService {
 
     try {
       const current = await Location.getCurrentPositionAsync({
-        accuracy: Location.Accuracy.Balanced,
+        accuracy: Location.Accuracy.High,
       });
       if (current && this.isRunning && this.seq === 0) {
         this.handleLocationSample(current);
@@ -195,6 +216,7 @@ export class LocationService {
 
   public stop() {
     this.isRunning = false;
+    this.attachGeneration += 1;
     activeBackgroundHandlers.delete(this.backgroundHandler);
     if (this.subscription) {
       try {
@@ -212,10 +234,12 @@ export class LocationService {
     }
   }
 
-  private async attachWatcher(intervalMs: AdaptiveSamplingIntervalMs) {
+  private async attachWatcher() {
     if (!this.isRunning) {
       return;
     }
+
+    const generation = ++this.attachGeneration;
 
     if (this.subscription) {
       try {
@@ -226,13 +250,10 @@ export class LocationService {
       this.subscription = null;
     }
 
-    const accuracy =
-      intervalMs === TELEMETRY_DEFAULTS.stoppedIntervalMs
-        ? Location.Accuracy.Balanced
-        : Location.Accuracy.BestForNavigation;
+    const accuracy = Location.Accuracy.BestForNavigation;
 
     const canRunInBackground = await this.hasBackgroundPermission();
-    if (!this.isRunning) {
+    if (!this.isRunning || generation !== this.attachGeneration) {
       return;
     }
 
@@ -241,7 +262,7 @@ export class LocationService {
         activeBackgroundHandlers.add(this.backgroundHandler);
         await Location.startLocationUpdatesAsync(BACKGROUND_LOCATION_TASK_NAME, {
           accuracy,
-          timeInterval: intervalMs,
+          timeInterval: LOCAL_SAMPLING_INTERVAL_MS,
           distanceInterval: 0,
           showsBackgroundLocationIndicator: true,
           pausesUpdatesAutomatically: false,
@@ -252,32 +273,48 @@ export class LocationService {
             notificationColor: "#2563EB",
           },
         });
+        if (!this.isRunning || generation !== this.attachGeneration) {
+          activeBackgroundHandlers.delete(this.backgroundHandler);
+          void Location.stopLocationUpdatesAsync(BACKGROUND_LOCATION_TASK_NAME).catch(() => undefined);
+          return;
+        }
         this.isUsingBackgroundUpdates = true;
-        safeLogger.info("gps_foreground_service_attached", { interval_ms: intervalMs });
+        safeLogger.info("gps_foreground_service_attached", {
+          interval_ms: LOCAL_SAMPLING_INTERVAL_MS,
+        });
         return;
       } catch {
         activeBackgroundHandlers.delete(this.backgroundHandler);
         this.isUsingBackgroundUpdates = false;
         safeLogger.warn("gps_foreground_service_fallback_watch", {
-          interval_ms: intervalMs,
+          interval_ms: LOCAL_SAMPLING_INTERVAL_MS,
         });
       }
     }
 
+    if (!this.isRunning || generation !== this.attachGeneration) {
+      return;
+    }
+
     try {
-      this.subscription = await Location.watchPositionAsync(
+      const subscription = await Location.watchPositionAsync(
         {
           accuracy,
-          timeInterval: intervalMs,
+          timeInterval: LOCAL_SAMPLING_INTERVAL_MS,
           distanceInterval: 0,
         },
         (location) => {
           this.handleLocationSample(location);
         },
       );
-      safeLogger.info("gps_watcher_attached", { interval_ms: intervalMs });
+      if (!this.isRunning || generation !== this.attachGeneration) {
+        subscription.remove();
+        return;
+      }
+      this.subscription = subscription;
+      safeLogger.info("gps_watcher_attached", { interval_ms: LOCAL_SAMPLING_INTERVAL_MS });
     } catch {
-      safeLogger.warn("gps_watcher_failed", { interval_ms: intervalMs });
+      safeLogger.warn("gps_watcher_failed", { interval_ms: LOCAL_SAMPLING_INTERVAL_MS });
       this.callbacks?.onPermissionChange("denied");
       this.isRunning = false;
     }
@@ -289,11 +326,44 @@ export class LocationService {
     }
 
     const nowMs = Date.now();
+    const sampleTsMs =
+      location && typeof location.timestamp === "number" && Number.isFinite(location.timestamp)
+        ? location.timestamp
+        : nowMs;
+
+    if (
+      location?.coords &&
+      this.lastSampleTimestampMs !== null &&
+      sampleTsMs < this.lastSampleTimestampMs
+    ) {
+      return;
+    }
+
+    const dtMs =
+      this.lastSampleTimestampMs !== null && sampleTsMs > this.lastSampleTimestampMs
+        ? sampleTsMs - this.lastSampleTimestampMs
+        : undefined;
+
     const rawSpeedMs = location?.coords?.speed;
-    const rawSpeedKmh =
+    let rawSpeedKmh: number | null =
       typeof rawSpeedMs === "number" && Number.isFinite(rawSpeedMs) && rawSpeedMs >= 0
-        ? rawSpeedMs * 3.6
+        ? Math.min(MAX_PLAUSIBLE_SPEED_KMH, rawSpeedMs * 3.6)
         : null;
+
+    if (rawSpeedKmh === null && location?.coords && this.lastSampleCoords && dtMs && dtMs > 0) {
+      const distanceM = haversineDistanceMeters(this.lastSampleCoords, {
+        lat: location.coords.latitude,
+        lng: location.coords.longitude,
+      });
+      if (distanceM < FALLBACK_MIN_DISPLACEMENT_M) {
+        rawSpeedKmh = 0;
+      } else {
+        const derivedKmh = (distanceM / (dtMs / 1000)) * 3.6;
+        if (Number.isFinite(derivedKmh) && derivedKmh <= MAX_PLAUSIBLE_SPEED_KMH) {
+          rawSpeedKmh = derivedKmh;
+        }
+      }
+    }
 
     // Update hysteresis with safe retention when rawSpeedKmh is null (tunnel).
     this.hysteresisState = updateDrivingHysteresis(this.hysteresisState, {
@@ -324,10 +394,17 @@ export class LocationService {
     this.smoothedGnss = smoothGnssSample(this.smoothedGnss, {
       speedKmh: rawSpeedKmh ?? (this.smoothedGnss?.speedKmh ?? 0),
       headingDeg: rawHeadingDeg,
+      dtMs,
     });
 
+    this.lastSampleCoords = {
+      lat: location.coords.latitude,
+      lng: location.coords.longitude,
+    };
+    this.lastSampleTimestampMs = sampleTsMs;
+
     const projection = projectPointOntoPolyline(
-      { lat: location.coords.latitude, lng: location.coords.longitude },
+      this.lastSampleCoords,
       this.routePolyline,
       this.cumulativeDistances,
     );
@@ -344,12 +421,9 @@ export class LocationService {
       speedKmh: this.smoothedGnss.speedKmh,
       isDriving: this.hysteresisState.isDriving,
     });
+    this.currentIntervalMs = nextInterval;
 
-    if (nextInterval !== this.currentIntervalMs) {
-      this.currentIntervalMs = nextInterval;
-      void this.attachWatcher(nextInterval);
-    }
-
+    const isOffRoute = projection.lateralDistanceM > TELEMETRY_DEFAULTS.offRouteThresholdM;
     this.seq += 1;
     const frame: TelemetryFrameDTO = {
       member_id: this.memberId,
@@ -360,13 +434,30 @@ export class LocationService {
       speed_kmh: this.smoothedGnss.speedKmh,
       progress_s_m: projection.sMeters,
       is_driving: this.hysteresisState.isDriving,
-      is_off_route: projection.lateralDistanceM > TELEMETRY_DEFAULTS.offRouteThresholdM,
+      is_off_route: isOffRoute,
       is_estimated_dead_reckoning: false,
       estimated_range_km: this.estimatedRangeKm,
       ts: new Date(nowMs).toISOString(),
     };
 
-    this.callbacks.onFrame(frame);
+    this.callbacks.onLocalFrame?.(frame);
+
+    const stateChanged =
+      this.lastBroadcastDriving !== this.hysteresisState.isDriving ||
+      this.lastBroadcastOffRoute !== isOffRoute;
+    const shouldBroadcast =
+      !this.callbacks.onLocalFrame ||
+      this.lastBroadcastAtMs === 0 ||
+      stateChanged ||
+      nowMs - this.lastBroadcastAtMs >= this.currentIntervalMs;
+
+    if (shouldBroadcast) {
+      this.lastBroadcastAtMs = nowMs;
+      this.lastBroadcastDriving = this.hysteresisState.isDriving;
+      this.lastBroadcastOffRoute = isOffRoute;
+      this.callbacks.onFrame(frame);
+    }
+
     this.callbacks.onHudUpdate({
       isDriving: this.hysteresisState.isDriving,
       samplingIntervalMs: this.currentIntervalMs,

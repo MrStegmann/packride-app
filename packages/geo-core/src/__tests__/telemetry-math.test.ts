@@ -20,6 +20,18 @@ describe("telemetry-math", () => {
     expect(sInvalid.headingDeg).toBeCloseTo(90, 2);
   });
 
+  it("uses time-aware adaptive EMA when dtMs is provided", () => {
+    const s0 = smoothGnssSample(null, { speedKmh: 0, headingDeg: 0 });
+    const s2s = smoothGnssSample(s0, { speedKmh: 100, headingDeg: 90, dtMs: 2_000 });
+    // 1 - exp(-2000 / 1000) ~= 0.8647 -> much faster response than fixed alpha 0.3
+    expect(s2s.speedKmh).toBeGreaterThan(85);
+    expect(s2s.speedKmh).toBeLessThan(88);
+
+    const s5s = smoothGnssSample(s0, { speedKmh: 100, headingDeg: 90, dtMs: 5_000 });
+    // Clamped at MAX_ADAPTIVE_ALPHA = 0.95
+    expect(s5s.speedKmh).toBeCloseTo(95, 4);
+  });
+
   it("smooths heading circularly across 359 -> 1 and freezes below 5 km/h", () => {
     const s0 = smoothGnssSample(null, { speedKmh: 40, headingDeg: 359 });
     const s1 = smoothGnssSample(s0, { speedKmh: 40, headingDeg: 1 });

@@ -213,7 +213,7 @@ export function DrivingScreen({
         cameraRef.current?.setCamera({
           ...nextStop,
           padding: FOLLOW_CAMERA_PADDING,
-          animationDuration: 350,
+          animationDuration: 200,
           animationMode: "easeTo",
         });
         return;
@@ -438,11 +438,11 @@ export function DrivingScreen({
       }
     };
 
-    // Initial push + periodic tick for Dead Reckoning (15 s -> 120 s) and reconnect easing.
+    // Initial push + periodic tick for smooth self interpolation, Dead Reckoning, and reconnect easing.
     applyLayers(controller.tick());
     const interval = setInterval(() => {
       applyLayers(controller.tick());
-    }, 500);
+    }, 250);
 
     return () => {
       clearInterval(interval);
@@ -507,7 +507,7 @@ export function DrivingScreen({
                 pitch: cameraTarget.pitch,
                 zoomLevel: cameraTarget.zoomLevel,
                 padding: FOLLOW_CAMERA_PADDING,
-                animationDuration: 350,
+                animationDuration: 200,
                 animationMode: "easeTo" as const,
               }
             : {})}

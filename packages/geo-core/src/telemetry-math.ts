@@ -20,9 +20,25 @@ export interface SmoothedGnssState {
 
 const SPEED_EMA_ALPHA = 0.3;
 const HEADING_EMA_ALPHA = 0.25;
+const SPEED_EMA_TAU_MS = 1_000;
+const HEADING_EMA_TAU_MS = 800;
+const MIN_ADAPTIVE_ALPHA = 0.15;
+const MAX_ADAPTIVE_ALPHA = 0.95;
 const HEADING_FREEZE_SPEED_KMH = 5;
 const DEG_TO_RAD = Math.PI / 180;
 const RAD_TO_DEG = 180 / Math.PI;
+
+function resolveAdaptiveAlpha(
+  dtMs: number | undefined,
+  tauMs: number,
+  fallbackAlpha: number,
+): number {
+  if (typeof dtMs !== "number" || !Number.isFinite(dtMs) || dtMs <= 0) {
+    return fallbackAlpha;
+  }
+  const alpha = 1 - Math.exp(-dtMs / tauMs);
+  return Math.min(MAX_ADAPTIVE_ALPHA, Math.max(MIN_ADAPTIVE_ALPHA, alpha));
+}
 
 const SPAIN_SPEED_LIMIT_FALLBACK_KMH: Record<RoadClass, number> = {
   motorway: 120,
@@ -44,12 +60,15 @@ function normalizeHeadingDeg(deg: number): number {
 }
 
 /**
- * Smooths raw GNSS speed (EMA alpha = 0.3) and heading (circular EMA on cos/sin, alpha = 0.25).
+ * Smooths raw GNSS speed and heading (circular EMA on cos/sin).
+ * When `raw.dtMs` is provided, alpha adapts to elapsed time (`1 - exp(-dtMs / tauMs)`)
+ * so speed and heading stay responsive across variable GNSS intervals.
+ * Without `dtMs`, falls back to fixed alphas (speed = 0.3, heading = 0.25).
  * Heading is frozen when `raw.speedKmh < 5` to prevent compass jitter while stopped.
  */
 export function smoothGnssSample(
   prev: SmoothedGnssState | null,
-  raw: { speedKmh: number; headingDeg: number },
+  raw: { speedKmh: number; headingDeg: number; dtMs?: number },
 ): SmoothedGnssState {
   const validSpeed = Number.isFinite(raw.speedKmh) && raw.speedKmh >= 0;
   const validHeading = Number.isFinite(raw.headingDeg);
@@ -66,8 +85,11 @@ export function smoothGnssSample(
     };
   }
 
+  const speedAlpha = resolveAdaptiveAlpha(raw.dtMs, SPEED_EMA_TAU_MS, SPEED_EMA_ALPHA);
+  const headingAlpha = resolveAdaptiveAlpha(raw.dtMs, HEADING_EMA_TAU_MS, HEADING_EMA_ALPHA);
+
   const nextSpeed = validSpeed
-    ? SPEED_EMA_ALPHA * raw.speedKmh + (1 - SPEED_EMA_ALPHA) * prev.speedKmh
+    ? speedAlpha * raw.speedKmh + (1 - speedAlpha) * prev.speedKmh
     : prev.speedKmh;
 
   const canUpdateHeading =
@@ -81,8 +103,8 @@ export function smoothGnssSample(
   }
 
   const rad = normalizeHeadingDeg(raw.headingDeg) * DEG_TO_RAD;
-  const cosSum = HEADING_EMA_ALPHA * Math.cos(rad) + (1 - HEADING_EMA_ALPHA) * prev.cosSum;
-  const sinSum = HEADING_EMA_ALPHA * Math.sin(rad) + (1 - HEADING_EMA_ALPHA) * prev.sinSum;
+  const cosSum = headingAlpha * Math.cos(rad) + (1 - headingAlpha) * prev.cosSum;
+  const sinSum = headingAlpha * Math.sin(rad) + (1 - headingAlpha) * prev.sinSum;
   const headingDeg = normalizeHeadingDeg(Math.atan2(sinSum, cosSum) * RAD_TO_DEG);
 
   return {

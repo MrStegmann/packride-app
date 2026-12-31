@@ -304,14 +304,16 @@ export default function App() {
         memberId: selfMemberId,
         routePolyline: decoded,
         callbacks: {
-          onFrame: (frame) => {
+          onLocalFrame: (frame) => {
             telemetryMapController.setSelfMemberId(frame.member_id);
             telemetryMapController.ingestFrame(frame);
-            void telemetryChannel.sendFrame(frame);
             void liveRouteRerouter.handleGpsLocation({
               lat: frame.lat,
               lng: frame.lng,
             });
+          },
+          onFrame: (frame) => {
+            void telemetryChannel.sendFrame(frame);
           },
           onHudUpdate: (hud) => {
             const store = useDrivingStore.getState();
