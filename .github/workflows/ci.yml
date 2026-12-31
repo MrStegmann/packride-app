@@ -57,9 +57,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: supabase/setup-cli@v1
+      - name: Setup Supabase CLI
+        id: setup-supabase
+        uses: supabase/setup-cli@v1
         with:
-          version: latest
+          version: 3.8.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Start ephemeral Supabase
         run: supabase start
@@ -71,7 +75,7 @@ jobs:
         run: supabase test db
 
       - name: Stop Supabase
-        if: always()
+        if: always() && steps.setup-supabase.outcome == 'success'
         run: supabase stop --no-backup
 
   secret-scan:
