@@ -87,20 +87,24 @@ export function RoutePlanningScreen({
         return;
       }
       setUserLocation(point);
-      if (!hasCenteredOnGpsRef.current) {
-        hasCenteredOnGpsRef.current = true;
-        const coord: [number, number] = [point.lng, point.lat];
-        setInitialGpsCenter(coord);
-        cameraRef.current?.setCamera({
-          centerCoordinate: coord,
-          zoomLevel: 14,
-          animationMode: "flyTo",
-          animationDuration: 400,
-        });
-      }
+      setInitialGpsCenter((prev) => prev ?? [point.lng, point.lat]);
     });
     return unsubscribe;
   }, []);
+
+  // Center the map imperatively on the first valid GPS fix once the Camera ref is mounted.
+  useEffect(() => {
+    if (!initialGpsCenter || hasCenteredOnGpsRef.current || !cameraRef.current) {
+      return;
+    }
+    hasCenteredOnGpsRef.current = true;
+    cameraRef.current.setCamera({
+      centerCoordinate: initialGpsCenter,
+      zoomLevel: 14,
+      animationMode: "flyTo",
+      animationDuration: 400,
+    });
+  }, [initialGpsCenter]);
 
   const status = useRouteStore((s) => s.status);
   const routeId = useRouteStore((s) => s.routeId);
@@ -241,6 +245,12 @@ export function RoutePlanningScreen({
     setSelectedPlace(place);
     setLocationError(null);
     setIsPickingOrigin(true);
+    cameraRef.current?.setCamera({
+      centerCoordinate: [place.lng, place.lat],
+      zoomLevel: 12,
+      animationMode: "flyTo",
+      animationDuration: 400,
+    });
   };
 
   const handleApplyOrigin = (originPoint: RoutePoint) => {
@@ -282,17 +292,6 @@ export function RoutePlanningScreen({
       });
   };
 
-  const centerCoord: [number, number] =
-    selectedPlace && isPickingOrigin
-      ? [selectedPlace.lng, selectedPlace.lat]
-      : destination && !origin
-        ? [destination.lng, destination.lat]
-        : origin
-          ? [origin.lng, origin.lat]
-          : destination
-            ? [destination.lng, destination.lat]
-            : initialGpsCenter ?? DEFAULT_CENTER;
-
   return (
     <View style={styles.root}>
       <MapLibreGL.MapView
@@ -303,10 +302,10 @@ export function RoutePlanningScreen({
       >
         <MapLibreGL.Camera
           ref={cameraRef}
-          zoomLevel={origin || destination ? 12 : initialGpsCenter ? 14 : 9}
-          centerCoordinate={centerCoord}
-          animationMode="flyTo"
-          animationDuration={400}
+          defaultSettings={{
+            centerCoordinate: initialGpsCenter ?? DEFAULT_CENTER,
+            zoomLevel: initialGpsCenter ? 14 : 9,
+          }}
         />
 
         {userLocation ? (

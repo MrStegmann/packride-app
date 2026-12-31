@@ -221,13 +221,14 @@ export function DrivingScreen({
         deviceCoordRef.current = coord;
         const state = useDrivingStore.getState();
         if (
+          cameraRef.current &&
           !latestSelfFeatureRef.current &&
           !hasCenteredOnDeviceRef.current &&
           state.cameraMode === "follow" &&
           state.gpsPermissionStatus !== "denied"
         ) {
           hasCenteredOnDeviceRef.current = true;
-          cameraRef.current?.setCamera({
+          cameraRef.current.setCamera({
             centerCoordinate: coord,
             heading: 0,
             pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
