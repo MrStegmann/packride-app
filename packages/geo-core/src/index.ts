@@ -18,9 +18,14 @@ export {
   projectPointOntoPolyline,
   pointAtDistanceOnPolyline,
   slicePolylineFromPoint,
+  OFF_ROUTE_DEFAULTS,
+  angularDifferenceDeg,
+  evaluateOffRoute,
   type PolylineProjectionResult,
   type PolylinePointResult,
   type SlicedPolylineResult,
+  type OffRouteEvaluationInput,
+  type OffRouteEvaluationResult,
 } from "./linear-referencing.ts";
 
 export {

@@ -57,7 +57,7 @@ export interface RouteStoreState {
   recalculateRoute(): Promise<void>;
   rerouteFromGps(
     currentPoint: RoutePoint,
-    opts?: { syncToGroup?: boolean },
+    opts?: { syncToGroup?: boolean; headingDeg?: number | null },
   ): Promise<boolean>;
   startTrip(): Promise<boolean>;
   endTrip(): Promise<boolean>;
@@ -354,6 +354,13 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
 
       set({ isRerouting: true });
 
+      const normalizedHeading =
+        typeof opts?.headingDeg === "number" &&
+        Number.isFinite(opts.headingDeg) &&
+        opts.headingDeg >= 0
+          ? ((opts.headingDeg % 360) + 360) % 360
+          : undefined;
+
       let proxyResult;
       try {
         proxyResult = await deps.proxyClient.calculateRoute({
@@ -365,7 +372,10 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
             label: w.label,
           })),
           options,
-          mode: "planning",
+          mode: "detour_check",
+          ...(normalizedHeading !== undefined
+            ? { origin_heading_deg: normalizedHeading }
+            : {}),
         });
       } catch {
         set({ isRerouting: false });

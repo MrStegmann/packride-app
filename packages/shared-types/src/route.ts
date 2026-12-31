@@ -82,6 +82,7 @@ export const RoutingProxyRequestSchema = z.object({
   waypoints: z.array(RoutePointSchema).max(20).optional(),
   options: RouteOptionsSchema.optional(),
   mode: RoutingModeSchema.default("planning"),
+  origin_heading_deg: z.number().finite().min(0).max(360).optional(),
 });
 export type RoutingProxyRequest = z.infer<typeof RoutingProxyRequestSchema>;
 

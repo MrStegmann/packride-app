@@ -319,13 +319,15 @@ describe("useRouteStore", () => {
       }),
     );
 
-    const ok = await store.getState().rerouteFromGps(gpsOrigin);
+    const ok = await store.getState().rerouteFromGps(gpsOrigin, { headingDeg: 185 });
 
     expect(ok).toBe(true);
     expect(deps.proxyClient.calculateRoute).toHaveBeenCalledWith(
       expect.objectContaining({
         origin: gpsOrigin,
         destination: fixedDest,
+        mode: "detour_check",
+        origin_heading_deg: 185,
       }),
     );
     expect(deps.routeService.savePlanningRoute).not.toHaveBeenCalled();

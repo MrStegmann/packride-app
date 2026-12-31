@@ -190,72 +190,83 @@ function mapGroupLobbyMember(row: RawGroupMemberRow): GroupLobbyMemberDTO {
 
 export class LocalRepository {
   private readonly db: SqliteExecutor;
-  private txQueue: Promise<void> = Promise.resolve();
+  private opQueue: Promise<unknown> = Promise.resolve();
 
   constructor(db: SqliteExecutor) {
     this.db = db;
   }
 
   /**
-   * Serializes SQLite transactions on the single connection so concurrent calls
-   * (e.g. `loadGroups` + `refreshLobby` + realtime events) cannot interleave
-   * `BEGIN` / `COMMIT` / `ROLLBACK` in `expo-sqlite`'s `withTransactionAsync`.
+   * Serializes all SQLite operations (reads, writes, and transactions) on the
+   * single connection so concurrent calls (e.g. `loadGroups` + `refreshLobby` +
+   * realtime events) cannot interleave statements with an open `BEGIN`/`COMMIT`
+   * transaction in `expo-sqlite` and trigger `database is locked` on
+   * `NativeStatement.finalizeAsync`.
    */
-  private runInTransaction(task: () => Promise<void>): Promise<void> {
-    const execute = () => this.db.withTransactionAsync(task);
-    const next = this.txQueue.then(execute, execute);
-    this.txQueue = next.then(
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.opQueue.then(task, task);
+    this.opQueue = next.then(
       () => undefined,
       () => undefined,
     );
     return next;
   }
 
+  private runInTransaction(task: () => Promise<void>): Promise<void> {
+    return this.enqueue(() => this.db.withTransactionAsync(task));
+  }
+
   async initialize(): Promise<void> {
-    for (const statement of SQLITE_SCHEMA_STATEMENTS) {
-      await this.db.execAsync(statement);
-    }
+    await this.enqueue(async () => {
+      for (const statement of SQLITE_SCHEMA_STATEMENTS) {
+        await this.db.execAsync(statement);
+      }
+    });
   }
 
   // --- Profile cache ---
 
   async getProfile(id: string): Promise<ProfileDTO | null> {
-    const row = await this.db.getFirstAsync<RawProfileRow>(
-      "SELECT * FROM profiles_cache WHERE id = ?",
-      [id],
-    );
-    return row ? mapProfile(row) : null;
+    return this.enqueue(async () => {
+      const row = await this.db.getFirstAsync<RawProfileRow>(
+        "SELECT * FROM profiles_cache WHERE id = ?",
+        [id],
+      );
+      return row ? mapProfile(row) : null;
+    });
   }
 
   async upsertProfile(profile: ProfileDTO): Promise<void> {
     const valid = ProfileDTOSchema.parse(profile);
-    await this.db.runAsync(
-      `INSERT INTO profiles_cache (id, display_name, is_anonymous, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?)
-       ON CONFLICT(id) DO UPDATE SET
-         display_name = excluded.display_name,
-         is_anonymous = excluded.is_anonymous,
-         updated_at = excluded.updated_at`,
-      [
-        valid.id,
-        valid.display_name,
-        valid.is_anonymous ? 1 : 0,
-        valid.created_at,
-        valid.updated_at,
-      ],
+    await this.enqueue(() =>
+      this.db.runAsync(
+        `INSERT INTO profiles_cache (id, display_name, is_anonymous, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           display_name = excluded.display_name,
+           is_anonymous = excluded.is_anonymous,
+           updated_at = excluded.updated_at`,
+        [
+          valid.id,
+          valid.display_name,
+          valid.is_anonymous ? 1 : 0,
+          valid.created_at,
+          valid.updated_at,
+        ],
+      ),
     );
   }
 
   // --- Vehicles ---
 
-  async listVehicles(): Promise<VehicleProfileDTO[]> {
+  private async listVehiclesRaw(): Promise<VehicleProfileDTO[]> {
     const rows = await this.db.getAllAsync<RawVehicleRow>(
       "SELECT * FROM vehicles ORDER BY updated_at DESC",
     );
     return rows.map(mapVehicle);
   }
 
-  async upsertVehicle(vehicle: VehicleProfileDTO): Promise<void> {
+  private async upsertVehicleRaw(vehicle: VehicleProfileDTO): Promise<void> {
     const valid = VehicleProfileDTOSchema.parse(vehicle);
     await this.db.runAsync(
       `INSERT INTO vehicles (
@@ -287,29 +298,39 @@ export class LocalRepository {
     );
   }
 
+  async listVehicles(): Promise<VehicleProfileDTO[]> {
+    return this.enqueue(() => this.listVehiclesRaw());
+  }
+
+  async upsertVehicle(vehicle: VehicleProfileDTO): Promise<void> {
+    await this.enqueue(() => this.upsertVehicleRaw(vehicle));
+  }
+
   async deleteVehicle(id: string): Promise<void> {
-    await this.db.runAsync("DELETE FROM vehicles WHERE id = ?", [id]);
+    await this.enqueue(() =>
+      this.db.runAsync("DELETE FROM vehicles WHERE id = ?", [id]),
+    );
   }
 
   async replaceVehicles(vehicles: VehicleProfileDTO[]): Promise<void> {
     await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM vehicles");
       for (const vehicle of vehicles) {
-        await this.upsertVehicle(vehicle);
+        await this.upsertVehicleRaw(vehicle);
       }
     });
   }
 
   // --- Trip logs ---
 
-  async listTripLogs(): Promise<TripLogDTO[]> {
+  private async listTripLogsRaw(): Promise<TripLogDTO[]> {
     const rows = await this.db.getAllAsync<RawTripLogRow>(
       "SELECT * FROM trip_logs ORDER BY completed_at DESC",
     );
     return rows.map(mapTripLog);
   }
 
-  async upsertTripLog(log: TripLogDTO): Promise<void> {
+  private async upsertTripLogRaw(log: TripLogDTO): Promise<void> {
     const valid = TripLogDTOSchema.parse(log);
     await this.db.runAsync(
       `INSERT INTO trip_logs (
@@ -336,11 +357,19 @@ export class LocalRepository {
     );
   }
 
+  async listTripLogs(): Promise<TripLogDTO[]> {
+    return this.enqueue(() => this.listTripLogsRaw());
+  }
+
+  async upsertTripLog(log: TripLogDTO): Promise<void> {
+    await this.enqueue(() => this.upsertTripLogRaw(log));
+  }
+
   async replaceTripLogs(logs: TripLogDTO[]): Promise<void> {
     await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM trip_logs");
       for (const log of logs) {
-        await this.upsertTripLog(log);
+        await this.upsertTripLogRaw(log);
       }
     });
   }
@@ -365,51 +394,57 @@ export class LocalRepository {
   }
 
   async hasLocalDomainData(): Promise<boolean> {
-    const vehicles = await this.listVehicles();
-    if (vehicles.length > 0) {
-      return true;
-    }
-    const tripLogs = await this.listTripLogs();
-    return tripLogs.length > 0;
+    return this.enqueue(async () => {
+      const vehicles = await this.listVehiclesRaw();
+      if (vehicles.length > 0) {
+        return true;
+      }
+      const tripLogs = await this.listTripLogsRaw();
+      return tripLogs.length > 0;
+    });
   }
 
   // --- Outbox queue ---
 
   async enqueueOutboxEvent(event: OutboxEventDTO): Promise<void> {
     const valid = OutboxEventDTOSchema.parse(event);
-    await this.db.runAsync(
-      `INSERT INTO outbox (
-        id, entity_type, entity_id, operation, payload, status,
-        attempts, next_retry_at, last_error_code, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(id) DO UPDATE SET
-        payload = excluded.payload,
-        status = excluded.status,
-        attempts = excluded.attempts,
-        next_retry_at = excluded.next_retry_at,
-        last_error_code = excluded.last_error_code,
-        updated_at = excluded.updated_at`,
-      [
-        valid.id,
-        valid.entity_type,
-        valid.entity_id,
-        valid.operation,
-        JSON.stringify(valid.payload),
-        valid.status,
-        valid.attempts,
-        valid.next_retry_at,
-        valid.last_error_code,
-        valid.created_at,
-        valid.updated_at,
-      ],
+    await this.enqueue(() =>
+      this.db.runAsync(
+        `INSERT INTO outbox (
+          id, entity_type, entity_id, operation, payload, status,
+          attempts, next_retry_at, last_error_code, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          payload = excluded.payload,
+          status = excluded.status,
+          attempts = excluded.attempts,
+          next_retry_at = excluded.next_retry_at,
+          last_error_code = excluded.last_error_code,
+          updated_at = excluded.updated_at`,
+        [
+          valid.id,
+          valid.entity_type,
+          valid.entity_id,
+          valid.operation,
+          JSON.stringify(valid.payload),
+          valid.status,
+          valid.attempts,
+          valid.next_retry_at,
+          valid.last_error_code,
+          valid.created_at,
+          valid.updated_at,
+        ],
+      ),
     );
   }
 
   async listOutboxEvents(): Promise<OutboxEventDTO[]> {
-    const rows = await this.db.getAllAsync<RawOutboxRow>(
-      "SELECT * FROM outbox ORDER BY created_at ASC, rowid ASC",
-    );
-    return rows.map(mapOutboxEvent);
+    return this.enqueue(async () => {
+      const rows = await this.db.getAllAsync<RawOutboxRow>(
+        "SELECT * FROM outbox ORDER BY created_at ASC, rowid ASC",
+      );
+      return rows.map(mapOutboxEvent);
+    });
   }
 
   async updateOutboxEvent(event: OutboxEventDTO): Promise<void> {
@@ -417,7 +452,9 @@ export class LocalRepository {
   }
 
   async removeOutboxEvent(id: string): Promise<void> {
-    await this.db.runAsync("DELETE FROM outbox WHERE id = ?", [id]);
+    await this.enqueue(() =>
+      this.db.runAsync("DELETE FROM outbox WHERE id = ?", [id]),
+    );
   }
 
   async clearPersonalData(): Promise<void> {
@@ -433,14 +470,7 @@ export class LocalRepository {
 
   // --- Groups & Lobby cache (FEAT-003) ---
 
-  async listCachedGroups(): Promise<GroupDTO[]> {
-    const rows = await this.db.getAllAsync<RawGroupRow>(
-      "SELECT * FROM groups_cache ORDER BY updated_at DESC",
-    );
-    return rows.map(mapGroup);
-  }
-
-  async upsertCachedGroup(group: GroupDTO): Promise<void> {
+  private async upsertCachedGroupRaw(group: GroupDTO): Promise<void> {
     const valid = GroupDTOSchema.parse(group);
     await this.db.runAsync(
       `INSERT INTO groups_cache (
@@ -467,31 +497,7 @@ export class LocalRepository {
     );
   }
 
-  async replaceCachedGroups(groups: GroupDTO[]): Promise<void> {
-    await this.runInTransaction(async () => {
-      await this.db.runAsync("DELETE FROM groups_cache");
-      for (const group of groups) {
-        await this.upsertCachedGroup(group);
-      }
-    });
-  }
-
-  async removeCachedGroup(groupId: string): Promise<void> {
-    await this.runInTransaction(async () => {
-      await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [groupId]);
-      await this.db.runAsync("DELETE FROM groups_cache WHERE id = ?", [groupId]);
-    });
-  }
-
-  async listCachedLobbyMembers(groupId: string): Promise<GroupLobbyMemberDTO[]> {
-    const rows = await this.db.getAllAsync<RawGroupMemberRow>(
-      "SELECT * FROM group_members_cache WHERE group_id = ? ORDER BY role DESC, joined_at ASC",
-      [groupId],
-    );
-    return rows.map(mapGroupLobbyMember);
-  }
-
-  async upsertCachedLobbyMember(member: GroupLobbyMemberDTO): Promise<void> {
+  private async upsertCachedLobbyMemberRaw(member: GroupLobbyMemberDTO): Promise<void> {
     const valid = GroupLobbyMemberDTOSchema.parse(member);
     await this.db.runAsync(
       `INSERT INTO group_members_cache (
@@ -534,17 +540,62 @@ export class LocalRepository {
     );
   }
 
+  async listCachedGroups(): Promise<GroupDTO[]> {
+    return this.enqueue(async () => {
+      const rows = await this.db.getAllAsync<RawGroupRow>(
+        "SELECT * FROM groups_cache ORDER BY updated_at DESC",
+      );
+      return rows.map(mapGroup);
+    });
+  }
+
+  async upsertCachedGroup(group: GroupDTO): Promise<void> {
+    await this.enqueue(() => this.upsertCachedGroupRaw(group));
+  }
+
+  async replaceCachedGroups(groups: GroupDTO[]): Promise<void> {
+    await this.runInTransaction(async () => {
+      await this.db.runAsync("DELETE FROM groups_cache");
+      for (const group of groups) {
+        await this.upsertCachedGroupRaw(group);
+      }
+    });
+  }
+
+  async removeCachedGroup(groupId: string): Promise<void> {
+    await this.runInTransaction(async () => {
+      await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [groupId]);
+      await this.db.runAsync("DELETE FROM groups_cache WHERE id = ?", [groupId]);
+    });
+  }
+
+  async listCachedLobbyMembers(groupId: string): Promise<GroupLobbyMemberDTO[]> {
+    return this.enqueue(async () => {
+      const rows = await this.db.getAllAsync<RawGroupMemberRow>(
+        "SELECT * FROM group_members_cache WHERE group_id = ? ORDER BY role DESC, joined_at ASC",
+        [groupId],
+      );
+      return rows.map(mapGroupLobbyMember);
+    });
+  }
+
+  async upsertCachedLobbyMember(member: GroupLobbyMemberDTO): Promise<void> {
+    await this.enqueue(() => this.upsertCachedLobbyMemberRaw(member));
+  }
+
   async replaceGroupSnapshot(group: GroupDTO, members: GroupLobbyMemberDTO[]): Promise<void> {
     await this.runInTransaction(async () => {
-      await this.upsertCachedGroup(group);
+      await this.upsertCachedGroupRaw(group);
       await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [group.id]);
       for (const member of members) {
-        await this.upsertCachedLobbyMember(member);
+        await this.upsertCachedLobbyMemberRaw(member);
       }
     });
   }
 
   async removeCachedMember(memberId: string): Promise<void> {
-    await this.db.runAsync("DELETE FROM group_members_cache WHERE id = ?", [memberId]);
+    await this.enqueue(() =>
+      this.db.runAsync("DELETE FROM group_members_cache WHERE id = ?", [memberId]),
+    );
   }
 }

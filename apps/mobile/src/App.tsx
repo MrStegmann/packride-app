@@ -43,7 +43,15 @@ import {
 } from "./features/sync/engine/sync-engine.ts";
 
 function createSqliteExecutor(): SqliteExecutor {
-  const dbPromise = SQLite.openDatabaseAsync("packride.db");
+  const dbPromise = SQLite.openDatabaseAsync("packride.db").then(async (db) => {
+    try {
+      await db.execAsync("PRAGMA busy_timeout = 5000;");
+      await db.execAsync("PRAGMA journal_mode = WAL;");
+    } catch {
+      // Keep default journal mode if platform SQLite build rejects PRAGMA.
+    }
+    return db;
+  });
   return {
     async execAsync(sql) {
       const db = await dbPromise;
@@ -117,7 +125,10 @@ const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
 const locationService = new LocationService();
 const telemetryChannel = createSupabaseTelemetryChannel(() => getSupabaseClient());
 const liveRouteRerouter = new LiveRouteRerouter({
-  onReroute: (origin) => useRouteStore.getState().rerouteFromGps(origin),
+  onReroute: (origin, meta) =>
+    useRouteStore.getState().rerouteFromGps(origin, {
+      headingDeg: meta?.headingDeg,
+    }),
 });
 const telemetryMapController = new TelemetryMapController({
   selfMemberId: null,
@@ -304,13 +315,21 @@ export default function App() {
         memberId: selfMemberId,
         routePolyline: decoded,
         callbacks: {
-          onLocalFrame: (frame) => {
+          onLocalFrame: (frame, meta) => {
             telemetryMapController.setSelfMemberId(frame.member_id);
             telemetryMapController.ingestFrame(frame);
-            void liveRouteRerouter.handleGpsLocation({
-              lat: frame.lat,
-              lng: frame.lng,
-            });
+            void liveRouteRerouter.handleGpsLocation(
+              {
+                lat: frame.lat,
+                lng: frame.lng,
+              },
+              undefined,
+              {
+                headingDeg: frame.heading_deg,
+                speedKmh: frame.speed_kmh,
+                accuracyM: meta?.accuracyM,
+              },
+            );
           },
           onFrame: (frame) => {
             void telemetryChannel.sendFrame(frame);

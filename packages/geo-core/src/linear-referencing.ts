@@ -285,3 +285,138 @@ export function slicePolylineFromPoint(
     projectedPoint: projection.projectedPoint,
   };
 }
+
+export const OFF_ROUTE_DEFAULTS = {
+  baseThresholdM: 25,
+  maxThresholdM: 50,
+  minHeadingLateralM: 12,
+  headingDivergenceDeg: 60,
+  minSpeedForHeadingKmh: 10,
+  hardThresholdFactor: 1.6,
+  minHardThresholdM: 45,
+} as const;
+
+export interface OffRouteEvaluationInput {
+  lateralDistanceM: number;
+  routeHeadingDeg?: number | null;
+  headingDeg?: number | null;
+  speedKmh?: number | null;
+  accuracyM?: number | null;
+  baseThresholdM?: number;
+  maxThresholdM?: number;
+  minHeadingLateralM?: number;
+  headingDivergenceDeg?: number;
+  minSpeedForHeadingKmh?: number;
+}
+
+export interface OffRouteEvaluationResult {
+  isOffRoute: boolean;
+  isHardOffRoute: boolean;
+  reason: "on_route" | "distance" | "heading";
+  effectiveThresholdM: number;
+  hardThresholdM: number;
+  headingDiffDeg: number | null;
+}
+
+/**
+ * Computes the smallest angular difference in degrees `[0, 180]` between two bearings.
+ */
+export function angularDifferenceDeg(a: number, b: number): number {
+  const diff = ((((a - b) % 360) + 540) % 360) - 180;
+  return Math.abs(diff);
+}
+
+/**
+ * Evaluates whether a GNSS sample has deviated from the active route polyline.
+ * Combines:
+ * 1. A tighter base lateral distance threshold (`25 m` default) to catch parallel roads
+ *    separated by narrow rivers, canals, or medians.
+ * 2. Bounded GPS accuracy scaling (`[baseThresholdM, maxThresholdM]`) so noisy fixes
+ *    do not trigger spurious off-route states.
+ * 3. Heading divergence when moving (`speedKmh >= 10`, `lateralDistanceM >= 12 m`,
+ *    angular diff `> 60°`) to catch wrong-way or diverging parallel carriageways.
+ */
+export function evaluateOffRoute(
+  input: OffRouteEvaluationInput,
+): OffRouteEvaluationResult {
+  const baseThresholdM =
+    input.baseThresholdM ?? OFF_ROUTE_DEFAULTS.baseThresholdM;
+  const maxThresholdM = Math.max(
+    baseThresholdM,
+    input.maxThresholdM ?? OFF_ROUTE_DEFAULTS.maxThresholdM,
+  );
+  const minHeadingLateralM =
+    input.minHeadingLateralM ?? OFF_ROUTE_DEFAULTS.minHeadingLateralM;
+  const headingDivergenceDeg =
+    input.headingDivergenceDeg ?? OFF_ROUTE_DEFAULTS.headingDivergenceDeg;
+  const minSpeedForHeadingKmh =
+    input.minSpeedForHeadingKmh ?? OFF_ROUTE_DEFAULTS.minSpeedForHeadingKmh;
+
+  const accuracyM =
+    typeof input.accuracyM === "number" &&
+    Number.isFinite(input.accuracyM) &&
+    input.accuracyM > 0
+      ? input.accuracyM
+      : null;
+
+  const effectiveThresholdM =
+    accuracyM !== null
+      ? Math.min(maxThresholdM, Math.max(baseThresholdM, accuracyM * 1.2))
+      : baseThresholdM;
+
+  const hardThresholdM = Math.max(
+    effectiveThresholdM * OFF_ROUTE_DEFAULTS.hardThresholdFactor,
+    OFF_ROUTE_DEFAULTS.minHardThresholdM,
+  );
+
+  const hasHeadings =
+    typeof input.headingDeg === "number" &&
+    Number.isFinite(input.headingDeg) &&
+    typeof input.routeHeadingDeg === "number" &&
+    Number.isFinite(input.routeHeadingDeg);
+
+  const headingDiffDeg = hasHeadings
+    ? angularDifferenceDeg(input.headingDeg!, input.routeHeadingDeg!)
+    : null;
+
+  const isMoving =
+    typeof input.speedKmh === "number" &&
+    Number.isFinite(input.speedKmh) &&
+    input.speedKmh >= minSpeedForHeadingKmh;
+
+  if (input.lateralDistanceM > effectiveThresholdM) {
+    return {
+      isOffRoute: true,
+      isHardOffRoute: input.lateralDistanceM > hardThresholdM,
+      reason: "distance",
+      effectiveThresholdM,
+      hardThresholdM,
+      headingDiffDeg,
+    };
+  }
+
+  if (
+    isMoving &&
+    headingDiffDeg !== null &&
+    input.lateralDistanceM >= minHeadingLateralM &&
+    headingDiffDeg > headingDivergenceDeg
+  ) {
+    return {
+      isOffRoute: true,
+      isHardOffRoute: false,
+      reason: "heading",
+      effectiveThresholdM,
+      hardThresholdM,
+      headingDiffDeg,
+    };
+  }
+
+  return {
+    isOffRoute: false,
+    isHardOffRoute: false,
+    reason: "on_route",
+    effectiveThresholdM,
+    hardThresholdM,
+    headingDiffDeg,
+  };
+}

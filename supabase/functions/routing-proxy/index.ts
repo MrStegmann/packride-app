@@ -17,7 +17,6 @@ import {
   CORS_HEADERS,
   errorJson,
   extractBearerToken,
-  fetchWithTimeout,
   jsonResponse,
   roundCoord,
   type RateLimitResult,
@@ -27,6 +26,10 @@ import { createSafeLogger } from "../_shared/safe-logger.ts";
 export const ROUTING_RATE_LIMIT_PER_MIN = 10;
 export const ROUTING_CACHE_TTL_SECONDS = 900;
 export const UPSTREAM_TIMEOUT_MS = 4000;
+export const DETOUR_UPSTREAM_TIMEOUT_MS = 1800;
+export const DETOUR_HEDGE_DELAY_MS = 200;
+export const ORIGIN_HEADING_TOLERANCE_DEG = 60;
+const HEADING_CACHE_BUCKET_DEG = 15;
 
 export interface RoutingProxyDeps {
   verifyUserJwt(bearerToken: string): Promise<string | null>;
@@ -46,6 +49,9 @@ export interface RoutingProxyDeps {
   valhallaBaseUrl?: string;
   osrmBaseUrl?: string;
   timeoutMs?: number;
+  detourTimeoutMs?: number;
+  detourHedgeDelayMs?: number;
+  runInBackground?: (task: Promise<unknown>) => void;
   logger?: ReturnType<typeof createSafeLogger>;
 }
 
@@ -61,11 +67,31 @@ function normalizePointForCache(pt: RoutePoint) {
   return { lat: roundCoord(pt.lat), lng: roundCoord(pt.lng) };
 }
 
+function normalizeHeadingDeg(heading?: number): number | undefined {
+  if (typeof heading !== "number" || !Number.isFinite(heading)) {
+    return undefined;
+  }
+  return ((heading % 360) + 360) % 360;
+}
+
+function quantizeHeadingForCache(heading?: number): number | null {
+  const normalized = normalizeHeadingDeg(heading);
+  if (normalized === undefined) {
+    return null;
+  }
+  return (
+    (Math.round(normalized / HEADING_CACHE_BUCKET_DEG) *
+      HEADING_CACHE_BUCKET_DEG) %
+    360
+  );
+}
+
 function buildRoutingCachePayload(req: RoutingProxyRequest) {
   const options = normalizeOptions(req.options);
   return {
     mode: req.mode,
     origin: normalizePointForCache(req.origin),
+    origin_heading_deg: quantizeHeadingForCache(req.origin_heading_deg),
     destination: normalizePointForCache(req.destination),
     waypoints: (req.waypoints ?? []).map(normalizePointForCache),
     options: {
@@ -76,18 +102,87 @@ function buildRoutingCachePayload(req: RoutingProxyRequest) {
   };
 }
 
+async function fetchWithTimeoutAndSignal(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  externalSignal?: AbortSignal,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new Error("Request aborted");
+    }
+    externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+  }
+
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeoutId);
+    externalSignal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+
+function scheduleBackgroundTask(
+  task: Promise<unknown>,
+  runInBackground: ((task: Promise<unknown>) => void) | undefined,
+  logger: ReturnType<typeof createSafeLogger>,
+  label: string,
+): void {
+  const safeTask = task.catch((err) => {
+    logger.warn(label, {
+      reason: err instanceof Error ? err.message : "unknown_error",
+    });
+  });
+
+  if (runInBackground) {
+    runInBackground(safeTask);
+    return;
+  }
+
+  const edgeRuntime = (
+    globalThis as { EdgeRuntime?: { waitUntil?: (p: Promise<unknown>) => void } }
+  ).EdgeRuntime;
+  if (typeof edgeRuntime?.waitUntil === "function") {
+    edgeRuntime.waitUntil(safeTask);
+  }
+}
+
 async function callValhalla(
   req: RoutingProxyRequest,
   baseUrl: string,
   timeoutMs: number,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<Omit<RoutingProxyResponse, "cache_hit">> {
   const options = normalizeOptions(req.options);
+  const originHeading = normalizeHeadingDeg(req.origin_heading_deg);
   const locations = [
     req.origin,
     ...(req.waypoints ?? []),
     req.destination,
-  ].map((pt) => ({ lat: pt.lat, lon: pt.lng }));
+  ].map((pt, idx) => {
+    const loc: {
+      lat: number;
+      lon: number;
+      heading?: number;
+      heading_tolerance?: number;
+    } = { lat: pt.lat, lon: pt.lng };
+    if (idx === 0 && originHeading !== undefined) {
+      loc.heading = originHeading;
+      loc.heading_tolerance = ORIGIN_HEADING_TOLERANCE_DEG;
+    }
+    return loc;
+  });
 
   const motorcycleOptions: Record<string, number> = {};
   if (options.avoid_tolls) {
@@ -109,7 +204,7 @@ async function callValhalla(
     shape_format: "polyline6",
   };
 
-  const res = await fetchWithTimeout(
+  const res = await fetchWithTimeoutAndSignal(
     `${baseUrl.replace(/\/$/, "")}/route`,
     {
       method: "POST",
@@ -118,6 +213,7 @@ async function callValhalla(
     },
     timeoutMs,
     fetchImpl,
+    signal,
   );
 
   if (!res.ok) {
@@ -214,6 +310,7 @@ async function callOsrm(
   baseUrl: string,
   timeoutMs: number,
   fetchImpl: typeof fetch,
+  signal?: AbortSignal,
 ): Promise<Omit<RoutingProxyResponse, "cache_hit">> {
   const options = normalizeOptions(req.options);
   const coords = [req.origin, ...(req.waypoints ?? []), req.destination]
@@ -228,9 +325,26 @@ async function callOsrm(
   if (excludeParam) {
     params.set("exclude", excludeParam);
   }
+  const originHeading = normalizeHeadingDeg(req.origin_heading_deg);
+  if (originHeading !== undefined) {
+    const roundedHeading = Math.round(originHeading) % 360;
+    const totalPoints = 2 + (req.waypoints?.length ?? 0);
+    const bearings = [
+      `${roundedHeading},${ORIGIN_HEADING_TOLERANCE_DEG}`,
+      ...Array.from({ length: totalPoints - 1 }, () => ""),
+    ].join(";");
+    params.set("bearings", bearings);
+    params.set("continue_straight", "true");
+  }
 
   const url = `${baseUrl.replace(/\/$/, "")}/route/v1/driving/${coords}?${params.toString()}`;
-  const res = await fetchWithTimeout(url, { method: "GET" }, timeoutMs, fetchImpl);
+  const res = await fetchWithTimeoutAndSignal(
+    url,
+    { method: "GET" },
+    timeoutMs,
+    fetchImpl,
+    signal,
+  );
 
   if (!res.ok) {
     throw new Error(`OSRM HTTP ${res.status}`);
@@ -263,6 +377,105 @@ async function callOsrm(
   };
 }
 
+async function resolveHedgedDetourRoute(
+  req: RoutingProxyRequest,
+  valhallaBaseUrl: string,
+  osrmBaseUrl: string,
+  timeoutMs: number,
+  hedgeDelayMs: number,
+  fetchImpl: typeof fetch,
+  logger: ReturnType<typeof createSafeLogger>,
+): Promise<Omit<RoutingProxyResponse, "cache_hit"> | null> {
+  const valhallaController = new AbortController();
+  const osrmController = new AbortController();
+
+  return await new Promise<Omit<RoutingProxyResponse, "cache_hit"> | null>((resolve) => {
+    let settled = false;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
+    let osrmStarted = false;
+    let valhallaFailed = false;
+    let osrmFailed = false;
+
+    const clearHedgeTimer = () => {
+      if (hedgeTimer !== null) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = null;
+      }
+    };
+
+    const finishSuccess = (
+      result: Omit<RoutingProxyResponse, "cache_hit">,
+      winner: "valhalla" | "osrm",
+    ) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearHedgeTimer();
+      if (winner === "valhalla") {
+        osrmController.abort();
+      } else {
+        valhallaController.abort();
+      }
+      resolve(result);
+    };
+
+    const finishIfBothFailed = () => {
+      if (settled) {
+        return;
+      }
+      if (valhallaFailed && osrmFailed) {
+        settled = true;
+        clearHedgeTimer();
+        resolve(null);
+      }
+    };
+
+    const startOsrm = () => {
+      if (settled || osrmStarted) {
+        return;
+      }
+      osrmStarted = true;
+      clearHedgeTimer();
+      callOsrm(req, osrmBaseUrl, timeoutMs, fetchImpl, osrmController.signal)
+        .then((res) => finishSuccess(res, "osrm"))
+        .catch((err) => {
+          osrmFailed = true;
+          if (!settled) {
+            logger.warn("routing_proxy_osrm_hedge_failed", {
+              mode: req.mode,
+              reason: err instanceof Error ? err.message : "unknown_error",
+            });
+            finishIfBothFailed();
+          }
+        });
+    };
+
+    // Start Valhalla immediately; hedge with OSRM after `hedgeDelayMs` or immediately on failure.
+    if (hedgeDelayMs <= 0) {
+      startOsrm();
+    } else {
+      hedgeTimer = setTimeout(() => {
+        startOsrm();
+      }, hedgeDelayMs);
+    }
+
+    callValhalla(req, valhallaBaseUrl, timeoutMs, fetchImpl, valhallaController.signal)
+      .then((res) => finishSuccess(res, "valhalla"))
+      .catch((err) => {
+        valhallaFailed = true;
+        if (!settled) {
+          logger.warn("routing_proxy_valhalla_failed_falling_back", {
+            mode: req.mode,
+            reason: err instanceof Error ? err.message : "unknown_error",
+          });
+          startOsrm();
+          finishIfBothFailed();
+        }
+      });
+  });
+}
+
 export async function handleRoutingProxy(
   req: Request,
   deps: RoutingProxyDeps,
@@ -283,20 +496,25 @@ export async function handleRoutingProxy(
     return errorJson("UNAUTHORIZED", "Missing or invalid Authorization header.");
   }
 
-  const userId = await deps.verifyUserJwt(token);
+  // Parse body in parallel with JWT verification to avoid a serial roundtrip.
+  const [userId, bodyResult] = await Promise.all([
+    deps.verifyUserJwt(token),
+    req
+      .json()
+      .then((value) => ({ ok: true as const, value }))
+      .catch(() => ({ ok: false as const })),
+  ]);
+
   if (!userId) {
     logger.warn("routing_proxy_invalid_jwt");
     return errorJson("UNAUTHORIZED", "Invalid or expired JWT.");
   }
 
-  let rawBody: unknown;
-  try {
-    rawBody = await req.json();
-  } catch {
+  if (!bodyResult.ok) {
     return errorJson("VALIDATION_ERROR", "Invalid JSON body.");
   }
 
-  const parsed = RoutingProxyRequestSchema.safeParse(rawBody);
+  const parsed = RoutingProxyRequestSchema.safeParse(bodyResult.value);
   if (!parsed.success) {
     return errorJson("VALIDATION_ERROR", "Invalid routing request payload.", {
       issues: parsed.error.issues.map((i) => ({
@@ -306,11 +524,17 @@ export async function handleRoutingProxy(
     });
   }
 
-  const rateLimit = await deps.checkRateLimit(
-    userId,
+  const cacheKey = await buildCacheKey(
     "routing",
-    ROUTING_RATE_LIMIT_PER_MIN,
+    buildRoutingCachePayload(parsed.data),
   );
+
+  // Run rate-limit check and cache lookup concurrently to save a full DB roundtrip.
+  const [rateLimit, cached] = await Promise.all([
+    deps.checkRateLimit(userId, "routing", ROUTING_RATE_LIMIT_PER_MIN),
+    deps.getCache(cacheKey),
+  ]);
+
   if (!rateLimit.allowed) {
     logger.warn("routing_proxy_rate_limited", {
       current_count: rateLimit.current_count,
@@ -324,11 +548,6 @@ export async function handleRoutingProxy(
     );
   }
 
-  const cacheKey = await buildCacheKey(
-    "routing",
-    buildRoutingCachePayload(parsed.data),
-  );
-  const cached = await deps.getCache(cacheKey);
   if (cached) {
     const cachedParsed = RoutingProxyResponseSchema.safeParse({
       ...(cached as Record<string, unknown>),
@@ -346,32 +565,55 @@ export async function handleRoutingProxy(
   const fetchImpl = deps.fetchImpl ?? fetch;
   const valhallaBaseUrl = deps.valhallaBaseUrl ?? "https://valhalla1.openstreetmap.de";
   const osrmBaseUrl = deps.osrmBaseUrl ?? "https://router.project-osrm.org";
-  const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const timeoutMs =
+    parsed.data.mode === "detour_check"
+      ? (deps.detourTimeoutMs ?? DETOUR_UPSTREAM_TIMEOUT_MS)
+      : (deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS);
 
   let result: Omit<RoutingProxyResponse, "cache_hit"> | null = null;
 
-  try {
-    result = await callValhalla(parsed.data, valhallaBaseUrl, timeoutMs, fetchImpl);
-  } catch (err) {
-    logger.warn("routing_proxy_valhalla_failed_falling_back", {
-      mode: parsed.data.mode,
-      reason: err instanceof Error ? err.message : "unknown_error",
-    });
-  }
-
-  if (!result) {
+  if (parsed.data.mode === "detour_check") {
+    const hedgeDelayMs = deps.detourHedgeDelayMs ?? DETOUR_HEDGE_DELAY_MS;
+    result = await resolveHedgedDetourRoute(
+      parsed.data,
+      valhallaBaseUrl,
+      osrmBaseUrl,
+      timeoutMs,
+      hedgeDelayMs,
+      fetchImpl,
+      logger,
+    );
+  } else {
     try {
-      result = await callOsrm(parsed.data, osrmBaseUrl, timeoutMs, fetchImpl);
+      result = await callValhalla(parsed.data, valhallaBaseUrl, timeoutMs, fetchImpl);
     } catch (err) {
-      logger.error("routing_proxy_all_upstreams_failed", {
+      logger.warn("routing_proxy_valhalla_failed_falling_back", {
         mode: parsed.data.mode,
         reason: err instanceof Error ? err.message : "unknown_error",
       });
-      return errorJson(
-        "UPSTREAM_ROUTING_ERROR",
-        "Los proveedores de rutas no están disponibles temporalmente.",
-      );
     }
+
+    if (!result) {
+      try {
+        result = await callOsrm(parsed.data, osrmBaseUrl, timeoutMs, fetchImpl);
+      } catch (err) {
+        logger.error("routing_proxy_all_upstreams_failed", {
+          mode: parsed.data.mode,
+          reason: err instanceof Error ? err.message : "unknown_error",
+        });
+      }
+    }
+  }
+
+  if (!result) {
+    logger.error("routing_proxy_all_upstreams_failed", {
+      mode: parsed.data.mode,
+      reason: "no_upstream_succeeded",
+    });
+    return errorJson(
+      "UPSTREAM_ROUTING_ERROR",
+      "Los proveedores de rutas no están disponibles temporalmente.",
+    );
   }
 
   const responsePayload = RoutingProxyResponseSchema.parse({
@@ -379,7 +621,13 @@ export async function handleRoutingProxy(
     cache_hit: false,
   });
 
-  await deps.setCache(cacheKey, "routing", responsePayload, ROUTING_CACHE_TTL_SECONDS);
+  // Do not block the HTTP response on cache persistence.
+  scheduleBackgroundTask(
+    deps.setCache(cacheKey, "routing", responsePayload, ROUTING_CACHE_TTL_SECONDS),
+    deps.runInBackground,
+    logger,
+    "routing_proxy_cache_write_failed",
+  );
 
   logger.info("routing_proxy_completed", {
     provider: responsePayload.provider,
@@ -397,52 +645,51 @@ if (import.meta.main && typeof Deno !== "undefined" && typeof Deno.serve === "fu
   const valhallaBaseUrl = Deno.env.get("VALHALLA_URL") ?? "https://valhalla1.openstreetmap.de";
   const osrmBaseUrl = Deno.env.get("OSRM_URL") ?? "https://router.project-osrm.org";
 
-  Deno.serve(async (req: Request) => {
-    const { createClient } = await import("npm:@supabase/supabase-js@^2.49.0");
-    const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
-
-    const deps: RoutingProxyDeps = {
-      valhallaBaseUrl,
-      osrmBaseUrl,
-      async verifyUserJwt(bearerToken: string): Promise<string | null> {
-        const client = createClient(supabaseUrl, supabaseAnonKey, {
-          auth: { autoRefreshToken: false, persistSession: false },
-        });
-        const { data, error } = await client.auth.getUser(bearerToken);
-        return error || !data.user ? null : data.user.id;
-      },
-      async checkRateLimit(userId, endpoint, limit) {
-        const { data, error } = await adminClient.rpc(
-          "check_and_increment_proxy_rate_limit",
-          {
-            p_user_id: userId,
-            p_endpoint: endpoint,
-            p_limit: limit,
-          },
-        );
-        if (error || !data) {
-          throw new Error("Rate limit RPC failed");
-        }
-        return data as RateLimitResult;
-      },
-      async getCache(cacheKey) {
-        const { data, error } = await adminClient.rpc("get_proxy_cache", {
-          p_cache_key: cacheKey,
-        });
-        return error ? null : (data ?? null);
-      },
-      async setCache(cacheKey, endpoint, payload, ttlSeconds) {
-        await adminClient.rpc("set_proxy_cache", {
-          p_cache_key: cacheKey,
-          p_endpoint: endpoint,
-          p_payload: payload,
-          p_ttl_seconds: ttlSeconds,
-        });
-      },
-    };
-
-    return handleRoutingProxy(req, deps);
+  // Hoist Supabase client initialization to module scope so warm isolates reuse connections.
+  const { createClient } = await import("npm:@supabase/supabase-js@^2.49.0");
+  const adminClient = createClient(supabaseUrl, supabaseServiceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
   });
+  const authClient = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
+
+  const sharedDeps: RoutingProxyDeps = {
+    valhallaBaseUrl,
+    osrmBaseUrl,
+    async verifyUserJwt(bearerToken: string): Promise<string | null> {
+      const { data, error } = await authClient.auth.getUser(bearerToken);
+      return error || !data.user ? null : data.user.id;
+    },
+    async checkRateLimit(userId, endpoint, limit) {
+      const { data, error } = await adminClient.rpc(
+        "check_and_increment_proxy_rate_limit",
+        {
+          p_user_id: userId,
+          p_endpoint: endpoint,
+          p_limit: limit,
+        },
+      );
+      if (error || !data) {
+        throw new Error("Rate limit RPC failed");
+      }
+      return data as RateLimitResult;
+    },
+    async getCache(cacheKey) {
+      const { data, error } = await adminClient.rpc("get_proxy_cache", {
+        p_cache_key: cacheKey,
+      });
+      return error ? null : (data ?? null);
+    },
+    async setCache(cacheKey, endpoint, payload, ttlSeconds) {
+      await adminClient.rpc("set_proxy_cache", {
+        p_cache_key: cacheKey,
+        p_endpoint: endpoint,
+        p_payload: payload,
+        p_ttl_seconds: ttlSeconds,
+      });
+    },
+  };
+
+  Deno.serve((req: Request) => handleRoutingProxy(req, sharedDeps));
 }

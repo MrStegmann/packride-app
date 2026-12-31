@@ -414,8 +414,9 @@ export function DrivingScreen({
         const nextPos: LatLng = { lat: selfLat, lng: selfLng };
         const prevPos = lastTrimmedPosRef.current;
         if (
-          !prevPos ||
-          haversineDistanceMeters(prevPos, nextPos) >= ROUTE_TRIM_MIN_MOVE_M
+          !selfFeature.properties.isOffRoute &&
+          (!prevPos ||
+            haversineDistanceMeters(prevPos, nextPos) >= ROUTE_TRIM_MIN_MOVE_M)
         ) {
           lastTrimmedPosRef.current = nextPos;
           setSelfPosition(nextPos);

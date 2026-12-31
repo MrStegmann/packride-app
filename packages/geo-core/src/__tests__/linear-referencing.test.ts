@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  angularDifferenceDeg,
   computeBearingDeg,
   computeCumulativeDistances,
+  evaluateOffRoute,
   haversineDistanceMeters,
   pointAtDistanceOnPolyline,
   projectPointOntoPolyline,
@@ -95,5 +97,66 @@ describe("linear-referencing", () => {
     expect(slicePolylineFromPoint(midpoint, [straightNorth[0]!]).remainingPoints).toEqual([
       straightNorth[0],
     ]);
+  });
+
+  it("computes minimal angular difference across 0/360 wraparound", () => {
+    expect(angularDifferenceDeg(350, 10)).toBeCloseTo(20, 5);
+    expect(angularDifferenceDeg(10, 350)).toBeCloseTo(20, 5);
+    expect(angularDifferenceDeg(0, 180)).toBeCloseTo(180, 5);
+    expect(angularDifferenceDeg(90, 90)).toBe(0);
+  });
+
+  it("detects parallel road deviations across a river and heading divergence", () => {
+    // 32 m off route (parallel road across a narrow river): flagged under 25 m default
+    const parallel = evaluateOffRoute({
+      lateralDistanceM: 32,
+      routeHeadingDeg: 0,
+      headingDeg: 2,
+      speedKmh: 60,
+      accuracyM: 6,
+    });
+    expect(parallel.isOffRoute).toBe(true);
+    expect(parallel.isHardOffRoute).toBe(false);
+    expect(parallel.reason).toBe("distance");
+    expect(parallel.effectiveThresholdM).toBe(25);
+
+    // Opposite carriageway 16 m away while moving: flagged via heading divergence
+    const opposite = evaluateOffRoute({
+      lateralDistanceM: 16,
+      routeHeadingDeg: 0,
+      headingDeg: 175,
+      speedKmh: 45,
+      accuracyM: 5,
+    });
+    expect(opposite.isOffRoute).toBe(true);
+    expect(opposite.reason).toBe("heading");
+    expect(opposite.headingDiffDeg).toBeCloseTo(175, 1);
+
+    // Same heading, slight GPS drift (10 m): stays on route
+    const onRoute = evaluateOffRoute({
+      lateralDistanceM: 10,
+      routeHeadingDeg: 0,
+      headingDeg: 8,
+      speedKmh: 60,
+      accuracyM: 6,
+    });
+    expect(onRoute.isOffRoute).toBe(false);
+    expect(onRoute.reason).toBe("on_route");
+
+    // Degraded GPS accuracy (35 m) widens effective threshold safely (capped at 50 m)
+    const noisy = evaluateOffRoute({
+      lateralDistanceM: 35,
+      routeHeadingDeg: 0,
+      headingDeg: 2,
+      speedKmh: 50,
+      accuracyM: 35,
+    });
+    expect(noisy.isOffRoute).toBe(false);
+    expect(noisy.effectiveThresholdM).toBeCloseTo(42, 5);
+
+    // Severe deviation (90 m) is flagged as hard off-route for immediate reroute
+    const hard = evaluateOffRoute({ lateralDistanceM: 90 });
+    expect(hard.isOffRoute).toBe(true);
+    expect(hard.isHardOffRoute).toBe(true);
   });
 });

@@ -1,17 +1,27 @@
 import {
   computeCumulativeDistances,
+  evaluateOffRoute,
+  OFF_ROUTE_DEFAULTS,
   projectPointOntoPolyline,
   type LatLng,
 } from "@packride/geo-core";
 import { TELEMETRY_DEFAULTS, type RoutePoint } from "@packride/shared-types";
 
 export const DEFAULT_REROUTE_COOLDOWN_MS = 10_000;
+export const DEFAULT_MIN_CONSECUTIVE_OFF_ROUTE = 2;
+
+export interface GpsLocationMeta {
+  headingDeg?: number | null;
+  speedKmh?: number | null;
+  accuracyM?: number | null;
+}
 
 export interface LiveRouteRerouterOptions {
   offRouteThresholdM?: number;
   cooldownMs?: number;
+  minConsecutiveOffRoute?: number;
   now?: () => number;
-  onReroute: (origin: RoutePoint) => Promise<boolean>;
+  onReroute: (origin: RoutePoint, meta?: GpsLocationMeta) => Promise<boolean>;
   onReroutingChange?: (isRerouting: boolean) => void;
 }
 
@@ -24,8 +34,12 @@ export interface LiveRouteRerouterOptions {
 export class LiveRouteRerouter {
   private readonly offRouteThresholdM: number;
   private readonly cooldownMs: number;
+  private readonly minConsecutiveOffRoute: number;
   private readonly now: () => number;
-  private readonly onReroute: (origin: RoutePoint) => Promise<boolean>;
+  private readonly onReroute: (
+    origin: RoutePoint,
+    meta?: GpsLocationMeta,
+  ) => Promise<boolean>;
   private readonly onReroutingChange?: (isRerouting: boolean) => void;
 
   private destinationKey: string | null = null;
@@ -34,12 +48,17 @@ export class LiveRouteRerouter {
   private cumulativeDistances: number[] = [];
   private inFlight = false;
   private lastAttemptAtMs = 0;
+  private consecutiveOffRouteCount = 0;
   private version = 0;
 
   constructor(options: LiveRouteRerouterOptions) {
     this.offRouteThresholdM =
       options.offRouteThresholdM ?? TELEMETRY_DEFAULTS.offRouteThresholdM;
     this.cooldownMs = options.cooldownMs ?? DEFAULT_REROUTE_COOLDOWN_MS;
+    this.minConsecutiveOffRoute = Math.max(
+      1,
+      options.minConsecutiveOffRoute ?? DEFAULT_MIN_CONSECUTIVE_OFF_ROUTE,
+    );
     this.now = options.now ?? (() => Date.now());
     this.onReroute = options.onReroute;
     this.onReroutingChange = options.onReroutingChange;
@@ -59,11 +78,13 @@ export class LiveRouteRerouter {
       this.hasDestination = input.destination !== null;
       this.version += 1;
       this.lastAttemptAtMs = 0;
+      this.consecutiveOffRouteCount = 0;
     }
 
     if (input.polyline !== this.routePolyline) {
       this.routePolyline = input.polyline;
       this.cumulativeDistances = computeCumulativeDistances(input.polyline);
+      this.consecutiveOffRouteCount = 0;
     }
   }
 
@@ -73,6 +94,7 @@ export class LiveRouteRerouter {
     this.routePolyline = [];
     this.cumulativeDistances = [];
     this.lastAttemptAtMs = 0;
+    this.consecutiveOffRouteCount = 0;
     this.version += 1;
     if (this.inFlight) {
       this.inFlight = false;
@@ -88,11 +110,17 @@ export class LiveRouteRerouter {
    * Evaluates a live GPS fix against the active polyline.
    * Triggers a recalculation from `point` to the fixed destination whenever:
    * - there is a destination and no active polyline yet, OR
-   * - the lateral distance from the active polyline exceeds `offRouteThresholdM`.
+   * - the driver is hard off-route (far lateral deviation), OR
+   * - the driver stays off-route (distance or heading divergence) for
+   *   `minConsecutiveOffRoute` consecutive fixes.
    *
    * Respects an in-flight guard and a cooldown window so GPS ticks never spam the proxy.
    */
-  public async handleGpsLocation(point: LatLng, timestampMs?: number): Promise<boolean> {
+  public async handleGpsLocation(
+    point: LatLng,
+    timestampMs?: number,
+    meta?: GpsLocationMeta,
+  ): Promise<boolean> {
     if (!this.hasDestination || this.inFlight) {
       return false;
     }
@@ -112,30 +140,69 @@ export class LiveRouteRerouter {
       return false;
     }
 
-    const lateralDistanceM =
-      this.routePolyline.length >= 2
-        ? projectPointOntoPolyline(
-            point,
-            this.routePolyline,
-            this.cumulativeDistances,
-          ).lateralDistanceM
-        : Number.POSITIVE_INFINITY;
+    let shouldReroute = false;
+    if (this.routePolyline.length < 2) {
+      shouldReroute = true;
+    } else {
+      const projection = projectPointOntoPolyline(
+        point,
+        this.routePolyline,
+        this.cumulativeDistances,
+      );
+      const evaluation = evaluateOffRoute({
+        lateralDistanceM: projection.lateralDistanceM,
+        routeHeadingDeg: projection.headingDeg,
+        headingDeg: meta?.headingDeg,
+        speedKmh: meta?.speedKmh,
+        accuracyM: meta?.accuracyM,
+        baseThresholdM: this.offRouteThresholdM,
+      });
 
-    if (lateralDistanceM <= this.offRouteThresholdM) {
+      if (!evaluation.isOffRoute) {
+        this.consecutiveOffRouteCount = 0;
+        return false;
+      }
+
+      this.consecutiveOffRouteCount += 1;
+      shouldReroute =
+        evaluation.isHardOffRoute ||
+        this.consecutiveOffRouteCount >= this.minConsecutiveOffRoute;
+    }
+
+    if (!shouldReroute) {
       return false;
     }
 
     const requestVersion = this.version;
     this.inFlight = true;
     this.lastAttemptAtMs = nowMs;
+    this.consecutiveOffRouteCount = 0;
     this.onReroutingChange?.(true);
 
+    const hasReliableHeading =
+      typeof meta?.headingDeg === "number" &&
+      Number.isFinite(meta.headingDeg) &&
+      meta.headingDeg >= 0 &&
+      (typeof meta.speedKmh !== "number" ||
+        !Number.isFinite(meta.speedKmh) ||
+        meta.speedKmh >= OFF_ROUTE_DEFAULTS.minSpeedForHeadingKmh);
+    const originMeta: GpsLocationMeta | undefined = hasReliableHeading
+      ? {
+          headingDeg: ((meta!.headingDeg! % 360) + 360) % 360,
+          speedKmh: meta?.speedKmh,
+          accuracyM: meta?.accuracyM,
+        }
+      : undefined;
+
     try {
-      const ok = await this.onReroute({
+      const originPoint: RoutePoint = {
         lat: point.lat,
         lng: point.lng,
         label: "Mi ubicación actual",
-      });
+      };
+      const ok = originMeta
+        ? await this.onReroute(originPoint, originMeta)
+        : await this.onReroute(originPoint);
       if (requestVersion !== this.version) {
         return false;
       }

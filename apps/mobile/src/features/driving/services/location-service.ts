@@ -3,6 +3,7 @@ import {
   computeAdaptiveGpsIntervalMs,
   computeCumulativeDistances,
   createInitialDrivingHysteresisState,
+  evaluateOffRoute,
   getSpeedLimitFallbackKmh,
   haversineDistanceMeters,
   isSpeeding,
@@ -29,9 +30,13 @@ export interface LocationSampleMeta {
   roadClass?: RoadClass | null;
 }
 
+export interface LocationFrameMeta {
+  accuracyM?: number | null;
+}
+
 export interface LocationServiceCallbacks {
   onFrame: (frame: TelemetryFrameDTO) => void;
-  onLocalFrame?: (frame: TelemetryFrameDTO) => void;
+  onLocalFrame?: (frame: TelemetryFrameDTO, meta?: LocationFrameMeta) => void;
   onHudUpdate: (hud: {
     isDriving: boolean;
     samplingIntervalMs: AdaptiveSamplingIntervalMs;
@@ -423,7 +428,21 @@ export class LocationService {
     });
     this.currentIntervalMs = nextInterval;
 
-    const isOffRoute = projection.lateralDistanceM > TELEMETRY_DEFAULTS.offRouteThresholdM;
+    const rawAccuracyM = location?.coords?.accuracy;
+    const accuracyM =
+      typeof rawAccuracyM === "number" && Number.isFinite(rawAccuracyM) && rawAccuracyM > 0
+        ? rawAccuracyM
+        : null;
+
+    const offRouteEval = evaluateOffRoute({
+      lateralDistanceM: projection.lateralDistanceM,
+      routeHeadingDeg: projection.headingDeg,
+      headingDeg: this.smoothedGnss.headingDeg,
+      speedKmh: this.smoothedGnss.speedKmh,
+      accuracyM,
+      baseThresholdM: TELEMETRY_DEFAULTS.offRouteThresholdM,
+    });
+    const isOffRoute = offRouteEval.isOffRoute;
     this.seq += 1;
     const frame: TelemetryFrameDTO = {
       member_id: this.memberId,
@@ -440,7 +459,7 @@ export class LocationService {
       ts: new Date(nowMs).toISOString(),
     };
 
-    this.callbacks.onLocalFrame?.(frame);
+    this.callbacks.onLocalFrame?.(frame, { accuracyM });
 
     const stateChanged =
       this.lastBroadcastDriving !== this.hysteresisState.isDriving ||

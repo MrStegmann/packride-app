@@ -124,4 +124,55 @@ describe("LocalRepository transaction serialization", () => {
 
     expect(getMaxConcurrentTx()).toBe(1);
   });
+
+  it("never interleaves standalone reads or writes with an active transaction", async () => {
+    let inTransaction = false;
+    let interleavedError: Error | null = null;
+
+    const assertNoInterleave = (label: string) => {
+      if (inTransaction && !interleavedError) {
+        interleavedError = new Error(`database is locked during ${label}`);
+      }
+    };
+
+    const executor: SqliteExecutor = {
+      async execAsync(sql) {
+        await Promise.resolve();
+        if (sql === "BEGIN") inTransaction = true;
+        if (sql === "COMMIT" || sql === "ROLLBACK") inTransaction = false;
+      },
+      async runAsync(sql) {
+        if (!inTransaction && sql.includes("INSERT INTO group_members_cache")) {
+          assertNoInterleave("upsertCachedLobbyMember");
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      },
+      async getAllAsync<T>(sql: string) {
+        assertNoInterleave(`getAllAsync(${sql})`);
+        return [] as T[];
+      },
+      async getFirstAsync<T>() {
+        assertNoInterleave("getFirstAsync");
+        return null as T | null;
+      },
+      async withTransactionAsync(task) {
+        inTransaction = true;
+        try {
+          await task();
+        } finally {
+          inTransaction = false;
+        }
+      },
+    };
+
+    const repo = new LocalRepository(executor);
+    await Promise.all([
+      repo.replaceGroupSnapshot(SAMPLE_GROUP, [SAMPLE_MEMBER]),
+      repo.listCachedLobbyMembers(SAMPLE_GROUP.id),
+      repo.upsertCachedLobbyMember(SAMPLE_MEMBER),
+      repo.listCachedGroups(),
+    ]);
+
+    expect(interleavedError).toBeNull();
+  });
 });
