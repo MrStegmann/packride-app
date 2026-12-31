@@ -497,7 +497,6 @@ export default function App() {
             void useGroupStore.getState().loadGroups(isOnline);
           });
           useDrivingStore.getState().endTrip();
-          setScreen({ name: "lobby", groupId: screen.groupId });
         }}
       />
     );
@@ -549,11 +548,18 @@ export default function App() {
           setScreen({ name: "lobby", groupId: screen.groupId });
         }}
         onEndTrip={() => {
+          const member = useGroupStore
+            .getState()
+            .lobbyMembers.find((m) => m.user_id === currentUserId);
           void useRouteStore.getState().endTrip().finally(() => {
             void useGroupStore.getState().loadGroups(isOnline);
           });
           useDrivingStore.getState().endTrip();
-          setScreen({ name: "lobby", groupId: screen.groupId });
+          setScreen({
+            name: "map",
+            groupId: screen.groupId,
+            userMarkerColor: member?.marker_color ?? null,
+          });
         }}
       />
     );

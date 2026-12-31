@@ -435,17 +435,6 @@ export function RoutePlanningScreen({
                 }}
               />
             </View>
-
-            {isLeader && status === "driving" && onEndTrip ? (
-              <Pressable
-                style={styles.stopTripBtn}
-                onPress={onEndTrip}
-                accessibilityRole="button"
-                accessibilityLabel="Finalizar viaje"
-              >
-                <Text style={styles.stopTripBtnText}>✕</Text>
-              </Pressable>
-            ) : null}
           </>
         )}
       </View>
@@ -561,6 +550,17 @@ export function RoutePlanningScreen({
                 }
               });
           }}
+          onCancelRoute={
+            isLeader && (status === "driving" || Boolean(origin || destination || distanceM !== null))
+              ? () => {
+                  setSelectedPlace(null);
+                  setIsPickingOrigin(false);
+                  setLocationError(null);
+                  setMenuPoint(null);
+                  onEndTrip?.();
+                }
+              : undefined
+          }
         />
       </View>
 
@@ -615,25 +615,6 @@ const styles = StyleSheet.create({
   },
   searchWrapper: {
     flex: 1,
-  },
-  stopTripBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    backgroundColor: "#dc2626",
-    alignItems: "center",
-    justifyContent: "center",
-    shadowColor: "#000000",
-    shadowOpacity: 0.2,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 5,
-  },
-  stopTripBtnText: {
-    color: "#ffffff",
-    fontSize: 18,
-    fontWeight: "700",
-    lineHeight: 20,
   },
   directionsCard: {
     flex: 1,

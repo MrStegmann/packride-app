@@ -379,16 +379,6 @@ export function DrivingScreen({
                 isChannelConnected ? styles.connectionOnline : styles.connectionOffline,
               ]}
             />
-            {onEndTrip ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Finalizar viaje"
-                style={styles.stopTripButton}
-                onPress={onEndTrip}
-              >
-                <Text style={styles.stopTripButtonText}>✕</Text>
-              </Pressable>
-            ) : null}
           </View>
         </View>
 
@@ -467,6 +457,16 @@ export function DrivingScreen({
                 <Text style={styles.recenterButtonText}>Recentrar</Text>
               </Pressable>
             )}
+            {isLeader && onEndTrip ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel="Detener ruta actual"
+                style={styles.stopTripButton}
+                onPress={onEndTrip}
+              >
+                <Text style={styles.stopTripButtonText}>✕</Text>
+              </Pressable>
+            ) : null}
           </View>
         </View>
       </View>

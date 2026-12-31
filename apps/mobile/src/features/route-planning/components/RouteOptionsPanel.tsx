@@ -47,6 +47,7 @@ export interface RouteOptionsPanelProps {
   onMoveWaypoint(fromIndex: number, toIndex: number): void;
   onRemoveWaypoint(waypointId: string): void;
   onStartTrip(): void;
+  onCancelRoute?(): void;
 }
 
 const EXCLUSION_LABELS: Record<ExclusionKey, string> = {
@@ -86,6 +87,7 @@ export function RouteOptionsPanel({
   onMoveWaypoint,
   onRemoveWaypoint,
   onStartTrip,
+  onCancelRoute,
 }: RouteOptionsPanelProps) {
   const [showExclusions, setShowExclusions] = useState(false);
   const showDegradedBanner = degraded || unappliedExclusions.length > 0;
@@ -137,26 +139,38 @@ export function RouteOptionsPanel({
           </Text>
         </View>
         {canEdit && isEditableStatus ? (
-          <Pressable
-            style={[
-              styles.gearBtn,
-              (showExclusions || activeExclusionCount > 0) && styles.gearBtnActive,
-            ]}
-            onPress={() => setShowExclusions((prev) => !prev)}
-            accessibilityRole="button"
-            accessibilityLabel="Opciones de ruta"
-            accessibilityState={{ expanded: showExclusions }}
-          >
-            <GearIcon
-              color={showExclusions || activeExclusionCount > 0 ? "#1d4ed8" : "#374151"}
-              size={20}
-            />
-            {activeExclusionCount > 0 ? (
-              <View style={styles.gearBadge}>
-                <Text style={styles.gearBadgeText}>{activeExclusionCount}</Text>
-              </View>
+          <View style={styles.metricActions}>
+            <Pressable
+              style={[
+                styles.gearBtn,
+                (showExclusions || activeExclusionCount > 0) && styles.gearBtnActive,
+              ]}
+              onPress={() => setShowExclusions((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel="Opciones de ruta"
+              accessibilityState={{ expanded: showExclusions }}
+            >
+              <GearIcon
+                color={showExclusions || activeExclusionCount > 0 ? "#1d4ed8" : "#374151"}
+                size={20}
+              />
+              {activeExclusionCount > 0 ? (
+                <View style={styles.gearBadge}>
+                  <Text style={styles.gearBadgeText}>{activeExclusionCount}</Text>
+                </View>
+              ) : null}
+            </Pressable>
+            {onCancelRoute ? (
+              <Pressable
+                style={styles.cancelRouteBtn}
+                onPress={onCancelRoute}
+                accessibilityRole="button"
+                accessibilityLabel="Detener ruta actual"
+              >
+                <Text style={styles.cancelRouteBtnText}>✕</Text>
+              </Pressable>
             ) : null}
-          </Pressable>
+          </View>
         ) : null}
       </View>
 
@@ -285,6 +299,25 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     alignItems: "center",
     gap: 8,
+  },
+  metricActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  cancelRouteBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    backgroundColor: "#dc2626",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cancelRouteBtnText: {
+    color: "#ffffff",
+    fontSize: 18,
+    fontWeight: "700",
+    lineHeight: 20,
   },
   gearBtn: {
     width: 40,
