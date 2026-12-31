@@ -43,7 +43,6 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 };
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
-const CENTERED_TOLERANCE_M = 80;
 const ROUTE_TRIM_MIN_MOVE_M = 5;
 const FOLLOW_CAMERA_PADDING = {
   paddingTop: 220,
@@ -74,16 +73,6 @@ function isGenuineUserGesture(
   return Boolean(properties?.isUserInteraction && !properties?.animated);
 }
 
-function distanceBetweenCoordsM(
-  a: readonly [number, number],
-  b: readonly [number, number],
-): number {
-  const latMidRad = (((a[1] + b[1]) / 2) * Math.PI) / 180;
-  const dLatM = (b[1] - a[1]) * 111_320;
-  const dLngM = (b[0] - a[0]) * 111_320 * Math.cos(latMidRad);
-  return Math.hypot(dLatM, dLngM);
-}
-
 function hasCameraTargetChanged(
   prev: { lat: number; lng: number; heading: number; zoom: number } | null,
   next: { lat: number; lng: number; heading: number; zoom: number },
@@ -102,8 +91,8 @@ function hasCameraTargetChanged(
  * Live 3D driving view (`P-06`) decoupled from high-frequency React re-renders (`CONST-ARCH-002`).
  * - Heading-up 3D camera (`pitch = 50°`) with self positioned in the lower third (`paddingTop`).
  * - Automatic zoom adjusted by speed.
- * - Manual pan/rotate switches `cameraMode` to `"free"` (auto-return after 10 s only while moving).
- * - Recenter button is always visible and reflects whether the camera is following GPS or free.
+ * - Manual pan/rotate switches `cameraMode` to `"free"` (auto-return after 5 s of inactivity only when speed > 15 km/h).
+ * - Recenter button is always visible: green when following GPS, muted/off when camera was moved away.
  * - Three ordered ShapeSources/SymbolLayers: peers (bottom, configurable opacity) -> leader (mid, halo) -> self (top, 100%).
  * - "Volver al Lobby" never stops `LocationService` or `TelemetryChannel`.
  */
@@ -122,7 +111,6 @@ export function DrivingScreen({
 }: DrivingScreenProps) {
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
-  const [isPointerCentered, setIsPointerCentered] = useState(true);
   const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
   const [cameraTarget, setCameraTarget] = useState<{
     centerCoordinate: [number, number];
@@ -139,7 +127,6 @@ export function DrivingScreen({
   const isMapReadyRef = useRef(false);
   const cameraSeqRef = useRef(0);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
-  const lastRegionCenterRef = useRef<[number, number] | null>(null);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const lastTrimmedPosRef = useRef<LatLng | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
@@ -152,7 +139,6 @@ export function DrivingScreen({
 
   // Low-frequency HUD state from Zustand
   const cameraMode = useDrivingStore((s) => s.cameraMode);
-  const isDriving = useDrivingStore((s) => s.isDriving);
   const currentSpeedKmh = useDrivingStore((s) => s.currentSpeedKmh);
   const speedLimitKmh = useDrivingStore((s) => s.speedLimitKmh);
   const isSpeeding = useDrivingStore((s) => s.isSpeeding);
@@ -283,10 +269,16 @@ export function DrivingScreen({
     );
   }, [applyCameraTarget, clearRecenterTimer, moveCameraToSelf, routePolyline, setCameraMode, useDrivingStore]);
 
+  const isMovingAboveRecenterThreshold =
+    currentSpeedKmh > TELEMETRY_DEFAULTS.drivingStartSpeedKmh;
+
   const scheduleAutoRecenter = useCallback(() => {
     clearRecenterTimer();
     const state = useDrivingStore.getState();
-    if (!state.isDriving || state.gpsPermissionStatus === "denied") {
+    if (
+      state.currentSpeedKmh <= TELEMETRY_DEFAULTS.drivingStartSpeedKmh ||
+      state.gpsPermissionStatus === "denied"
+    ) {
       return;
     }
     recenterTimerRef.current = setTimeout(() => {
@@ -294,7 +286,7 @@ export function DrivingScreen({
       const latestState = useDrivingStore.getState();
       if (
         latestState.cameraMode === "free" &&
-        latestState.isDriving &&
+        latestState.currentSpeedKmh > TELEMETRY_DEFAULTS.drivingStartSpeedKmh &&
         latestState.gpsPermissionStatus !== "denied"
       ) {
         recenterCamera();
@@ -312,12 +304,22 @@ export function DrivingScreen({
   }, [scheduleAutoRecenter, setCameraMode, useDrivingStore]);
 
   useEffect(() => {
-    if (cameraMode === "free" && isDriving && gpsPermissionStatus !== "denied") {
+    if (
+      cameraMode === "free" &&
+      isMovingAboveRecenterThreshold &&
+      gpsPermissionStatus !== "denied"
+    ) {
       scheduleAutoRecenter();
       return;
     }
     clearRecenterTimer();
-  }, [cameraMode, isDriving, gpsPermissionStatus, scheduleAutoRecenter, clearRecenterTimer]);
+  }, [
+    cameraMode,
+    isMovingAboveRecenterThreshold,
+    gpsPermissionStatus,
+    scheduleAutoRecenter,
+    clearRecenterTimer,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -422,13 +424,6 @@ export function DrivingScreen({
           setSelfPosition(nextPos);
         }
       }
-      const regionCenter = lastRegionCenterRef.current;
-      if (selfFeature && regionCenter) {
-        const centered =
-          distanceBetweenCoordsM(regionCenter, selfFeature.geometry.coordinates) <=
-          CENTERED_TOLERANCE_M;
-        setIsPointerCentered((prev) => (prev === centered ? prev : centered));
-      }
       const state = useDrivingStore.getState();
       if (
         selfFeature &&
@@ -451,7 +446,7 @@ export function DrivingScreen({
   }, [controller, moveCameraToSelf, useDrivingStore]);
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
-  const isCentered = !isPlanningFallback && cameraMode === "follow" && isPointerCentered;
+  const isCentered = !isPlanningFallback && cameraMode === "follow";
 
   return (
     <View style={styles.container}>
@@ -476,18 +471,6 @@ export function DrivingScreen({
           }
         }}
         onRegionDidChange={(feature) => {
-          const coords = feature?.geometry?.coordinates;
-          if (Array.isArray(coords) && coords.length >= 2) {
-            const center: [number, number] = [coords[0]!, coords[1]!];
-            lastRegionCenterRef.current = center;
-            const selfFeature = latestSelfFeatureRef.current;
-            if (selfFeature) {
-              const centered =
-                distanceBetweenCoordsM(center, selfFeature.geometry.coordinates) <=
-                CENTERED_TOLERANCE_M;
-              setIsPointerCentered((prev) => (prev === centered ? prev : centered));
-            }
-          }
           if (isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
@@ -1021,12 +1004,12 @@ const styles = StyleSheet.create({
     elevation: 6,
   },
   recenterButtonFollowing: {
-    backgroundColor: "rgba(15, 23, 42, 0.9)",
-    borderColor: "#38BDF8",
+    backgroundColor: "rgba(20, 83, 45, 0.92)",
+    borderColor: "#22C55E",
   },
   recenterButtonFree: {
-    backgroundColor: "#2563EB",
-    borderColor: "#93C5FD",
+    backgroundColor: "rgba(30, 41, 59, 0.85)",
+    borderColor: "rgba(148, 163, 184, 0.45)",
   },
   recenterButtonDisabled: {
     backgroundColor: "rgba(30, 41, 59, 0.78)",
@@ -1038,10 +1021,10 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   recenterDotFollowing: {
-    backgroundColor: "#38BDF8",
+    backgroundColor: "#4ADE80",
   },
   recenterDotFree: {
-    backgroundColor: "#FFFFFF",
+    backgroundColor: "#64748B",
   },
   recenterDotDisabled: {
     backgroundColor: "#94A3B8",
@@ -1051,10 +1034,10 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   recenterButtonTextFollowing: {
-    color: "#E0F2FE",
+    color: "#DCFCE7",
   },
   recenterButtonTextFree: {
-    color: "#FFFFFF",
+    color: "#CBD5E1",
   },
   recenterButtonTextDisabled: {
     color: "#94A3B8",

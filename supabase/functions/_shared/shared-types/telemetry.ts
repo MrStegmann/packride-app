@@ -13,7 +13,7 @@ export const TELEMETRY_DEFAULTS = {
   drivingStopSpeedKmh: 5,
   drivingStopHoldMs: 10_000,
   cameraPitchDeg: 50,
-  cameraRecenterTimeoutMs: 10_000,
+  cameraRecenterTimeoutMs: 5_000,
   deadReckoningStartMs: 15_000,
   deadReckoningMaxMs: 120_000,
   deadReckoningRecoveryMs: 1_200,
