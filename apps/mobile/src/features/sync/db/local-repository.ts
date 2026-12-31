@@ -190,9 +190,25 @@ function mapGroupLobbyMember(row: RawGroupMemberRow): GroupLobbyMemberDTO {
 
 export class LocalRepository {
   private readonly db: SqliteExecutor;
+  private txQueue: Promise<void> = Promise.resolve();
 
   constructor(db: SqliteExecutor) {
     this.db = db;
+  }
+
+  /**
+   * Serializes SQLite transactions on the single connection so concurrent calls
+   * (e.g. `loadGroups` + `refreshLobby` + realtime events) cannot interleave
+   * `BEGIN` / `COMMIT` / `ROLLBACK` in `expo-sqlite`'s `withTransactionAsync`.
+   */
+  private runInTransaction(task: () => Promise<void>): Promise<void> {
+    const execute = () => this.db.withTransactionAsync(task);
+    const next = this.txQueue.then(execute, execute);
+    this.txQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
   }
 
   async initialize(): Promise<void> {
@@ -276,7 +292,7 @@ export class LocalRepository {
   }
 
   async replaceVehicles(vehicles: VehicleProfileDTO[]): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM vehicles");
       for (const vehicle of vehicles) {
         await this.upsertVehicle(vehicle);
@@ -321,7 +337,7 @@ export class LocalRepository {
   }
 
   async replaceTripLogs(logs: TripLogDTO[]): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM trip_logs");
       for (const log of logs) {
         await this.upsertTripLog(log);
@@ -336,7 +352,7 @@ export class LocalRepository {
    * mode (`owner_id IS NULL` / `user_id IS NULL`) without duplicating or overwriting.
    */
   async backfillOwnerId(uid: string): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync(
         "UPDATE vehicles SET owner_id = ? WHERE owner_id IS NULL",
         [uid],
@@ -405,7 +421,7 @@ export class LocalRepository {
   }
 
   async clearPersonalData(): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM outbox");
       await this.db.runAsync("DELETE FROM group_members_cache");
       await this.db.runAsync("DELETE FROM groups_cache");
@@ -452,7 +468,7 @@ export class LocalRepository {
   }
 
   async replaceCachedGroups(groups: GroupDTO[]): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM groups_cache");
       for (const group of groups) {
         await this.upsertCachedGroup(group);
@@ -461,7 +477,7 @@ export class LocalRepository {
   }
 
   async removeCachedGroup(groupId: string): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [groupId]);
       await this.db.runAsync("DELETE FROM groups_cache WHERE id = ?", [groupId]);
     });
@@ -519,7 +535,7 @@ export class LocalRepository {
   }
 
   async replaceGroupSnapshot(group: GroupDTO, members: GroupLobbyMemberDTO[]): Promise<void> {
-    await this.db.withTransactionAsync(async () => {
+    await this.runInTransaction(async () => {
       await this.upsertCachedGroup(group);
       await this.db.runAsync("DELETE FROM group_members_cache WHERE group_id = ?", [group.id]);
       for (const member of members) {

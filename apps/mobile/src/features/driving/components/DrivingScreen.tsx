@@ -49,10 +49,37 @@ function computeAutoZoomForSpeed(speedKmh: number): number {
 }
 
 /**
+ * Distinguishes real user map gestures from programmatic `setCamera` animations.
+ * On Android `@maplibre/maplibre-react-native` v10.x, `CameraChangeTracker.isUserInteraction()`
+ * returns `true` for both `USER_GESTURE (1)` and `DEVELOPER_ANIMATION (2)`.
+ * Programmatic animations (`easeTo`/`flyTo`) have `animated: true`, while user drags have `animated: false`.
+ */
+function isGenuineUserGesture(
+  properties?: { isUserInteraction?: boolean; animated?: boolean } | null,
+): boolean {
+  return Boolean(properties?.isUserInteraction && !properties?.animated);
+}
+
+function hasCameraTargetChanged(
+  prev: { lat: number; lng: number; heading: number; zoom: number } | null,
+  next: { lat: number; lng: number; heading: number; zoom: number },
+): boolean {
+  if (!prev) {
+    return true;
+  }
+  const latDiff = Math.abs(next.lat - prev.lat);
+  const lngDiff = Math.abs(next.lng - prev.lng);
+  const zoomDiff = Math.abs(next.zoom - prev.zoom);
+  const headingDiff = Math.abs((((next.heading - prev.heading + 540) % 360) + 360) % 360 - 180);
+  return latDiff > 1e-6 || lngDiff > 1e-6 || zoomDiff >= 0.05 || headingDiff >= 2;
+}
+
+/**
  * Live 3D driving view (`P-06`) decoupled from high-frequency React re-renders (`CONST-ARCH-002`).
  * - Heading-up 3D camera (`pitch = 50°`) with self positioned in the lower third (`paddingTop`).
  * - Automatic zoom adjusted by speed.
- * - Manual pan/rotate switches `cameraMode` to `"free"`, showing "Recentrar" (auto-return after 10 s only while moving).
+ * - Manual pan/rotate switches `cameraMode` to `"free"` (auto-return after 10 s only while moving).
+ * - Recenter button is always visible and reflects whether the camera is following GPS or free.
  * - Three ordered ShapeSources/SymbolLayers: peers (bottom, configurable opacity) -> leader (mid, halo) -> self (top, 100%).
  * - "Volver al Lobby" never stops `LocationService` or `TelemetryChannel`.
  */
@@ -77,6 +104,12 @@ export function DrivingScreen({
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
+  const lastCameraTargetRef = useRef<{
+    lat: number;
+    lng: number;
+    heading: number;
+    zoom: number;
+  } | null>(null);
 
   // Low-frequency HUD state from Zustand
   const cameraMode = useDrivingStore((s) => s.cameraMode);
@@ -109,14 +142,24 @@ export function DrivingScreen({
   }, []);
 
   const moveCameraToSelf = useCallback(
-    (selfFeature: TelemetryFeatureCollection["features"][number]) => {
+    (selfFeature: TelemetryFeatureCollection["features"][number], force = false) => {
       const state = useDrivingStore.getState();
       const [lng, lat] = selfFeature.geometry.coordinates;
+      const nextTarget = {
+        lat,
+        lng,
+        heading: selfFeature.properties.headingDeg,
+        zoom: computeAutoZoomForSpeed(state.currentSpeedKmh),
+      };
+      if (!force && !hasCameraTargetChanged(lastCameraTargetRef.current, nextTarget)) {
+        return;
+      }
+      lastCameraTargetRef.current = nextTarget;
       cameraRef.current?.setCamera({
         centerCoordinate: [lng, lat],
-        heading: selfFeature.properties.headingDeg,
+        heading: nextTarget.heading,
         pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-        zoomLevel: computeAutoZoomForSpeed(state.currentSpeedKmh),
+        zoomLevel: nextTarget.zoom,
         padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
         animationDuration: 350,
         animationMode: "easeTo",
@@ -135,12 +178,18 @@ export function DrivingScreen({
 
     const selfFeature = latestSelfFeatureRef.current;
     if (selfFeature) {
-      moveCameraToSelf(selfFeature);
+      moveCameraToSelf(selfFeature, true);
       return;
     }
 
     const deviceCoord = deviceCoordRef.current;
     if (deviceCoord) {
+      lastCameraTargetRef.current = {
+        lat: deviceCoord[1],
+        lng: deviceCoord[0],
+        heading: 0,
+        zoom: 16,
+      };
       cameraRef.current?.setCamera({
         centerCoordinate: deviceCoord,
         heading: 0,
@@ -156,6 +205,12 @@ export function DrivingScreen({
     const fallbackCoord: [number, number] = routePolyline[0]
       ? [routePolyline[0].lng, routePolyline[0].lat]
       : DEFAULT_CENTER;
+    lastCameraTargetRef.current = {
+      lat: fallbackCoord[1],
+      lng: fallbackCoord[0],
+      heading: 0,
+      zoom: 16,
+    };
     cameraRef.current?.setCamera({
       centerCoordinate: fallbackCoord,
       heading: 0,
@@ -190,6 +245,7 @@ export function DrivingScreen({
     if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
       return;
     }
+    lastCameraTargetRef.current = null;
     setCameraMode("free");
     scheduleAutoRecenter();
   }, [scheduleAutoRecenter, setCameraMode, useDrivingStore]);
@@ -289,12 +345,17 @@ export function DrivingScreen({
         attributionEnabled={false}
         compassEnabled
         onRegionWillChange={(feature) => {
-          if (feature?.properties?.isUserInteraction) {
+          if (isGenuineUserGesture(feature?.properties)) {
+            handleManualInteraction();
+          }
+        }}
+        onRegionIsChanging={(feature) => {
+          if (isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
         onRegionDidChange={(feature) => {
-          if (feature?.properties?.isUserInteraction) {
+          if (isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
@@ -567,16 +628,57 @@ export function DrivingScreen({
           />
 
           <View style={styles.bottomActions}>
-            {cameraMode === "free" && !isPlanningFallback && (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Recentrar"
-                style={styles.recenterButton}
-                onPress={recenterCamera}
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={
+                isPlanningFallback
+                  ? "Sin GPS"
+                  : cameraMode === "follow"
+                    ? "Cámara centrada en GPS"
+                    : "Recentrar en GPS"
+              }
+              accessibilityState={{
+                disabled: isPlanningFallback,
+                selected: !isPlanningFallback && cameraMode === "follow",
+              }}
+              disabled={isPlanningFallback}
+              style={[
+                styles.recenterButton,
+                isPlanningFallback
+                  ? styles.recenterButtonDisabled
+                  : cameraMode === "follow"
+                    ? styles.recenterButtonFollowing
+                    : styles.recenterButtonFree,
+              ]}
+              onPress={recenterCamera}
+            >
+              <View
+                style={[
+                  styles.recenterDot,
+                  isPlanningFallback
+                    ? styles.recenterDotDisabled
+                    : cameraMode === "follow"
+                      ? styles.recenterDotFollowing
+                      : styles.recenterDotFree,
+                ]}
+              />
+              <Text
+                style={[
+                  styles.recenterButtonText,
+                  isPlanningFallback
+                    ? styles.recenterButtonTextDisabled
+                    : cameraMode === "follow"
+                      ? styles.recenterButtonTextFollowing
+                      : styles.recenterButtonTextFree,
+                ]}
               >
-                <Text style={styles.recenterButtonText}>Recentrar</Text>
-              </Pressable>
-            )}
+                {isPlanningFallback
+                  ? "Sin GPS"
+                  : cameraMode === "follow"
+                    ? "Centrado"
+                    : "Recentrar"}
+              </Text>
+            </Pressable>
             {isLeader && onEndTrip ? (
               <Pressable
                 accessibilityRole="button"
@@ -756,16 +858,56 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   recenterButton: {
-    backgroundColor: "#2563EB",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     borderRadius: 999,
-    paddingHorizontal: 16,
+    paddingHorizontal: 14,
     paddingVertical: 10,
     borderWidth: 1,
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  recenterButtonFollowing: {
+    backgroundColor: "rgba(15, 23, 42, 0.9)",
+    borderColor: "#38BDF8",
+  },
+  recenterButtonFree: {
+    backgroundColor: "#2563EB",
     borderColor: "#93C5FD",
   },
+  recenterButtonDisabled: {
+    backgroundColor: "rgba(30, 41, 59, 0.78)",
+    borderColor: "rgba(148, 163, 184, 0.35)",
+  },
+  recenterDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  recenterDotFollowing: {
+    backgroundColor: "#38BDF8",
+  },
+  recenterDotFree: {
+    backgroundColor: "#FFFFFF",
+  },
+  recenterDotDisabled: {
+    backgroundColor: "#94A3B8",
+  },
   recenterButtonText: {
-    color: "#FFFFFF",
     fontSize: 13,
     fontWeight: "700",
+  },
+  recenterButtonTextFollowing: {
+    color: "#E0F2FE",
+  },
+  recenterButtonTextFree: {
+    color: "#FFFFFF",
+  },
+  recenterButtonTextDisabled: {
+    color: "#94A3B8",
   },
 });
