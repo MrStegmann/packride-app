@@ -73,6 +73,7 @@ export function DrivingScreen({
   const leaderSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const peersSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const recenterTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
 
   // Low-frequency HUD state from Zustand
   const cameraMode = useDrivingStore((s) => s.cameraMode);
@@ -103,10 +104,50 @@ export function DrivingScreen({
     }
   }, []);
 
+  const moveCameraToSelf = useCallback(
+    (selfFeature: TelemetryFeatureCollection["features"][number]) => {
+      const state = useDrivingStore.getState();
+      const [lng, lat] = selfFeature.geometry.coordinates;
+      cameraRef.current?.setCamera({
+        centerCoordinate: [lng, lat],
+        heading: selfFeature.properties.headingDeg,
+        pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
+        zoomLevel: computeAutoZoomForSpeed(state.currentSpeedKmh),
+        padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
+        animationDuration: 350,
+        animationMode: "easeTo",
+      });
+    },
+    [useDrivingStore],
+  );
+
   const recenterCamera = useCallback(() => {
     clearRecenterTimer();
     setCameraMode("follow");
-  }, [clearRecenterTimer, setCameraMode]);
+
+    if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
+      return;
+    }
+
+    const selfFeature = latestSelfFeatureRef.current;
+    if (selfFeature) {
+      moveCameraToSelf(selfFeature);
+      return;
+    }
+
+    const fallbackCoord: [number, number] = routePolyline[0]
+      ? [routePolyline[0].lng, routePolyline[0].lat]
+      : DEFAULT_CENTER;
+    cameraRef.current?.setCamera({
+      centerCoordinate: fallbackCoord,
+      heading: 0,
+      pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
+      zoomLevel: 16,
+      padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
+      animationDuration: 350,
+      animationMode: "easeTo",
+    });
+  }, [clearRecenterTimer, moveCameraToSelf, routePolyline, setCameraMode, useDrivingStore]);
 
   const handleManualInteraction = useCallback(() => {
     if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
@@ -115,10 +156,10 @@ export function DrivingScreen({
     setCameraMode("free");
     clearRecenterTimer();
     recenterTimerRef.current = setTimeout(() => {
-      setCameraMode("follow");
       recenterTimerRef.current = null;
+      recenterCamera();
     }, TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs);
-  }, [clearRecenterTimer, setCameraMode, useDrivingStore]);
+  }, [clearRecenterTimer, recenterCamera, setCameraMode, useDrivingStore]);
 
   useEffect(() => {
     return () => {
@@ -134,23 +175,15 @@ export function DrivingScreen({
       leaderSourceRef.current?.setNativeProps?.({ shape: layers.leader });
       peersSourceRef.current?.setNativeProps?.({ shape: layers.peers });
 
-      const selfFeature = layers.self.features[0];
+      const selfFeature = layers.self.features[0] ?? null;
+      latestSelfFeatureRef.current = selfFeature;
       const state = useDrivingStore.getState();
       if (
         selfFeature &&
         state.cameraMode === "follow" &&
         state.gpsPermissionStatus !== "denied"
       ) {
-        const [lng, lat] = selfFeature.geometry.coordinates;
-        cameraRef.current?.setCamera({
-          centerCoordinate: [lng, lat],
-          heading: selfFeature.properties.headingDeg,
-          pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
-          zoomLevel: computeAutoZoomForSpeed(state.currentSpeedKmh),
-          padding: { paddingTop: 220, paddingBottom: 0, paddingLeft: 0, paddingRight: 0 },
-          animationDuration: 350,
-          animationMode: "easeTo",
-        });
+        moveCameraToSelf(selfFeature);
       }
     };
 
@@ -163,7 +196,7 @@ export function DrivingScreen({
     return () => {
       clearInterval(interval);
     };
-  }, [controller, useDrivingStore]);
+  }, [controller, moveCameraToSelf, useDrivingStore]);
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
 

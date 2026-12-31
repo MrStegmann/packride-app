@@ -316,18 +316,82 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
     },
 
     async startTrip() {
-      const { routeId, status, polyline } = get();
-      if (!routeId || status !== "planning") {
+      let { routeId, status, polyline } = get();
+      const {
+        groupId,
+        currentUserId,
+        origin,
+        destination,
+        waypoints,
+        options,
+        distanceM,
+        etaSec,
+        degraded,
+        unappliedExclusions,
+        provider,
+      } = get();
+
+      if (!polyline || !origin || !destination) {
         set({
-          errorCode: "INVALID_ROUTE_TRANSITION",
-          errorMessage: "Solo se puede iniciar una ruta en planificación.",
+          errorCode: "VALIDATION_ERROR",
+          errorMessage: "Debes trazar una ruta válida antes de iniciar el viaje.",
         });
         return false;
       }
 
       set({ isStarting: true, errorCode: null, errorMessage: null });
       try {
-        const started = await deps.routeService.startGroupRoute(routeId);
+        // Ensure the route is persisted before transitioning to driving.
+        if (!routeId && groupId && currentUserId) {
+          const saved = await deps.routeService.savePlanningRoute({
+            routeId: null,
+            groupId,
+            updatedBy: currentUserId,
+            origin,
+            destination,
+            waypoints,
+            options,
+            polyline,
+            distance_m: distanceM ?? 0,
+            eta_sec: etaSec ?? 0,
+            degraded,
+            unapplied_exclusions: unappliedExclusions,
+            provider: provider ?? "valhalla",
+          });
+          get().applySyncedRoute(saved);
+          routeId = saved.id;
+          status = saved.status;
+          polyline = saved.polyline;
+        }
+
+        if (!routeId) {
+          set({
+            errorCode: "INVALID_ROUTE_TRANSITION",
+            errorMessage: "No se pudo guardar la ruta antes de iniciar el viaje.",
+          });
+          return false;
+        }
+
+        // If already active/driving in DB (e.g. previous route reused), enter driving directly.
+        const started =
+          status === "driving"
+            ? await deps.routeService.savePlanningRoute({
+                routeId,
+                groupId: groupId!,
+                updatedBy: currentUserId!,
+                origin,
+                destination,
+                waypoints,
+                options,
+                polyline,
+                distance_m: distanceM ?? 0,
+                eta_sec: etaSec ?? 0,
+                degraded,
+                unapplied_exclusions: unappliedExclusions,
+                provider: provider ?? "valhalla",
+              })
+            : await deps.routeService.startGroupRoute(routeId);
+
         get().applySyncedRoute(started);
 
         // Non-blocking background offline corridor download (± 2 km)

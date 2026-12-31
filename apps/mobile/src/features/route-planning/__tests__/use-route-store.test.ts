@@ -241,4 +241,26 @@ describe("useRouteStore", () => {
     expect(store.getState().status).toBe("planning");
     expect(store.getState().groupId).toBe(GROUP_ID);
   });
+
+  it("saves route first if startTrip is called with a calculated polyline and null routeId", async () => {
+    const deps = makeDeps();
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().setOrigin({ lat: 36.5417, lng: -4.6247, label: "Fuengirola" });
+    store.getState().setDestination({ lat: 36.7213, lng: -4.4214, label: "Málaga" });
+    store.setState({
+      routeId: null,
+      polyline: "encoded_poly6",
+      distanceM: 32400,
+      etaSec: 1920,
+      provider: "valhalla",
+    });
+
+    const ok = await store.getState().startTrip();
+
+    expect(ok).toBe(true);
+    expect(deps.routeService.savePlanningRoute).toHaveBeenCalledTimes(1);
+    expect(deps.routeService.startGroupRoute).toHaveBeenCalledWith(ROUTE_ID);
+    expect(store.getState().status).toBe("driving");
+  });
 });
