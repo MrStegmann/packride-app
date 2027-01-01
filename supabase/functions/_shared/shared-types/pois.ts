@@ -29,6 +29,10 @@ export const PoiDTOSchema = z.object({
   oneway_opposite: z.boolean(),
   oneway_tag: z.string().nullable().optional(),
   road_heading_deg: z.number().min(0).max(360).nullable().optional(),
+  /** Road-route distance in meters from the user's GPS position (respecting heading). */
+  route_distance_m: z.number().nonnegative().nullable().optional(),
+  /** Road-route duration in seconds from the user's GPS position (respecting heading). */
+  route_duration_sec: z.number().nonnegative().nullable().optional(),
   fuel_prices: FuelPricesSchema.nullable(),
 });
 export type PoiDTO = z.infer<typeof PoiDTOSchema>;

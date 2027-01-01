@@ -137,4 +137,44 @@ describe("usePoisStore category inheritance and local overrides", () => {
     expect(store.getState().lastErrorCode).toBe("UPSTREAM_TIMEOUT");
     expect(store.getState().pois).toHaveLength(3);
   });
+
+  it("refreshes road-route distances with GPS origin and heading", async () => {
+    let capturedOrigin: { lat: number; lng: number } | null = null;
+    let capturedHeading: number | undefined;
+    const store = createPoisStore({
+      prefs: createFakePrefs(),
+      routeMatrixClient: {
+        calculateRouteDistances: async (payload) => {
+          capturedOrigin = { lat: payload.origin.lat, lng: payload.origin.lng };
+          capturedHeading = payload.origin_heading_deg;
+          return {
+            results: payload.targets.map((t) => ({
+              id: t.id,
+              distance_m: t.id === "fuel-1" ? 2850 : 1900,
+              duration_sec: t.id === "fuel-1" ? 180 : 120,
+            })),
+            provider: "valhalla",
+            degraded: false,
+            cache_hit: false,
+          };
+        },
+      },
+    });
+    store.getState().initializeForGroup("group-a", ["fuel", "rest_area"]);
+    store.getState().setPois(samplePois);
+
+    const ok = await store
+      .getState()
+      .refreshPoiRouteDistances({ lat: 40.39, lng: -3.7 }, 365);
+    expect(ok).toBe(true);
+    expect(capturedOrigin).toEqual({ lat: 40.39, lng: -3.7 });
+    expect(capturedHeading).toBe(5);
+
+    const top3 = store.getState().getTop3();
+    expect(top3.layout).toBe("separated");
+    if (top3.layout === "separated") {
+      expect(top3.fuel[0]?.distance_to_exit_m).toBe(2850);
+      expect(top3.fuel[0]?.formatted_distance).toBe("2.9 km");
+    }
+  });
 });

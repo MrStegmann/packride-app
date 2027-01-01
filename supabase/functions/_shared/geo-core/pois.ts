@@ -33,6 +33,8 @@ export interface PoiCandidateInput {
   oneway_opposite: boolean;
   oneway_tag?: string | null;
   road_heading_deg?: number | null;
+  route_distance_m?: number | null;
+  route_duration_sec?: number | null;
   fuel_prices: FuelPricesLike | null;
 }
 
@@ -189,8 +191,14 @@ function toTop3Candidate<T extends PoiCandidateInput>(
   poi: T,
   userProgressM: number,
 ): Top3CandidateItem<T> {
+  const hasRouteDistance =
+    typeof poi.route_distance_m === "number" &&
+    Number.isFinite(poi.route_distance_m) &&
+    poi.route_distance_m >= 0;
   const exitSM = poi.exit_s_m ?? 0;
-  const distanceToExitM = Math.max(0, exitSM - userProgressM);
+  const distanceToExitM = hasRouteDistance
+    ? poi.route_distance_m!
+    : Math.max(0, exitSM - userProgressM);
   return {
     poi,
     distance_to_exit_m: distanceToExitM,
@@ -199,6 +207,17 @@ function toTop3Candidate<T extends PoiCandidateInput>(
 }
 
 function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): number {
+  const aHasRoute =
+    typeof a.route_distance_m === "number" &&
+    Number.isFinite(a.route_distance_m) &&
+    a.route_distance_m >= 0;
+  const bHasRoute =
+    typeof b.route_distance_m === "number" &&
+    Number.isFinite(b.route_distance_m) &&
+    b.route_distance_m >= 0;
+  if (aHasRoute && bHasRoute && a.route_distance_m !== b.route_distance_m) {
+    return a.route_distance_m! - b.route_distance_m!;
+  }
   const exitDiff = (a.exit_s_m ?? Infinity) - (b.exit_s_m ?? Infinity);
   if (exitDiff !== 0) {
     return exitDiff;

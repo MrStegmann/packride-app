@@ -30,8 +30,8 @@ export const POIS_UPSTREAM_TIMEOUT_MS = 9500;
 export const POIS_FUEL_ES_CACHE_KEY = "pois_fuel_es:national";
 
 const DEFAULT_CATEGORIES: PoiCategory[] = ["fuel", "rest_area"];
-const DEFAULT_OVERPASS_URL = "https://overpass.private.coffee/api/interpreter";
-const FALLBACK_OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const DEFAULT_OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const FALLBACK_OVERPASS_URL = "https://overpass.private.coffee/api/interpreter";
 const DEFAULT_MINISTRY_FUEL_URL =
   "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/";
 const UPSTREAM_USER_AGENT = "PackRide/1.0 (https://packride.app)";
@@ -598,13 +598,15 @@ export async function handlePoisProxy(
         ? [deps.overpassUrl]
         : [DEFAULT_OVERPASS_URL, FALLBACK_OVERPASS_URL];
       const query = buildOverpassQuery(cellKey, categories);
-      const perUrlTimeoutMs = overpassUrls.length > 1
-        ? Math.min(timeoutMs, 5000)
-        : timeoutMs;
+      const deadlineMs = Date.now() + timeoutMs;
       let lastUpstreamErr: unknown = null;
       let lastUpstreamStatus: number | null = null;
       let rawJson: unknown = null;
       for (const overpassUrl of overpassUrls) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          break;
+        }
         const upstreamUrl = `${overpassUrl}${overpassUrl.includes("?") ? "&" : "?"}data=${encodeURIComponent(query)}`;
         const t0 = Date.now();
         try {
@@ -617,7 +619,7 @@ export async function handlePoisProxy(
                 "User-Agent": UPSTREAM_USER_AGENT,
               },
             },
-            perUrlTimeoutMs,
+            remainingMs,
             fetchImpl,
           );
           if (!upstreamRes.ok) {

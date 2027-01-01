@@ -10,6 +10,8 @@ import type {
   PoiCategory,
   PoiDTO,
   RefuelLogLocal,
+  RoutingMatrixRequest,
+  RoutingMatrixResponse,
   Top3Layout,
 } from "@packride/shared-types";
 import type { PoisProxyClient } from "../services/pois-proxy-client.ts";
@@ -39,12 +41,20 @@ export interface ReminderSpeaker {
   speak(text: string): void;
 }
 
+export interface RouteMatrixClient {
+  calculateRouteDistances(
+    payload: RoutingMatrixRequest,
+    signal?: AbortSignal,
+  ): Promise<RoutingMatrixResponse>;
+}
+
 export interface PoisStoreDeps {
   prefs?: {
     getPoiCategoryOverride(groupId: string): PoiCategory[] | null;
     setPoiCategoryOverride(groupId: string, categories: PoiCategory[] | null): void;
   };
   proxyClient?: PoisProxyClient;
+  routeMatrixClient?: RouteMatrixClient;
   refuelRepo?: RefuelRepository;
   speaker?: ReminderSpeaker;
   onProposeStop?: (poi: PoiDTO) => Promise<void>;
@@ -93,6 +103,10 @@ export interface PoisStoreState {
     lat: number,
     lng: number,
     options?: { includePrices?: boolean; pricesOnly?: boolean },
+  ) => Promise<boolean>;
+  refreshPoiRouteDistances: (
+    origin: LatLng,
+    headingDeg?: number | null,
   ) => Promise<boolean>;
 
   tickReminder: (input: ReminderEvaluationInput) => void;
@@ -316,6 +330,82 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
       });
 
       return result.errorCode === null;
+    },
+
+    async refreshPoiRouteDistances(origin, headingDeg) {
+      if (!deps.routeMatrixClient) {
+        return false;
+      }
+      const { pois, userProgressM } = get();
+      if (pois.length === 0) {
+        return false;
+      }
+      const activeSet = new Set(get().getEffectiveCategories());
+      // Select up to 25 forward active candidates (fuel prioritized) for road-route calculation.
+      const eligible = pois
+        .filter((poi) => {
+          if (!activeSet.has(poi.category)) {
+            return false;
+          }
+          if (poi.oneway_opposite) {
+            return false;
+          }
+          if (poi.exit_s_m !== null && userProgressM > poi.exit_s_m + 30) {
+            return false;
+          }
+          return true;
+        })
+        .sort((a, b) => {
+          if (a.category === "fuel" && b.category !== "fuel") {
+            return -1;
+          }
+          if (b.category === "fuel" && a.category !== "fuel") {
+            return 1;
+          }
+          return (a.exit_s_m ?? Infinity) - (b.exit_s_m ?? Infinity);
+        })
+        .slice(0, 25);
+
+      if (eligible.length === 0) {
+        return false;
+      }
+
+      const normalizedHeading =
+        typeof headingDeg === "number" && Number.isFinite(headingDeg)
+          ? ((headingDeg % 360) + 360) % 360
+          : undefined;
+
+      try {
+        const response = await deps.routeMatrixClient.calculateRouteDistances({
+          origin: { lat: origin.lat, lng: origin.lng },
+          ...(normalizedHeading !== undefined
+            ? { origin_heading_deg: normalizedHeading }
+            : {}),
+          targets: eligible.map((poi) => ({
+            id: poi.id,
+            lat: poi.lat,
+            lng: poi.lng,
+          })),
+        });
+
+        const byId = new Map(response.results.map((r) => [r.id, r]));
+        set((state) => ({
+          pois: state.pois.map((poi) => {
+            const match = byId.get(poi.id);
+            if (!match) {
+              return poi;
+            }
+            return {
+              ...poi,
+              route_distance_m: match.distance_m,
+              route_duration_sec: match.duration_sec,
+            };
+          }),
+        }));
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     tickReminder(input) {

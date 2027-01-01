@@ -201,4 +201,33 @@ describe("evaluateTop3Candidates", () => {
     expect(projected[0]?.oneway_opposite).toBe(false);
     expect(projected[1]?.oneway_opposite).toBe(true);
   });
+
+  it("prefers route_distance_m over exit_s_m delta for Top 3 ranking and display", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({
+        id: "near-straight-far-road",
+        exit_s_m: 600,
+        route_distance_m: 3400,
+        route_duration_sec: 240,
+      }),
+      makePoi({
+        id: "far-straight-near-road",
+        exit_s_m: 1500,
+        route_distance_m: 1200,
+        route_duration_sec: 90,
+      }),
+    ];
+
+    const result = evaluateTop3Candidates(candidates, 100, ["fuel"], "unified");
+    expect(result.layout).toBe("unified");
+    if (result.layout === "unified") {
+      expect(result.items.map((i) => i.poi.id)).toEqual([
+        "far-straight-near-road",
+        "near-straight-far-road",
+      ]);
+      expect(result.items[0]?.distance_to_exit_m).toBe(1200);
+      expect(result.items[0]?.formatted_distance).toBe("1.2 km");
+      expect(result.items[1]?.formatted_distance).toBe("3.4 km");
+    }
+  });
 });

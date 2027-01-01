@@ -407,3 +407,76 @@ Deno.test("routing-proxy does not block response on background cache write", asy
   await bgTask!;
   assertEquals(cacheResolved, true);
 });
+
+Deno.test("routing-proxy handles batched matrix requests with Valhalla primary and OSRM fallback", async () => {
+  let calledUrl = "";
+  let calledBody: Record<string, unknown> = {};
+  const deps = makeDeps({
+    fetchImpl: async (input, init) => {
+      calledUrl = String(input);
+      if (calledUrl.includes("/sources_to_targets")) {
+        calledBody = JSON.parse(String(init?.body ?? "{}"));
+        return new Response(
+          JSON.stringify({
+            sources_to_targets: [
+              [
+                { distance: 2.34, time: 180 },
+                { distance: null, time: null },
+              ],
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    },
+  });
+
+  const matrixBody = {
+    origin: { lat: 40.41, lng: -3.7 },
+    origin_heading_deg: 90,
+    targets: [
+      { id: "fuel-1", lat: 40.42, lng: -3.69 },
+      { id: "fuel-2", lat: 40.43, lng: -3.68 },
+    ],
+  };
+
+  const res = await handleRoutingProxy(makeRequest(matrixBody), deps);
+  assertEquals(res.status, 200);
+  const json = await res.json();
+  assertEquals(json.provider, "valhalla");
+  assertEquals(json.degraded, false);
+  assertEquals(json.results, [
+    { id: "fuel-1", distance_m: 2340, duration_sec: 180 },
+    { id: "fuel-2", distance_m: null, duration_sec: null },
+  ]);
+  const sources = calledBody.sources as Array<{ heading?: number }>;
+  assertEquals(sources[0]?.heading, 90);
+
+  // Fallback to OSRM /table when Valhalla fails
+  const fallbackDeps = makeDeps({
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes("/sources_to_targets")) {
+        return new Response("boom", { status: 502 });
+      }
+      return new Response(
+        JSON.stringify({
+          code: "Ok",
+          distances: [[1850, 4200]],
+          durations: [[140, 310]],
+        }),
+        { status: 200 },
+      );
+    },
+  });
+  const fallbackRes = await handleRoutingProxy(makeRequest(matrixBody), fallbackDeps);
+  assertEquals(fallbackRes.status, 200);
+  const fallbackJson = await fallbackRes.json();
+  assertEquals(fallbackJson.provider, "osrm");
+  assertEquals(fallbackJson.degraded, true);
+  assertEquals(fallbackJson.results, [
+    { id: "fuel-1", distance_m: 1850, duration_sec: 140 },
+    { id: "fuel-2", distance_m: 4200, duration_sec: 310 },
+  ]);
+});

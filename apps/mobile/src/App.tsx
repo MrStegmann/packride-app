@@ -4,7 +4,12 @@ import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, Text, View } from "react-native";
-import { decodePolyline6, getOsmCellKey, type LatLng } from "@packride/geo-core";
+import {
+  decodePolyline6,
+  getOsmCellKey,
+  haversineDistanceMeters,
+  type LatLng,
+} from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO, type PoiDTO } from "@packride/shared-types";
 import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
@@ -248,6 +253,7 @@ export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs, {
 export const usePoisStore = createPoisStore({
   prefs: uiPrefs,
   proxyClient: poisProxyClient,
+  routeMatrixClient: routeProxyClient,
   refuelRepo: refuelRepository,
   speaker: reminderSpeaker,
   onProposeStop: async (poi) => {
@@ -303,6 +309,8 @@ export default function App() {
   const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPoiCellKeyRef = useRef<string | null>(null);
   const lastPoiAttemptAtRef = useRef<number>(0);
+  const lastPoiMatrixAtRef = useRef<number>(0);
+  const lastPoiMatrixOriginRef = useRef<LatLng | null>(null);
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
@@ -678,8 +686,45 @@ export default function App() {
                           usePoisStore.getState().lastErrorCode,
                         );
                       }
+                      return;
+                    }
+                    if (ok) {
+                      lastPoiMatrixAtRef.current = Date.now();
+                      lastPoiMatrixOriginRef.current = {
+                        lat: frame.lat,
+                        lng: frame.lng,
+                      };
+                      void usePoisStore
+                        .getState()
+                        .refreshPoiRouteDistances(
+                          { lat: frame.lat, lng: frame.lng },
+                          frame.heading_deg,
+                        );
                     }
                   });
+              } else {
+                const movedSinceMatrixM = lastPoiMatrixOriginRef.current
+                  ? haversineDistanceMeters(lastPoiMatrixOriginRef.current, {
+                      lat: frame.lat,
+                      lng: frame.lng,
+                    })
+                  : Number.POSITIVE_INFINITY;
+                if (
+                  nowMs - lastPoiMatrixAtRef.current >= 15_000 &&
+                  movedSinceMatrixM >= 150
+                ) {
+                  lastPoiMatrixAtRef.current = nowMs;
+                  lastPoiMatrixOriginRef.current = {
+                    lat: frame.lat,
+                    lng: frame.lng,
+                  };
+                  void usePoisStore
+                    .getState()
+                    .refreshPoiRouteDistances(
+                      { lat: frame.lat, lng: frame.lng },
+                      frame.heading_deg,
+                    );
+                }
               }
             }
             usePoisStore.getState().setUserProgressM(frame.progress_s_m);
@@ -867,6 +912,17 @@ export default function App() {
                   usePoisStore.getState().lastErrorCode,
                 );
               }
+              return;
+            }
+            if (ok) {
+              lastPoiMatrixAtRef.current = Date.now();
+              lastPoiMatrixOriginRef.current = {
+                lat: origin.lat,
+                lng: origin.lng,
+              };
+              void usePoisStore
+                .getState()
+                .refreshPoiRouteDistances({ lat: origin.lat, lng: origin.lng });
             }
           });
       }
