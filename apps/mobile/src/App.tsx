@@ -302,6 +302,7 @@ export default function App() {
   const notifiedTripGroupIdsRef = useRef<Set<string>>(new Set());
   const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastPoiCellKeyRef = useRef<string | null>(null);
+  const lastPoiAttemptAtRef = useRef<number>(0);
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
@@ -596,6 +597,7 @@ export default function App() {
       liveRouteRerouter.reset();
       speedLimitService.reset();
       lastPoiCellKeyRef.current = null;
+      lastPoiAttemptAtRef.current = 0;
       return;
     }
 
@@ -655,12 +657,28 @@ export default function App() {
             const stopFreqKm = activeGroupRow?.settings?.stop_frequency_km;
             if (isSupabaseConfigured() && isNetworkOnline) {
               const cellKey = getOsmCellKey(frame.lat, frame.lng);
-              if (cellKey !== lastPoiCellKeyRef.current) {
+              const nowMs = Date.now();
+              const shouldFetch =
+                cellKey !== lastPoiCellKeyRef.current &&
+                nowMs - lastPoiAttemptAtRef.current >= 15_000;
+              if (shouldFetch) {
                 lastPoiCellKeyRef.current = cellKey;
+                lastPoiAttemptAtRef.current = nowMs;
                 void usePoisStore
                   .getState()
                   .fetchPoisForLocation(frame.lat, frame.lng, {
                     includePrices: true,
+                  })
+                  .then((ok) => {
+                    if (!ok && lastPoiCellKeyRef.current === cellKey) {
+                      lastPoiCellKeyRef.current = null;
+                      if (__DEV__) {
+                        console.warn(
+                          "[POIs] fetch failed:",
+                          usePoisStore.getState().lastErrorCode,
+                        );
+                      }
+                    }
                   });
               }
             }
@@ -834,9 +852,23 @@ export default function App() {
       const originCellKey = getOsmCellKey(origin.lat, origin.lng);
       if (originCellKey !== lastPoiCellKeyRef.current) {
         lastPoiCellKeyRef.current = originCellKey;
-        void usePoisStore.getState().fetchPoisForLocation(origin.lat, origin.lng, {
-          includePrices: true,
-        });
+        lastPoiAttemptAtRef.current = Date.now();
+        void usePoisStore
+          .getState()
+          .fetchPoisForLocation(origin.lat, origin.lng, {
+            includePrices: true,
+          })
+          .then((ok) => {
+            if (!ok && lastPoiCellKeyRef.current === originCellKey) {
+              lastPoiCellKeyRef.current = null;
+              if (__DEV__) {
+                console.warn(
+                  "[POIs] origin fetch failed:",
+                  usePoisStore.getState().lastErrorCode,
+                );
+              }
+            }
+          });
       }
     }
     const timer = setInterval(() => {

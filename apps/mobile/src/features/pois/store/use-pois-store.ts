@@ -93,7 +93,7 @@ export interface PoisStoreState {
     lat: number,
     lng: number,
     options?: { includePrices?: boolean; pricesOnly?: boolean },
-  ) => Promise<void>;
+  ) => Promise<boolean>;
 
   tickReminder: (input: ReminderEvaluationInput) => void;
   handleReminderYes: (currentDistanceKm: number, stopFrequencyKm?: number) => Promise<void>;
@@ -278,7 +278,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
 
     async fetchPoisForLocation(lat, lng, options) {
       if (!deps.proxyClient) {
-        return;
+        return false;
       }
       const groupId = get().groupId ?? "default";
       const categories = get().getEffectiveCategories();
@@ -293,19 +293,29 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         pricesOnly: options?.pricesOnly,
       });
 
+      const currentPois = get().pois;
+      const shouldKeepExistingPois =
+        result.errorCode !== null &&
+        result.pois.length === 0 &&
+        currentPois.length > 0;
       const { routePolyline } = get();
-      const enrichedPois =
-        routePolyline.length >= 2
+      const enrichedPois = shouldKeepExistingPois
+        ? currentPois
+        : routePolyline.length >= 2
           ? projectPoisOntoRoute(result.pois, routePolyline)
           : result.pois;
 
       set({
         pois: enrichedPois,
         isLoadingPois: false,
-        fromCorridorCache: result.fromCorridorCache,
+        fromCorridorCache: shouldKeepExistingPois
+          ? get().fromCorridorCache
+          : result.fromCorridorCache,
         pricesOutOfCoverage: result.outOfCoverage,
         lastErrorCode: result.errorCode,
       });
+
+      return result.errorCode === null;
     },
 
     tickReminder(input) {

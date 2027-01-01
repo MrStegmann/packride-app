@@ -26,13 +26,15 @@ import { createSafeLogger } from "../_shared/safe-logger.ts";
 export const POIS_RATE_LIMIT_PER_MIN = 15;
 export const POIS_OSM_CACHE_TTL_SECONDS = 604800; // 7 days
 export const POIS_FUEL_ES_CACHE_TTL_SECONDS = 43200; // 12 hours
-export const POIS_UPSTREAM_TIMEOUT_MS = 4500;
+export const POIS_UPSTREAM_TIMEOUT_MS = 9500;
 export const POIS_FUEL_ES_CACHE_KEY = "pois_fuel_es:national";
 
 const DEFAULT_CATEGORIES: PoiCategory[] = ["fuel", "rest_area"];
-const DEFAULT_OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const DEFAULT_OVERPASS_URL = "https://overpass.private.coffee/api/interpreter";
+const FALLBACK_OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const DEFAULT_MINISTRY_FUEL_URL =
   "https://sedeaplicaciones.minetur.gob.es/ServiciosRESTCarburantes/PreciosCarburantes/EstacionesTerrestres/";
+const UPSTREAM_USER_AGENT = "PackRide/1.0 (https://packride.app)";
 
 export interface FuelPriceStationSnapshot {
   lat: number;
@@ -144,6 +146,7 @@ function buildOverpassQuery(
     switch (cat) {
       case "fuel":
         filters.push(`node["amenity"="fuel"](${bbox});`);
+        filters.push(`way["amenity"="fuel"](${bbox});`);
         break;
       case "rest_area":
         filters.push(`node["highway"="rest_area"](${bbox});`);
@@ -161,7 +164,7 @@ function buildOverpassQuery(
     }
   }
 
-  return `[out:json][timeout:10];(${filters.join("")})->.pois;.pois out body 120;way(bn.pois)["oneway"~"^(yes|-1)$"];out geom;`;
+  return `[out:json][timeout:10];(${filters.join("")})->.pois;.pois out center body 120;way(bn.pois)["oneway"~"^(yes|-1)$"];out geom;`;
 }
 
 interface OverpassElement {
@@ -169,6 +172,7 @@ interface OverpassElement {
   id?: number;
   lat?: number;
   lon?: number;
+  center?: { lat?: number; lon?: number };
   nodes?: number[];
   geometry?: Array<{ lat?: number; lon?: number }>;
   tags?: Record<string, string | undefined>;
@@ -254,22 +258,24 @@ function mapOverpassResponse(
   const wayNodeHeadings = computeWayNodeHeadings(elements);
   const pois: PoiDTO[] = [];
   for (const el of elements) {
-    if (
-      el.type === "way" ||
-      typeof el.id !== "number" ||
-      typeof el.lat !== "number" ||
-      typeof el.lon !== "number" ||
-      !Number.isFinite(el.lat) ||
-      !Number.isFinite(el.lon)
-    ) {
-      continue;
-    }
     const tags = el.tags ?? {};
     const category = inferCategoryFromTags(tags);
     if (!category || !allowed.has(category)) {
       continue;
     }
-    const wayHeading = wayNodeHeadings.get(el.id) ?? null;
+    const lat = typeof el.lat === "number" ? el.lat : el.center?.lat;
+    const lon = typeof el.lon === "number" ? el.lon : el.center?.lon;
+    if (
+      typeof el.id !== "number" ||
+      typeof lat !== "number" ||
+      typeof lon !== "number" ||
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon)
+    ) {
+      continue;
+    }
+    const wayHeading =
+      el.type === "node" ? (wayNodeHeadings.get(el.id) ?? null) : null;
     const onewayTag = tags.oneway ?? (wayHeading !== null ? "yes" : null);
     const name =
       (tags.name ?? tags.brand ?? "").trim() ||
@@ -278,8 +284,8 @@ function mapOverpassResponse(
       id: `osm:${el.type ?? "node"}:${el.id}`,
       category,
       name,
-      lat: el.lat,
-      lng: el.lon,
+      lat,
+      lng: lon,
       exit_s_m: null,
       detour_distance_m: null,
       detour_duration_sec: null,
@@ -502,7 +508,13 @@ export async function handlePoisProxy(
       const ministryUrl = deps.ministryFuelUrl ?? DEFAULT_MINISTRY_FUEL_URL;
       const upstreamRes = await fetchWithTimeout(
         ministryUrl,
-        { method: "GET", headers: { Accept: "application/json" } },
+        {
+          method: "GET",
+          headers: {
+            Accept: "application/json",
+            "User-Agent": UPSTREAM_USER_AGENT,
+          },
+        },
         timeoutMs,
         fetchImpl,
       );
@@ -582,26 +594,67 @@ export async function handlePoisProxy(
   } else {
     sourceCache = "miss";
     try {
-      const overpassUrl = deps.overpassUrl ?? DEFAULT_OVERPASS_URL;
+      const overpassUrls = deps.overpassUrl
+        ? [deps.overpassUrl]
+        : [DEFAULT_OVERPASS_URL, FALLBACK_OVERPASS_URL];
       const query = buildOverpassQuery(cellKey, categories);
-      const upstreamRes = await fetchWithTimeout(
-        overpassUrl,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: `data=${encodeURIComponent(query)}`,
-        },
-        timeoutMs,
-        fetchImpl,
-      );
-      if (!upstreamRes.ok) {
+      const perUrlTimeoutMs = overpassUrls.length > 1
+        ? Math.min(timeoutMs, 5000)
+        : timeoutMs;
+      let lastUpstreamErr: unknown = null;
+      let lastUpstreamStatus: number | null = null;
+      let rawJson: unknown = null;
+      for (const overpassUrl of overpassUrls) {
+        const upstreamUrl = `${overpassUrl}${overpassUrl.includes("?") ? "&" : "?"}data=${encodeURIComponent(query)}`;
+        const t0 = Date.now();
+        try {
+          const upstreamRes = await fetchWithTimeout(
+            upstreamUrl,
+            {
+              method: "GET",
+              headers: {
+                Accept: "application/json",
+                "User-Agent": UPSTREAM_USER_AGENT,
+              },
+            },
+            perUrlTimeoutMs,
+            fetchImpl,
+          );
+          if (!upstreamRes.ok) {
+            lastUpstreamStatus = upstreamRes.status;
+            logger.warn("pois_proxy_overpass_upstream_failed", {
+              upstream_status: upstreamRes.status,
+              cell_key: cellKey,
+              url: overpassUrl,
+              elapsed_ms: Date.now() - t0,
+            });
+            continue;
+          }
+          rawJson = await upstreamRes.json();
+          lastUpstreamErr = null;
+          lastUpstreamStatus = null;
+          break;
+        } catch (attemptErr) {
+          lastUpstreamErr = attemptErr;
+          logger.warn("pois_proxy_overpass_attempt_failed", {
+            error: attemptErr instanceof Error ? attemptErr.name : "unknown",
+            message: attemptErr instanceof Error ? attemptErr.message : String(attemptErr),
+            cell_key: cellKey,
+            url: overpassUrl,
+            elapsed_ms: Date.now() - t0,
+          });
+        }
+      }
+      if (rawJson === null) {
+        if (lastUpstreamErr !== null) {
+          throw lastUpstreamErr;
+        }
         return errorJson(
           "UPSTREAM_ROUTING_ERROR",
           "Failed to fetch POIs from upstream provider.",
-          { upstream_status: upstreamRes.status },
+          { upstream_status: lastUpstreamStatus ?? 502 },
         );
       }
-      const rawJson: unknown = await upstreamRes.json();
       pois = mapOverpassResponse(rawJson, categories);
       await deps.setCache(
         osmCacheKey,
@@ -618,6 +671,11 @@ export async function handlePoisProxy(
         }
       }
       if (!pois) {
+        logger.warn("pois_proxy_overpass_exception", {
+          error: err instanceof Error ? err.name : "unknown",
+          message: err instanceof Error ? err.message : String(err),
+          cell_key: cellKey,
+        });
         if (isAbortError(err)) {
           return errorJson("UPSTREAM_TIMEOUT", "POI upstream provider timed out.");
         }

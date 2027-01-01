@@ -101,4 +101,40 @@ describe("usePoisStore category inheritance and local overrides", () => {
     store.getState().setLocalCategoryOverride(null);
     expect(store.getState().getEffectiveCategories()).toEqual(["fuel", "rest_area"]);
   });
+
+  it("returns fetch status and preserves existing POIs on empty error responses", async () => {
+    let shouldFail = false;
+    const store = createPoisStore({
+      prefs: createFakePrefs(),
+      proxyClient: {
+        fetchPois: async () =>
+          shouldFail
+            ? {
+                data: null,
+                pois: [],
+                fromCorridorCache: false,
+                outOfCoverage: false,
+                errorCode: "UPSTREAM_TIMEOUT",
+              }
+            : {
+                data: null,
+                pois: samplePois,
+                fromCorridorCache: false,
+                outOfCoverage: false,
+                errorCode: null,
+              },
+      },
+    });
+    store.getState().initializeForGroup("group-a", ["fuel"]);
+
+    const firstOk = await store.getState().fetchPoisForLocation(40.4, -3.7);
+    expect(firstOk).toBe(true);
+    expect(store.getState().pois).toHaveLength(3);
+
+    shouldFail = true;
+    const secondOk = await store.getState().fetchPoisForLocation(40.4, -3.7);
+    expect(secondOk).toBe(false);
+    expect(store.getState().lastErrorCode).toBe("UPSTREAM_TIMEOUT");
+    expect(store.getState().pois).toHaveLength(3);
+  });
 });
