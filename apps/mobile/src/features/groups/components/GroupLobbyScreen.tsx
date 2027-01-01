@@ -79,7 +79,6 @@ export function GroupLobbyScreen({
   onOpenMap,
   leaderTripNotice = null,
   vehicles = [],
-  activeVehicleId = null,
   hasPromptedVehicle = true,
   onMarkVehiclePrompted,
   onSelectGroupVehicle,
