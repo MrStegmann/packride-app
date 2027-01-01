@@ -190,7 +190,15 @@ export const useRouteStore = createRouteStore({
     downloadCorridorOffline(polyline, routeId),
 });
 
-export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs);
+let isNetworkOnline = true;
+
+export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs, {
+  onOutboxEnqueued: () => {
+    if (isNetworkOnline) {
+      void syncEngine.flush();
+    }
+  },
+});
 
 type Screen =
   | { name: "home" }
@@ -639,6 +647,7 @@ export default function App() {
 
     const unsubscribe = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+      isNetworkOnline = online;
       setIsOnline(online);
       void useAuthStore.getState().handleConnectivityChange(online);
       void useGroupStore.getState().loadGroups(online);

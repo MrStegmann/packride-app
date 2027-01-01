@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_USER_PREFERENCES,
   type OutboxEventDTO,
@@ -12,7 +12,7 @@ import {
   type VehiclePreferencesStorage,
 } from "../store/use-vehicle-store.ts";
 
-function createTestHarness() {
+function createTestHarness(onOutboxEnqueued?: () => void | Promise<void>) {
   let vehicles: VehicleProfileDTO[] = [];
   const outbox: OutboxEventDTO[] = [];
   let prefs: UserPreferences = { ...DEFAULT_USER_PREFERENCES };
@@ -52,7 +52,9 @@ function createTestHarness() {
     now: () => "2027-01-01T12:00:00.000Z",
   });
 
-  const store = createVehicleStore(service, prefsStorage);
+  const store = createVehicleStore(service, prefsStorage, {
+    onOutboxEnqueued,
+  });
   return { store, prefsStorage };
 }
 
@@ -107,5 +109,50 @@ describe("useVehicleStore", () => {
       voice_enabled: false,
       tts_feedback: false,
     });
+  });
+
+  it("triggers non-blocking onOutboxEnqueued only for registered save/delete", async () => {
+    const onOutboxEnqueued = vi.fn(async () => {
+      throw new Error("network down");
+    });
+    const { store } = createTestHarness(onOutboxEnqueued);
+    const registeredUid = "44444444-4444-4444-8444-444444444444";
+
+    await store.getState().saveVehicle(
+      {
+        model_name: "Yamaha MT-07",
+        fuel_type: "gasolina_95",
+        tank_capacity_l: 14,
+        avg_consumption_l_100km: 4.2,
+        initial_fuel_pct: 100,
+      },
+      { ownerId: null, isRegistered: false },
+    );
+    expect(onOutboxEnqueued).not.toHaveBeenCalled();
+
+    const saved = await store.getState().saveVehicle(
+      {
+        model_name: "Yamaha MT-07",
+        fuel_type: "gasolina_95",
+        tank_capacity_l: 14,
+        avg_consumption_l_100km: 4.2,
+        initial_fuel_pct: 80,
+      },
+      { ownerId: registeredUid, isRegistered: true },
+    );
+    expect(saved.ok).toBe(true);
+    expect(onOutboxEnqueued).toHaveBeenCalledTimes(1);
+
+    await store
+      .getState()
+      .deleteActiveVehicle({ ownerId: registeredUid, isRegistered: true });
+    expect(store.getState().activeVehicle).toBeNull();
+    expect(onOutboxEnqueued).toHaveBeenCalledTimes(2);
+    expect(store.getState().lastError).toBeNull();
+
+    await store
+      .getState()
+      .deleteActiveVehicle({ ownerId: registeredUid, isRegistered: true });
+    expect(onOutboxEnqueued).toHaveBeenCalledTimes(2);
   });
 });

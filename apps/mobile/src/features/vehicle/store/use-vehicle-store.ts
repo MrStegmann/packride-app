@@ -17,6 +17,15 @@ export interface VehiclePreferencesStorage {
   saveUserPreferences(patch: Partial<UserPreferences>): UserPreferences;
 }
 
+export interface VehicleStoreOptions {
+  /**
+   * Optional non-blocking hook invoked after an outbox event is enqueued
+   * for a registered user (FR-012). Errors are swallowed so local writes
+   * never fail due to background sync issues.
+   */
+  onOutboxEnqueued?: () => void | Promise<void>;
+}
+
 export interface VehicleStoreState {
   activeVehicle: VehicleProfileDTO | null;
   preferences: UserPreferences;
@@ -41,7 +50,21 @@ export interface VehicleStoreState {
 export function createVehicleStore(
   service: VehicleService,
   prefsStorage: VehiclePreferencesStorage,
+  options?: VehicleStoreOptions,
 ) {
+  const triggerOutboxFlush = () => {
+    if (!options?.onOutboxEnqueued) {
+      return;
+    }
+    try {
+      void Promise.resolve(options.onOutboxEnqueued()).catch(() => {
+        safeLogger.warn("vehicle_outbox_flush_failed");
+      });
+    } catch {
+      safeLogger.warn("vehicle_outbox_flush_failed");
+    }
+  };
+
   return create<VehicleStoreState>((set, get) => ({
     activeVehicle: null,
     preferences: { ...DEFAULT_USER_PREFERENCES },
@@ -71,6 +94,9 @@ export function createVehicleStore(
         const result = await service.saveVehicle(draft, context);
         if (result.ok) {
           set({ activeVehicle: result.vehicle, isLoading: false });
+          if (context.isRegistered && context.ownerId !== null) {
+            triggerOutboxFlush();
+          }
         } else {
           set({ isLoading: false });
         }
@@ -89,8 +115,16 @@ export function createVehicleStore(
     async deleteActiveVehicle(context) {
       set({ isLoading: true, lastError: null });
       try {
+        const hadActiveVehicle = get().activeVehicle !== null;
         await service.deleteActiveVehicle(context);
         set({ activeVehicle: null, isLoading: false });
+        if (
+          hadActiveVehicle &&
+          context.isRegistered &&
+          context.ownerId !== null
+        ) {
+          triggerOutboxFlush();
+        }
       } catch (error) {
         safeLogger.warn("vehicle_delete_failed");
         set({

@@ -219,3 +219,10 @@ Task: "T017 Add setEstimatedRangeKm to apps/mobile/src/features/driving/services
 4. US4 → MMKV personal preferences & `isDriving` road-safety lock.
 5. US5 → conditional outbox backup for registered users + `Log In` conflict preservation.
 6. Polish → full Vitest, typecheck, lint, and quickstart verification.
+
+
+## Phase 9: Convergence
+
+- [X] T037 Trigger non-blocking `syncEngine.flush()` (when online and registered) after `VehicleService.saveVehicle` or `deleteActiveVehicle` enqueues an outbox event in `apps/mobile/src/App.tsx` and `apps/mobile/src/features/vehicle/store/use-vehicle-store.ts` per FR-012 / US5/AC1 (partial)
+- [X] T038 Allow browsing all 18 entries of `VEHICLE_CATALOG` (remove unconditional `.slice(0, 6)` truncation or add a show-all toggle with match count) in `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` per FR-001 (partial)
+- [X] T039 Reject blank `initialFuelPctText` as invalid (`NaN`) instead of coercing `""` to `0` in `ProfileSettingsScreen.handleSave` (`apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx`) per FR-003 (partial)

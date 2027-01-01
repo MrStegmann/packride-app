@@ -35,6 +35,15 @@ const FUEL_LABELS: Record<CombustionFuelType, string> = {
 
 const OPACITY_PRESETS = [25, 50, 75, 100] as const;
 const SNOOZE_PRESETS: readonly SnoozeIntervalMin[] = [5, 10, 15];
+const INITIAL_CATALOG_PREVIEW_COUNT = 6;
+
+function parseNumericInput(raw: string): number {
+  const normalized = raw.trim().replace(",", ".");
+  if (normalized === "") {
+    return Number.NaN;
+  }
+  return Number(normalized);
+}
 
 export interface ProfileSettingsScreenProps {
   useVehicleStore: UseBoundStore<StoreApi<VehicleStoreState>>;
@@ -64,6 +73,7 @@ export function ProfileSettingsScreen({
   const canEdit = canAccessProfileSettings({ isDriving, isCopilot });
 
   const [catalogQuery, setCatalogQuery] = useState("");
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [selectedCatalogEntry, setSelectedCatalogEntry] =
     useState<VehicleCatalogEntry | null>(null);
 
@@ -97,6 +107,11 @@ export function ProfileSettingsScreen({
     () => searchVehicleCatalog(catalogQuery),
     [catalogQuery],
   );
+  const visibleCatalog = showAllCatalog
+    ? filteredCatalog
+    : filteredCatalog.slice(0, INITIAL_CATALOG_PREVIEW_COUNT);
+  const hasMoreCatalogEntries =
+    filteredCatalog.length > INITIAL_CATALOG_PREVIEW_COUNT;
 
   const handleSelectCatalog = (entry: VehicleCatalogEntry) => {
     setSelectedCatalogEntry(entry);
@@ -110,9 +125,9 @@ export function ProfileSettingsScreen({
 
   const handleSave = async () => {
     setSaveSuccessMsg(null);
-    const tank = Number(tankCapacityText.replace(",", "."));
-    const consumption = Number(consumptionText.replace(",", "."));
-    const initialFuelPct = Number(initialFuelPctText.replace(",", "."));
+    const tank = parseNumericInput(tankCapacityText);
+    const consumption = parseNumericInput(consumptionText);
+    const initialFuelPct = parseNumericInput(initialFuelPctText);
 
     const result = await saveVehicle(
       {
@@ -236,8 +251,12 @@ export function ProfileSettingsScreen({
             onChangeText={setCatalogQuery}
             accessibilityLabel="Buscar en catálogo de motos"
           />
+          <Text style={styles.catalogCountText}>
+            {filteredCatalog.length}{" "}
+            {filteredCatalog.length === 1 ? "modelo" : "modelos"}
+          </Text>
           <View style={styles.catalogList}>
-            {filteredCatalog.slice(0, 6).map((entry) => {
+            {visibleCatalog.map((entry) => {
               const isSelected = selectedCatalogEntry?.id === entry.id;
               return (
                 <Pressable
@@ -257,6 +276,19 @@ export function ProfileSettingsScreen({
                 </Pressable>
               );
             })}
+            {hasMoreCatalogEntries ? (
+              <Pressable
+                style={styles.catalogToggleButton}
+                onPress={() => setShowAllCatalog((prev) => !prev)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.catalogToggleText}>
+                  {showAllCatalog
+                    ? "Mostrar menos"
+                    : `Ver los ${filteredCatalog.length} modelos`}
+                </Text>
+              </Pressable>
+            ) : null}
             {filteredCatalog.length === 0 ? (
               <Text style={styles.emptyCatalogText}>
                 Sin coincidencias en el catálogo. Puedes introducir los datos
@@ -608,8 +640,27 @@ const styles = StyleSheet.create({
     color: "#0f172a",
   },
   catalogList: {
-    marginTop: 10,
+    marginTop: 8,
     gap: 8,
+  },
+  catalogCountText: {
+    marginTop: 8,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#64748b",
+  },
+  catalogToggleButton: {
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+    backgroundColor: "#f8fafc",
+    alignItems: "center",
+  },
+  catalogToggleText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#2563eb",
   },
   catalogItem: {
     padding: 10,
