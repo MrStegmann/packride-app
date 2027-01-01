@@ -195,6 +195,48 @@ function addWaypointAndRecalculate(point: RoutePoint): void {
     });
 }
 
+function removeWaypointAndRecalculate(waypointId: string): void {
+  const targetWp = useRouteStore
+    .getState()
+    .waypoints.find((wp) => wp.id === waypointId);
+  if (!targetWp) {
+    return;
+  }
+
+  const acceptedPoi = usePoisStore.getState().acceptedStopPoi;
+  if (
+    acceptedPoi &&
+    haversineDistanceMeters(
+      { lat: targetWp.lat, lng: targetWp.lng },
+      { lat: acceptedPoi.lat, lng: acceptedPoi.lng },
+    ) < 50
+  ) {
+    usePoisStore.getState().setAcceptedStopPoi(null);
+  }
+
+  void getCurrentGpsPoint()
+    .then((gpsPoint) => {
+      useRouteStore.getState().setOrigin(gpsPoint);
+    })
+    .catch(() => {
+      // Keep existing origin if GPS lookup fails transiently.
+    })
+    .finally(() => {
+      const latest = useRouteStore.getState();
+      latest.removeWaypoint(waypointId);
+      if (latest.origin && latest.destination) {
+        void latest.recalculateRoute().then(() => {
+          const updated = useRouteStore.getState();
+          if (!updated.errorCode && updated.distanceM !== null) {
+            useDrivingStore
+              .getState()
+              .setTripTotalDistanceM(updated.distanceM);
+          }
+        });
+      }
+    });
+}
+
 function submitPoiStopProposal(poi: PoiDTO): void {
   const groupState = useGroupStore.getState();
   const drivingGroupId = useDrivingStore.getState().activeGroupId;
@@ -1395,6 +1437,7 @@ export default function App() {
         }}
         isLeader={isLeader}
         isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
+        destination={activeRouteDestination}
         destinationLabel={activeRouteDestination?.label ?? null}
         totalDistanceM={activeRouteDistanceM}
         etaSec={activeRouteEtaSec}
@@ -1456,6 +1499,9 @@ export default function App() {
         onAddWaypoint={(point) => {
           addWaypointAndRecalculate(point);
         }}
+        onRemoveWaypoint={
+          isLeader || isSoloRider ? removeWaypointAndRecalculate : undefined
+        }
         onBackToLobby={() => {
           // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
           setScreen({ name: "lobby", groupId: screen.groupId });

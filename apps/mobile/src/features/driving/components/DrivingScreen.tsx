@@ -62,6 +62,7 @@ export interface DrivingScreenProps {
   onEndTrip?: () => void;
   isLeader?: boolean;
   isRerouting?: boolean;
+  destination?: RoutePoint | null;
   destinationLabel?: string | null;
   totalDistanceM?: number | null;
   etaSec?: number | null;
@@ -72,6 +73,7 @@ export interface DrivingScreenProps {
   onToggleExclusion?: (key: ExclusionKey) => void;
   onChangeDestination?: (point: RoutePoint) => void;
   onAddWaypoint?: (point: RoutePoint) => void;
+  onRemoveWaypoint?: (waypointId: string) => void;
   usePoisStore?: UseBoundStore<StoreApi<PoisStoreState>>;
   isCopilot?: boolean;
   isSoloRider?: boolean;
@@ -171,6 +173,7 @@ export function DrivingScreen({
   onEndTrip,
   isLeader = false,
   isRerouting = false,
+  destination = null,
   destinationLabel = null,
   totalDistanceM = null,
   etaSec = null,
@@ -181,6 +184,7 @@ export function DrivingScreen({
   onToggleExclusion,
   onChangeDestination,
   onAddWaypoint,
+  onRemoveWaypoint,
   usePoisStore: poisStoreHook,
   isCopilot = false,
   isSoloRider = false,
@@ -227,10 +231,16 @@ export function DrivingScreen({
 
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [showRouteOptions, setShowRouteOptions] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{
+    lat: number;
+    lng: number;
+    seq: number;
+  } | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
   const [mapHeadingDeg, setMapHeadingDeg] = useState(0);
   const lastHeadingRef = useRef(0);
+  const focusSeqRef = useRef(0);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
   const selfSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const leaderSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
@@ -461,6 +471,7 @@ export function DrivingScreen({
     userInteractionLockUntilRef.current = 0;
     isFollowingRef.current = true;
     lastCameraTargetRef.current = null;
+    setFocusRequest(null);
     if (!cameraRef.current) {
       // Camera is unmounted in "free" mode to clear Fabric's stale `stop` prop.
       // Center once it remounts after `setCameraMode("follow")`.
@@ -553,12 +564,46 @@ export function DrivingScreen({
     userInteractionLockUntilRef.current =
       Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
     lastCameraTargetRef.current = null;
+    setFocusRequest(null);
     clearRecenterTimer();
     setCameraMode("free");
     if (!isUserTouchingRef.current) {
       scheduleAutoRecenter();
     }
   }, [clearRecenterTimer, scheduleAutoRecenter, setCameraMode, useDrivingStore]);
+
+  const handleFocusPoint = useCallback(
+    (point: { lat: number; lng: number }) => {
+      clearRecenterTimer();
+      isFollowingRef.current = false;
+      isUserTouchingRef.current = false;
+      lastCameraTargetRef.current = null;
+      userInteractionLockUntilRef.current =
+        Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
+      setCameraMode("free");
+      focusSeqRef.current += 1;
+      setFocusRequest({
+        lat: point.lat,
+        lng: point.lng,
+        seq: focusSeqRef.current,
+      });
+    },
+    [clearRecenterTimer, setCameraMode],
+  );
+
+  useEffect(() => {
+    if (!focusRequest || !cameraRef.current) {
+      return;
+    }
+    cameraRef.current.setCamera({
+      centerCoordinate: [focusRequest.lng, focusRequest.lat],
+      zoomLevel: 15,
+      pitch: 0,
+      heading: 0,
+      animationDuration: 500,
+      animationMode: "flyTo",
+    });
+  }, [focusRequest]);
 
   const syncMapHeading = useCallback((heading: unknown) => {
     if (typeof heading !== "number" || !Number.isFinite(heading)) {
@@ -983,7 +1028,7 @@ export function DrivingScreen({
           }
         }}
       >
-        {cameraMode === "follow" ? (
+        {cameraMode === "follow" || focusRequest !== null ? (
           <MapLibreGL.Camera
             ref={cameraRef}
             defaultSettings={
@@ -1544,10 +1589,15 @@ export function DrivingScreen({
 
         <TripSummaryPanel
           destinationLabel={destinationLabel}
+          destination={destination}
           remainingDistanceM={remainingDistanceM}
           totalDistanceM={effectiveTotalDistanceM}
           remainingEtaSec={remainingEtaSec}
           stopCount={waypoints.length}
+          waypoints={waypoints}
+          onFocusWaypoint={handleFocusPoint}
+          onRemoveWaypoint={onRemoveWaypoint}
+          onFocusDestination={handleFocusPoint}
           onCancelTrip={isLeader && onEndTrip ? onEndTrip : undefined}
           compact={isLandscape}
         />
