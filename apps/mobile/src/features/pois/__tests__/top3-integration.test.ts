@@ -1,0 +1,69 @@
+import { describe, expect, it } from "vitest";
+import type { PoiDTO } from "@packride/shared-types";
+import { createPoisStore } from "../store/use-pois-store.ts";
+
+function makePoi(overrides: Partial<PoiDTO> & { id: string }): PoiDTO {
+  return {
+    category: "fuel",
+    name: overrides.id,
+    lat: 40.4,
+    lng: -3.7,
+    exit_s_m: 1000,
+    detour_distance_m: 300,
+    detour_duration_sec: 30,
+    oneway_opposite: false,
+    fuel_prices: null,
+    ...overrides,
+  };
+}
+
+describe("Top 3 anti-detour store integration", () => {
+  const candidates: PoiDTO[] = [
+    makePoi({ id: "opp", oneway_opposite: true, exit_s_m: 200 }),
+    makePoi({ id: "far", detour_distance_m: 1800, exit_s_m: 300 }),
+    makePoi({ id: "slow", detour_duration_sec: 240, exit_s_m: 400 }),
+    makePoi({ id: "f1", category: "fuel", exit_s_m: 650 }),
+    makePoi({ id: "r1", category: "rest_area", exit_s_m: 1200 }),
+    makePoi({ id: "f2", category: "fuel", exit_s_m: 2500 }),
+    makePoi({ id: "f3", category: "fuel", exit_s_m: 4200 }),
+    makePoi({ id: "f4", category: "fuel", exit_s_m: 6000 }),
+  ];
+
+  it("filters invalid candidates, switches separated/unified, and evicts past +30 m", () => {
+    const store = createPoisStore({
+      prefs: {
+        getPoiCategoryOverride: () => null,
+        setPoiCategoryOverride: () => undefined,
+      },
+    });
+    store
+      .getState()
+      .initializeForGroup("g1", ["fuel", "rest_area"], "separated");
+    store.getState().setPois(candidates);
+    store.getState().setUserProgressM(0);
+
+    const sep = store.getState().getTop3();
+    expect(sep.layout).toBe("separated");
+    if (sep.layout === "separated") {
+      expect(sep.fuel.map((c) => c.poi.id)).toEqual(["f1", "f2", "f3"]);
+      expect(sep.fuel[0]?.formatted_distance).toBe("650 m");
+      expect(sep.other.map((c) => c.poi.id)).toEqual(["r1"]);
+    }
+
+    // Advance past f1 exit (650 + 31 = 681 m) -> f1 evicted, f4 promoted
+    store.getState().setUserProgressM(681);
+    const sepAfterEvict = store.getState().getTop3();
+    expect(sepAfterEvict.layout).toBe("separated");
+    if (sepAfterEvict.layout === "separated") {
+      expect(sepAfterEvict.fuel.map((c) => c.poi.id)).toEqual(["f2", "f3", "f4"]);
+    }
+
+    // Switch to unified
+    store.getState().setTop3Layout("unified");
+    const uni = store.getState().getTop3();
+    expect(uni.layout).toBe("unified");
+    if (uni.layout === "unified") {
+      expect(uni.items.map((c) => c.poi.id)).toEqual(["r1", "f2", "f3"]);
+    }
+  });
+});

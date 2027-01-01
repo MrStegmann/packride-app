@@ -161,3 +161,20 @@ export {
   buildTelemetryChannelName,
   type TelemetryFrameDTO,
 } from "./telemetry.ts";
+
+export {
+  FuelPricesSchema,
+  PoiDTOSchema,
+  Top3CandidateDTOSchema,
+  PoiProxySourceCacheSchema,
+  PoiProxyPricesStatusSchema,
+  PoiProxyResponseDTOSchema,
+  RefuelLogLocalSchema,
+  type FuelPrices,
+  type PoiDTO,
+  type Top3CandidateDTO,
+  type PoiProxySourceCache,
+  type PoiProxyPricesStatus,
+  type PoiProxyResponseDTO,
+  type RefuelLogLocal,
+} from "./pois.ts";

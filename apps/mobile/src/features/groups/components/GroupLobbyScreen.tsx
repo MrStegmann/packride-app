@@ -23,6 +23,7 @@ import { GearIcon } from "../../route-planning/components/RouteOptionsPanel.tsx"
 import type { GroupStoreState } from "../store/use-group-store.ts";
 import { GroupSettingsSheet } from "./GroupSettingsSheet.tsx";
 import { GroupVehicleSelectorModal } from "./GroupVehicleSelectorModal.tsx";
+import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
 
 function HomeIcon({ color = "#111827", size = 22 }: { color?: string; size?: number }) {
   return (
@@ -57,6 +58,14 @@ export interface GroupLobbyScreenProps {
   onOpenAddVehicle?: (groupId: string) => void;
   /** True when the device GPS hysteresis detects active driving movement. */
   isGpsDriving?: boolean;
+  refuelPromptVisible?: boolean;
+  refuelStationName?: string | null;
+  onDismissRefuelPrompt?: () => void;
+  onConfirmRefuel?: (payload: {
+    isFullTank: boolean;
+    litersRaw?: string;
+    totalPriceRaw?: string;
+  }) => Promise<{ ok: boolean; error?: string }> | { ok: boolean; error?: string };
 }
 
 /**
@@ -84,6 +93,10 @@ export function GroupLobbyScreen({
   onSelectGroupVehicle,
   onOpenAddVehicle,
   isGpsDriving = false,
+  refuelPromptVisible = false,
+  refuelStationName = null,
+  onDismissRefuelPrompt,
+  onConfirmRefuel,
 }: GroupLobbyScreenProps) {
   const activeGroup = useGroupStore((s) => s.activeGroup);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
@@ -742,6 +755,15 @@ export function GroupLobbyScreen({
             setShowVehicleModal(false);
             setIsFirstEntryVehiclePrompt(false);
           }}
+        />
+      ) : null}
+
+      {onConfirmRefuel && onDismissRefuelPrompt ? (
+        <RefuelPromptModal
+          visible={refuelPromptVisible}
+          stationName={refuelStationName}
+          onDismiss={onDismissRefuelPrompt}
+          onConfirm={onConfirmRefuel}
         />
       ) : null}
     </View>

@@ -65,3 +65,12 @@ export {
   type DeadReckoningMode,
   type DeadReckoningResult,
 } from "./dead-reckoning.ts";
+
+export {
+  POI_ANTI_DETOUR_DEFAULTS,
+  isWithinSpainFuelCoverage,
+  getOsmCellKey,
+  formatPoiDistance,
+  evaluateTop3Candidates,
+  type Top3Result,
+} from "./pois.ts";

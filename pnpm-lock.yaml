@@ -41,6 +41,9 @@ importers:
       '@packride/vehicle-catalog':
         specifier: workspace:*
         version: link:../../packages/vehicle-catalog
+      '@packride/voice-intents':
+        specifier: workspace:*
+        version: link:../../packages/voice-intents
       '@react-native-community/netinfo':
         specifier: ^11.4.1
         version: 11.4.1(react-native@0.79.6(@babel/core@7.29.21)(@types/react@19.0.14)(react@19.0.0))

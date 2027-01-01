@@ -64,7 +64,7 @@ export async function sha256Hex(input: string): Promise<string> {
  * Never embeds plain-text user search queries (`q`) in the key.
  */
 export async function buildCacheKey(
-  endpoint: "routing" | "geocoding",
+  endpoint: "routing" | "geocoding" | "pois_osm" | "pois_fuel_es",
   normalizedPayload: unknown,
 ): Promise<string> {
   const digest = await sha256Hex(`${endpoint}:${JSON.stringify(normalizedPayload)}`);

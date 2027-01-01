@@ -38,6 +38,13 @@ import { GpsPermissionBanner } from "./GpsPermissionBanner.tsx";
 import { LaggingPill } from "./LaggingPill.tsx";
 import { SpeedLimitBadge } from "./SpeedLimitBadge.tsx";
 import { TripSummaryPanel } from "./TripSummaryPanel.tsx";
+import { PoiCategoryPicker } from "../../pois/components/PoiCategoryPicker.tsx";
+import { PoiMapLayer } from "../../pois/components/PoiMapLayer.tsx";
+import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
+import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
+import { Top3Widget } from "../../pois/components/Top3Widget.tsx";
+import type { PoisStoreState } from "../../pois/store/use-pois-store.ts";
+import type { PoiDTO } from "@packride/shared-types";
 import type { StoreApi, UseBoundStore } from "zustand";
 
 export interface DrivingScreenProps {
@@ -59,6 +66,11 @@ export interface DrivingScreenProps {
   onToggleExclusion?: (key: ExclusionKey) => void;
   onChangeDestination?: (point: RoutePoint) => void;
   onAddWaypoint?: (point: RoutePoint) => void;
+  usePoisStore?: UseBoundStore<StoreApi<PoisStoreState>>;
+  isCopilot?: boolean;
+  onProposePoiStop?: (poi: PoiDTO) => void | Promise<void>;
+  currentDistanceKm?: number;
+  stopFrequencyKm?: number;
 }
 
 const EMPTY_GEOJSON: TelemetryFeatureCollection = {
@@ -159,7 +171,16 @@ export function DrivingScreen({
   onToggleExclusion,
   onChangeDestination,
   onAddWaypoint,
+  usePoisStore: poisStoreHook,
+  isCopilot = false,
+  onProposePoiStop,
+  currentDistanceKm = 0,
+  stopFrequencyKm,
 }: DrivingScreenProps) {
+  const poisState = poisStoreHook ? poisStoreHook() : null;
+  const visiblePois = poisState ? poisState.getVisiblePois() : [];
+  const top3Result = poisState ? poisState.getTop3() : null;
+  const effectivePoiCategories = poisState ? poisState.getEffectiveCategories() : [];
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
   const followCameraPadding = useMemo(
@@ -1072,8 +1093,68 @@ export function DrivingScreen({
             }}
           />
         </MapLibreGL.ShapeSource>
+        {poisState ? (
+          <PoiMapLayer
+            pois={visiblePois}
+            onSelectPoi={(poi) => {
+              void onProposePoiStop?.(poi);
+            }}
+          />
+        ) : null}
       </MapLibreGL.MapView>
       </View>
+
+      {poisState && top3Result ? (
+        <View
+          style={{
+            position: "absolute",
+            left: 12,
+            right: 12,
+            bottom: 132,
+            gap: 8,
+            zIndex: 20,
+          }}
+          pointerEvents="box-none"
+        >
+          {!isCopilot ? (
+            <ReminderBanner
+              reminder={poisState.reminder}
+              noCandidateNotice={poisState.noCandidateNotice}
+              onYes={() => {
+                void poisState.handleReminderYes(currentDistanceKm, stopFrequencyKm);
+              }}
+              onNo={() => {
+                poisState.handleReminderNo(currentDistanceKm, stopFrequencyKm);
+              }}
+              onSnooze={() => {
+                poisState.handleReminderSnooze(currentDistanceKm);
+              }}
+            />
+          ) : null}
+          <PoiCategoryPicker
+            activeCategories={effectivePoiCategories}
+            hasLocalOverride={poisState.localCategoryOverride !== null}
+            onToggleCategory={(cat) => poisState.toggleLocalCategory(cat)}
+            onResetToGroupDefaults={() => poisState.setLocalCategoryOverride(null)}
+          />
+          <Top3Widget
+            top3={top3Result}
+            pricesOutOfCoverage={poisState.pricesOutOfCoverage}
+            onToggleLayout={(next) => poisState.setTop3Layout(next)}
+            onSelectCandidate={(poi) => {
+              void onProposePoiStop?.(poi);
+            }}
+          />
+          {!isCopilot ? (
+            <RefuelPromptModal
+              visible={poisState.refuelPromptVisible}
+              stationName={poisState.refuelPromptStation?.name ?? null}
+              onDismiss={() => poisState.dismissRefuelPrompt()}
+              onConfirm={(payload) => poisState.confirmRefuel(payload)}
+            />
+          ) : null}
+        </View>
+      ) : null}
 
       {/* Top HUD */}
       <View

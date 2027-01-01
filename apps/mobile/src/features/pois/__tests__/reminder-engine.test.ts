@@ -1,0 +1,161 @@
+import { describe, expect, it, vi } from "vitest";
+import type { PoiDTO } from "@packride/shared-types";
+import {
+  acceptReminder,
+  createInitialReminderState,
+  dismissReminder,
+  evaluateReminderTick,
+  REMINDER_DEFAULTS,
+  snoozeReminder,
+} from "../services/reminder-engine.ts";
+import { createPoisStore } from "../store/use-pois-store.ts";
+
+const fuelPoi: PoiDTO = {
+  id: "fuel-top1",
+  category: "fuel",
+  name: "Repsol Km 100",
+  lat: 40.5,
+  lng: -3.6,
+  exit_s_m: 102000,
+  detour_distance_m: 200,
+  detour_duration_sec: 30,
+  oneway_opposite: false,
+  fuel_prices: null,
+};
+
+describe("reminder-engine", () => {
+  it("consolidates simultaneous stop and fuel triggers prioritizing fuel", () => {
+    const initial = createInitialReminderState(0, 100);
+    const res = evaluateReminderTick(initial, {
+      currentDistanceKm: 100,
+      nowMs: 1_000,
+      hasVehicle: true,
+      remainingFuelPct: 18,
+      remainingRangeKm: 60,
+    });
+    expect(res.didTrigger).toBe(true);
+    expect(res.state.status).toBe("alert_shown");
+    expect(res.state.reason).toBe("consolidated");
+  });
+
+  it("excludes copilots from personal fuel limit alerts", () => {
+    const initial = createInitialReminderState(0, 100);
+    const res = evaluateReminderTick(initial, {
+      currentDistanceKm: 40,
+      nowMs: 1_000,
+      hasVehicle: true,
+      isCopilot: true,
+      remainingFuelPct: 10,
+      remainingRangeKm: 20,
+    });
+    expect(res.didTrigger).toBe(false);
+    expect(res.state.status).toBe("idle");
+  });
+
+  it("auto-hides after 30 s timeout without consuming a snooze", () => {
+    const shown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 10_000,
+    }).state;
+    const afterTimeout = evaluateReminderTick(shown, {
+      currentDistanceKm: 100,
+      nowMs: 10_000 + REMINDER_DEFAULTS.alertTimeoutMs,
+    });
+    expect(afterTimeout.didTimeout).toBe(true);
+    expect(afterTimeout.state.status).toBe("idle");
+    expect(afterTimeout.state.snoozes).toBe(0);
+  });
+
+  it("enforces strict max 3 snoozes (+15 km or +15 min)", () => {
+    let state = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 0,
+    }).state;
+
+    for (let i = 1; i <= 3; i++) {
+      const snoozed = snoozeReminder(state, 100 + (i - 1) * 15, i * 60_000);
+      expect(snoozed.accepted).toBe(true);
+      expect(snoozed.state.snoozes).toBe(i);
+      state = evaluateReminderTick(snoozed.state, {
+        currentDistanceKm: 100 + i * 15,
+        nowMs: i * 60_000 + 1_000,
+      }).state;
+    }
+
+    const fourth = snoozeReminder(state, 145, 300_000);
+    expect(fourth.accepted).toBe(false);
+    expect(fourth.state.snoozes).toBe(3);
+  });
+
+  it("resets cycle and snoozes = 0 on NO and YES", () => {
+    const shown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 0,
+      hasVehicle: true,
+      remainingFuelPct: 15,
+    }).state;
+
+    const afterNo = dismissReminder({ ...shown, snoozes: 2 }, 100, 100);
+    expect(afterNo.snoozes).toBe(0);
+    expect(afterNo.next_trigger_km).toBe(200);
+    expect(afterNo.fuel_limit_dismissed).toBe(true);
+
+    const afterYes = acceptReminder(
+      { ...shown, snoozes: 2 },
+      100,
+      {
+        layout: "separated",
+        fuel: [
+          {
+            poi: fuelPoi,
+            distance_to_exit_m: 2000,
+            formatted_distance: "2.0 km",
+          },
+        ],
+        other: [],
+      },
+      100,
+    );
+    expect(afterYes.state.snoozes).toBe(0);
+    expect(afterYes.proposedPoi?.id).toBe("fuel-top1");
+  });
+
+  it("supports offline voice-intent parity in usePoisStore", async () => {
+    const onProposeStop = vi.fn(async () => undefined);
+    const speak = vi.fn();
+    const store = createPoisStore({
+      prefs: {
+        getPoiCategoryOverride: () => null,
+        setPoiCategoryOverride: () => undefined,
+      },
+      speaker: { speak },
+      onProposeStop,
+      now: () => 5000,
+    });
+    store.getState().initializeForGroup("g1", ["fuel"], "separated");
+    store.getState().setPois([fuelPoi]);
+    store.getState().setUserProgressM(100_000);
+
+    store.getState().tickReminder({
+      currentDistanceKm: 100,
+      nowMs: 5000,
+      hasVehicle: true,
+      remainingFuelPct: 15,
+    });
+    expect(speak).toHaveBeenCalledTimes(1);
+
+    const matchedSnooze = await store.getState().handleReminderVoice("Posponer", 100);
+    expect(matchedSnooze).toBe(true);
+    expect(store.getState().reminder.snoozes).toBe(1);
+
+    store.getState().tickReminder({
+      currentDistanceKm: 115,
+      nowMs: 10_000,
+      hasVehicle: true,
+      remainingFuelPct: 15,
+    });
+    const matchedYes = await store.getState().handleReminderVoice("Sí", 115);
+    expect(matchedYes).toBe(true);
+    expect(onProposeStop).toHaveBeenCalledWith(fuelPoi);
+  });
+});

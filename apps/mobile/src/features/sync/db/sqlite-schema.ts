@@ -89,4 +89,19 @@ export const SQLITE_SCHEMA_STATEMENTS: readonly string[] = [
 
   `CREATE INDEX IF NOT EXISTS group_members_cache_group_id_idx
     ON group_members_cache (group_id);`,
+
+  `CREATE TABLE IF NOT EXISTS refuel_logs (
+    id TEXT PRIMARY KEY NOT NULL,
+    vehicle_id TEXT,
+    group_id TEXT,
+    is_full_tank INTEGER NOT NULL CHECK (is_full_tank IN (0, 1)),
+    liters REAL CHECK (liters IS NULL OR liters > 0),
+    total_price_eur REAL CHECK (total_price_eur IS NULL OR total_price_eur >= 0),
+    station_poi_id TEXT,
+    station_name TEXT,
+    created_at TEXT NOT NULL
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS refuel_logs_created_at_idx
+    ON refuel_logs (created_at DESC);`,
 ];

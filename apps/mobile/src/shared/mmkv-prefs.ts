@@ -1,9 +1,13 @@
 import { createMMKV } from "react-native-mmkv";
 import {
   DEFAULT_USER_PREFERENCES,
+  PoiCategorySchema,
+  PoiDTOSchema,
   SnoozeIntervalMinSchema,
   Top3LayoutSchema,
   UserPreferencesSchema,
+  type PoiCategory,
+  type PoiDTO,
   type UserPreferences,
 } from "@packride/shared-types";
 
@@ -37,10 +41,32 @@ export type AllowedMmkvKey = UserUiPrefKey | AppUiPrefKey;
 const FORBIDDEN_KEY_PATTERN =
   /(token|jwt|auth|password|secret|email|cookie|apikey|credential|session)/i;
 
+export interface PoiCorridorCacheEntry {
+  pois: PoiDTO[];
+  saved_at: string;
+}
+
+export const POI_CATEGORY_OVERRIDE_PREFIX = "pois.category_override.";
+export const POI_CORRIDOR_CACHE_PREFIX = "pois.corridor_cache.";
+
+export function buildPoiCategoryOverrideKey(groupId: string): string {
+  return `${POI_CATEGORY_OVERRIDE_PREFIX}${groupId}`;
+}
+
+export function buildPoiCorridorCacheKey(groupId: string): string {
+  return `${POI_CORRIDOR_CACHE_PREFIX}${groupId}`;
+}
+
 const ALLOWED_KEYS_SET = new Set<string>([
   ...Object.values(USER_UI_PREF_KEYS),
   ...Object.values(APP_UI_PREF_KEYS),
 ]);
+
+function assertSafeGroupId(groupId: string): void {
+  if (!groupId || FORBIDDEN_KEY_PATTERN.test(groupId)) {
+    throw new Error(`Group key segment "${groupId}" is not allowed in MMKV.`);
+  }
+}
 
 function assertSafePreferenceKey(key: string): asserts key is AllowedMmkvKey {
   if (FORBIDDEN_KEY_PATTERN.test(key) || !ALLOWED_KEYS_SET.has(key)) {
@@ -203,6 +229,79 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
       storage.set(
         USER_UI_PREF_KEYS.promptedVehicleGroupIds,
         JSON.stringify([...existing]),
+      );
+    },
+
+    getPoiCategoryOverride(groupId: string): PoiCategory[] | null {
+      assertSafeGroupId(groupId);
+      const raw = storage.getString(buildPoiCategoryOverrideKey(groupId));
+      if (!raw) {
+        return null;
+      }
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!Array.isArray(parsed)) {
+          return null;
+        }
+        const categories: PoiCategory[] = [];
+        for (const item of parsed) {
+          const result = PoiCategorySchema.safeParse(item);
+          if (result.success) {
+            categories.push(result.data);
+          }
+        }
+        return categories;
+      } catch {
+        return null;
+      }
+    },
+
+    setPoiCategoryOverride(
+      groupId: string,
+      categories: PoiCategory[] | null,
+    ): void {
+      assertSafeGroupId(groupId);
+      const key = buildPoiCategoryOverrideKey(groupId);
+      if (categories === null) {
+        storage.remove(key);
+        return;
+      }
+      const unique = Array.from(
+        new Set(categories.map((cat) => PoiCategorySchema.parse(cat))),
+      );
+      storage.set(key, JSON.stringify(unique));
+    },
+
+    getPoiCorridorCache(groupId: string): PoiCorridorCacheEntry | null {
+      assertSafeGroupId(groupId);
+      const raw = storage.getString(buildPoiCorridorCacheKey(groupId));
+      if (!raw) {
+        return null;
+      }
+      try {
+        const parsed = JSON.parse(raw) as Partial<PoiCorridorCacheEntry>;
+        if (!Array.isArray(parsed.pois) || typeof parsed.saved_at !== "string") {
+          return null;
+        }
+        const validPois: PoiDTO[] = [];
+        for (const item of parsed.pois) {
+          const result = PoiDTOSchema.safeParse(item);
+          if (result.success) {
+            validPois.push(result.data);
+          }
+        }
+        return { pois: validPois, saved_at: parsed.saved_at };
+      } catch {
+        return null;
+      }
+    },
+
+    setPoiCorridorCache(groupId: string, entry: PoiCorridorCacheEntry): void {
+      assertSafeGroupId(groupId);
+      const validated = entry.pois.map((poi) => PoiDTOSchema.parse(poi));
+      storage.set(
+        buildPoiCorridorCacheKey(groupId),
+        JSON.stringify({ pois: validated, saved_at: entry.saved_at }),
       );
     },
 

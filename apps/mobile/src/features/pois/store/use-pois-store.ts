@@ -1,0 +1,436 @@
+import { create } from "zustand";
+import {
+  evaluateTop3Candidates,
+  type Top3Result,
+} from "@packride/geo-core";
+import { matchReminderIntent } from "@packride/voice-intents";
+import type {
+  PoiCategory,
+  PoiDTO,
+  RefuelLogLocal,
+  Top3Layout,
+} from "@packride/shared-types";
+import type { PoisProxyClient } from "../services/pois-proxy-client.ts";
+import {
+  createInitialDwellDetectorState,
+  evaluateDwellSample,
+  type DwellDetectorState,
+} from "../services/refuel-detector.ts";
+import {
+  parseDecimalInput,
+  type RefuelRepository,
+} from "../services/refuel-repository.ts";
+import {
+  acceptReminder,
+  createInitialReminderState,
+  dismissReminder,
+  evaluateReminderTick,
+  REMINDER_DEFAULTS,
+  resetFuelCycleAfterRefuel,
+  resetReminderAfterStop,
+  snoozeReminder,
+  type ReminderEvaluationInput,
+  type ReminderState,
+} from "../services/reminder-engine.ts";
+
+export interface ReminderSpeaker {
+  speak(text: string): void;
+}
+
+export interface PoisStoreDeps {
+  prefs?: {
+    getPoiCategoryOverride(groupId: string): PoiCategory[] | null;
+    setPoiCategoryOverride(groupId: string, categories: PoiCategory[] | null): void;
+  };
+  proxyClient?: PoisProxyClient;
+  refuelRepo?: RefuelRepository;
+  speaker?: ReminderSpeaker;
+  onProposeStop?: (poi: PoiDTO) => Promise<void>;
+  onUpdateVehicleFuel?: (nextFuelPct: number) => Promise<void> | void;
+  createId?: () => string;
+  now?: () => number;
+}
+
+export interface PoisStoreState {
+  groupId: string | null;
+  groupDefaultCategories: PoiCategory[];
+  localCategoryOverride: PoiCategory[] | null;
+  pois: PoiDTO[];
+  userProgressM: number;
+  top3Layout: Top3Layout;
+  isLoadingPois: boolean;
+  fromCorridorCache: boolean;
+  pricesOutOfCoverage: boolean;
+  lastErrorCode: string | null;
+  reminder: ReminderState;
+  acceptedStopPoi: PoiDTO | null;
+  dwellState: DwellDetectorState;
+  refuelPromptVisible: boolean;
+  refuelPromptStation: PoiDTO | null;
+  noCandidateNotice: boolean;
+  lastRefuelLog: RefuelLogLocal | null;
+
+  initializeForGroup: (
+    groupId: string,
+    defaultCategories: PoiCategory[],
+    layout?: Top3Layout,
+  ) => void;
+  setLocalCategoryOverride: (categories: PoiCategory[] | null) => void;
+  toggleLocalCategory: (category: PoiCategory) => void;
+  setPois: (pois: PoiDTO[]) => void;
+  setUserProgressM: (progressM: number) => void;
+  setTop3Layout: (layout: Top3Layout) => void;
+  setAcceptedStopPoi: (poi: PoiDTO | null) => void;
+  getEffectiveCategories: () => PoiCategory[];
+  getVisiblePois: () => PoiDTO[];
+  getTop3: () => Top3Result;
+
+  fetchPoisForLocation: (
+    lat: number,
+    lng: number,
+    options?: { includePrices?: boolean; pricesOnly?: boolean },
+  ) => Promise<void>;
+
+  tickReminder: (input: ReminderEvaluationInput) => void;
+  handleReminderYes: (currentDistanceKm: number, stopFrequencyKm?: number) => Promise<void>;
+  handleReminderNo: (currentDistanceKm: number, stopFrequencyKm?: number) => void;
+  handleReminderSnooze: (currentDistanceKm: number) => boolean;
+  handleReminderVoice: (
+    utterance: string,
+    currentDistanceKm: number,
+    stopFrequencyKm?: number,
+  ) => Promise<boolean>;
+
+  processDwellSample: (input: {
+    lat: number;
+    lng: number;
+    speedKmh: number;
+    nowMs: number;
+    isCopilot: boolean;
+    currentDistanceKm: number;
+    stopFrequencyKm?: number;
+  }) => void;
+
+  dismissRefuelPrompt: () => void;
+  confirmRefuel: (input: {
+    isFullTank: boolean;
+    litersRaw?: string;
+    totalPriceRaw?: string;
+    vehicleId?: string | null;
+    tankCapacityL?: number | null;
+    currentFuelPct?: number | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
+}
+
+const DEFAULT_CATEGORIES: PoiCategory[] = ["fuel", "rest_area"];
+
+function defaultUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function getReminderSpeech(reason: ReminderState["reason"]): string {
+  if (reason === "fuel_limit") {
+    return "Nivel de combustible bajo. ¿Quieres proponer la gasolinera más cercana?";
+  }
+  if (reason === "consolidated") {
+    return "Toca parar y tienes combustible bajo. ¿Quieres proponer la próxima gasolinera?";
+  }
+  return "Has alcanzado tu intervalo de parada. ¿Quieres proponer la próxima parada?";
+}
+
+function createDefaultMemoryPrefs() {
+  const map = new Map<string, PoiCategory[]>();
+  return {
+    getPoiCategoryOverride: (groupId: string) => map.get(groupId) ?? null,
+    setPoiCategoryOverride: (groupId: string, categories: PoiCategory[] | null) => {
+      if (categories === null) {
+        map.delete(groupId);
+      } else {
+        map.set(groupId, categories);
+      }
+    },
+  };
+}
+
+export function createPoisStore(deps: PoisStoreDeps = {}) {
+  const prefs = deps.prefs ?? createDefaultMemoryPrefs();
+  const createId = deps.createId ?? defaultUuid;
+  const now = deps.now ?? (() => Date.now());
+
+  return create<PoisStoreState>((set, get) => ({
+    groupId: null,
+    groupDefaultCategories: [...DEFAULT_CATEGORIES],
+    localCategoryOverride: null,
+    pois: [],
+    userProgressM: 0,
+    top3Layout: "separated",
+    isLoadingPois: false,
+    fromCorridorCache: false,
+    pricesOutOfCoverage: false,
+    lastErrorCode: null,
+    reminder: createInitialReminderState(0, REMINDER_DEFAULTS.stopFrequencyKm),
+    acceptedStopPoi: null,
+    dwellState: createInitialDwellDetectorState(),
+    refuelPromptVisible: false,
+    refuelPromptStation: null,
+    noCandidateNotice: false,
+    lastRefuelLog: null,
+
+    initializeForGroup(groupId, defaultCategories, layout) {
+      const override = prefs.getPoiCategoryOverride(groupId);
+      set({
+        groupId,
+        groupDefaultCategories:
+          defaultCategories.length > 0 ? [...defaultCategories] : [...DEFAULT_CATEGORIES],
+        localCategoryOverride: override,
+        ...(layout ? { top3Layout: layout } : {}),
+        noCandidateNotice: false,
+      });
+    },
+
+    setLocalCategoryOverride(categories) {
+      const { groupId } = get();
+      const next = categories ? Array.from(new Set(categories)) : null;
+      if (groupId) {
+        prefs.setPoiCategoryOverride(groupId, next);
+      }
+      set({ localCategoryOverride: next });
+    },
+
+    toggleLocalCategory(category) {
+      const effective = new Set(get().getEffectiveCategories());
+      if (effective.has(category)) {
+        effective.delete(category);
+      } else {
+        effective.add(category);
+      }
+      get().setLocalCategoryOverride(Array.from(effective));
+    },
+
+    setPois(pois) {
+      set({ pois });
+    },
+
+    setUserProgressM(progressM) {
+      set({ userProgressM: Math.max(0, progressM) });
+    },
+
+    setTop3Layout(layout) {
+      set({ top3Layout: layout });
+    },
+
+    setAcceptedStopPoi(poi) {
+      set({
+        acceptedStopPoi: poi,
+        dwellState: createInitialDwellDetectorState(),
+      });
+    },
+
+    getEffectiveCategories() {
+      const { localCategoryOverride, groupDefaultCategories } = get();
+      return localCategoryOverride ?? groupDefaultCategories;
+    },
+
+    getVisiblePois() {
+      const activeSet = new Set(get().getEffectiveCategories());
+      return get().pois.filter((poi) => activeSet.has(poi.category));
+    },
+
+    getTop3() {
+      const { pois, userProgressM, top3Layout } = get();
+      return evaluateTop3Candidates(
+        pois,
+        userProgressM,
+        get().getEffectiveCategories(),
+        top3Layout,
+      );
+    },
+
+    async fetchPoisForLocation(lat, lng, options) {
+      if (!deps.proxyClient) {
+        return;
+      }
+      const groupId = get().groupId ?? "default";
+      const categories = get().getEffectiveCategories();
+      set({ isLoadingPois: true, lastErrorCode: null });
+
+      const result = await deps.proxyClient.fetchPois({
+        groupId,
+        lat,
+        lng,
+        categories,
+        includePrices: options?.includePrices,
+        pricesOnly: options?.pricesOnly,
+      });
+
+      set({
+        pois: result.pois,
+        isLoadingPois: false,
+        fromCorridorCache: result.fromCorridorCache,
+        pricesOutOfCoverage: result.outOfCoverage,
+        lastErrorCode: result.errorCode,
+      });
+    },
+
+    tickReminder(input) {
+      const res = evaluateReminderTick(get().reminder, input);
+      set({ reminder: res.state });
+      if (res.didTrigger && deps.speaker) {
+        deps.speaker.speak(getReminderSpeech(res.state.reason));
+      }
+    },
+
+    async handleReminderYes(currentDistanceKm, stopFrequencyKm) {
+      const top3 = get().getTop3();
+      const { state, proposedPoi } = acceptReminder(
+        get().reminder,
+        currentDistanceKm,
+        top3,
+        stopFrequencyKm,
+      );
+      set({
+        reminder: state,
+        noCandidateNotice: proposedPoi === null,
+      });
+      if (proposedPoi && deps.onProposeStop) {
+        await deps.onProposeStop(proposedPoi);
+      }
+    },
+
+    handleReminderNo(currentDistanceKm, stopFrequencyKm) {
+      const next = dismissReminder(
+        get().reminder,
+        currentDistanceKm,
+        stopFrequencyKm,
+      );
+      set({ reminder: next, noCandidateNotice: false });
+    },
+
+    handleReminderSnooze(currentDistanceKm) {
+      const res = snoozeReminder(get().reminder, currentDistanceKm, now());
+      if (res.accepted) {
+        set({ reminder: res.state });
+      }
+      return res.accepted;
+    },
+
+    async handleReminderVoice(utterance, currentDistanceKm, stopFrequencyKm) {
+      const intent = matchReminderIntent(utterance);
+      if (!intent) {
+        return false;
+      }
+      if (intent === "VOTE_YES") {
+        await get().handleReminderYes(currentDistanceKm, stopFrequencyKm);
+        return true;
+      }
+      if (intent === "VOTE_NO") {
+        get().handleReminderNo(currentDistanceKm, stopFrequencyKm);
+        return true;
+      }
+      return get().handleReminderSnooze(currentDistanceKm);
+    },
+
+    processDwellSample(input) {
+      const res = evaluateDwellSample(get().dwellState, {
+        lat: input.lat,
+        lng: input.lng,
+        speedKmh: input.speedKmh,
+        nowMs: input.nowMs,
+        acceptedStopPoi: get().acceptedStopPoi,
+        knownPois: get().pois,
+        isCopilot: input.isCopilot,
+      });
+
+      const patch: Partial<PoisStoreState> = { dwellState: res.state };
+      if (res.emitStopCompleted) {
+        patch.reminder = resetReminderAfterStop(
+          get().reminder,
+          input.currentDistanceKm,
+          input.stopFrequencyKm,
+        );
+      }
+      if (res.emitRefuelPrompt) {
+        patch.refuelPromptVisible = true;
+        patch.refuelPromptStation = res.station;
+      }
+      set(patch);
+    },
+
+    dismissRefuelPrompt() {
+      set({ refuelPromptVisible: false, refuelPromptStation: null });
+    },
+
+    async confirmRefuel(input) {
+      let liters: number | null = null;
+      if (!input.isFullTank) {
+        const parsedLiters = parseDecimalInput(input.litersRaw ?? "");
+        if (parsedLiters === null || parsedLiters <= 0) {
+          return { ok: false, error: "Introduce litros válidos (> 0)." };
+        }
+        liters = parsedLiters;
+      }
+
+      let totalPriceEur: number | null = null;
+      if (input.totalPriceRaw && input.totalPriceRaw.trim().length > 0) {
+        const parsedPrice = parseDecimalInput(input.totalPriceRaw);
+        if (parsedPrice === null || parsedPrice < 0) {
+          return { ok: false, error: "Precio total inválido (>= 0)." };
+        }
+        totalPriceEur = parsedPrice;
+      }
+
+      const station = get().refuelPromptStation;
+      const log: RefuelLogLocal = {
+        id: createId(),
+        vehicle_id: input.vehicleId ?? null,
+        group_id: get().groupId,
+        is_full_tank: input.isFullTank,
+        liters,
+        total_price_eur: totalPriceEur,
+        station_poi_id: station?.id ?? null,
+        station_name: station?.name ?? null,
+        created_at: new Date(now()).toISOString(),
+      };
+
+      if (deps.refuelRepo) {
+        await deps.refuelRepo.save(log);
+      }
+
+      if (
+        deps.onUpdateVehicleFuel &&
+        input.tankCapacityL &&
+        input.tankCapacityL > 0
+      ) {
+        const nextPct = input.isFullTank
+          ? 100
+          : Math.min(
+              100,
+              Math.max(
+                0,
+                (input.currentFuelPct ?? 0) +
+                  ((liters ?? 0) / input.tankCapacityL) * 100,
+              ),
+            );
+        await deps.onUpdateVehicleFuel(nextPct);
+      }
+
+      set({
+        lastRefuelLog: log,
+        refuelPromptVisible: false,
+        refuelPromptStation: null,
+        reminder: resetFuelCycleAfterRefuel(get().reminder),
+      });
+
+      return { ok: true };
+    },
+  }));
+}
+
+export const usePoisStore = createPoisStore();

@@ -1,0 +1,137 @@
+import { describe, expect, it } from "vitest";
+import {
+  evaluateTop3Candidates,
+  formatPoiDistance,
+  getOsmCellKey,
+  isWithinSpainFuelCoverage,
+  type PoiCandidateInput,
+} from "../pois.ts";
+
+function makePoi(overrides: Partial<PoiCandidateInput> & { id: string }): PoiCandidateInput {
+  return {
+    category: "fuel",
+    name: `POI ${overrides.id}`,
+    lat: 40.4168,
+    lng: -3.7038,
+    exit_s_m: 1000,
+    detour_distance_m: 300,
+    detour_duration_sec: 40,
+    oneway_opposite: false,
+    fuel_prices: null,
+    ...overrides,
+  };
+}
+
+describe("isWithinSpainFuelCoverage", () => {
+  it("returns true for Peninsular Spain, Balearic, Canary Islands, and Ceuta/Melilla", () => {
+    expect(isWithinSpainFuelCoverage(40.4168, -3.7038)).toBe(true); // Madrid
+    expect(isWithinSpainFuelCoverage(41.3874, 2.1686)).toBe(true); // Barcelona
+    expect(isWithinSpainFuelCoverage(42.8805, -8.5457)).toBe(true); // Santiago de Compostela
+    expect(isWithinSpainFuelCoverage(39.5696, 2.6502)).toBe(true); // Palma
+    expect(isWithinSpainFuelCoverage(28.1235, -15.4363)).toBe(true); // Las Palmas
+    expect(isWithinSpainFuelCoverage(35.8894, -5.3213)).toBe(true); // Ceuta
+  });
+
+  it("returns false for Portugal, France, Andorra, and invalid coordinates", () => {
+    expect(isWithinSpainFuelCoverage(38.7223, -9.1393)).toBe(false); // Lisbon
+    expect(isWithinSpainFuelCoverage(41.1579, -8.6291)).toBe(false); // Porto
+    expect(isWithinSpainFuelCoverage(39.6, -8.2)).toBe(false); // Central Portugal
+    expect(isWithinSpainFuelCoverage(37.1, -8.6)).toBe(false); // Algarve
+    expect(isWithinSpainFuelCoverage(42.5063, 1.5218)).toBe(false); // Andorra
+    expect(isWithinSpainFuelCoverage(48.8566, 2.3522)).toBe(false); // Paris
+    expect(isWithinSpainFuelCoverage(Number.NaN, -3.7)).toBe(false);
+    expect(isWithinSpainFuelCoverage(40.4, Number.POSITIVE_INFINITY)).toBe(false);
+  });
+});
+
+describe("getOsmCellKey", () => {
+  it("buckets coordinates into 0.1 x 0.1 degree cells", () => {
+    expect(getOsmCellKey(40.71234, -3.59123)).toBe("40.7_-3.6");
+    expect(getOsmCellKey(40.7999, -3.5001)).toBe("40.7_-3.6");
+    expect(getOsmCellKey(0.01, -0.01)).toBe("0.0_-0.1");
+    expect(getOsmCellKey(-0.0, 0.0)).toBe("0.0_0.0");
+  });
+});
+
+describe("formatPoiDistance", () => {
+  it("rounds distances below 975 m to nearest 50 m and >= 975 m to 0.1 km", () => {
+    expect(formatPoiDistance(0)).toBe("0 m");
+    expect(formatPoiDistance(-20)).toBe("0 m");
+    expect(formatPoiDistance(630)).toBe("650 m");
+    expect(formatPoiDistance(624)).toBe("600 m");
+    expect(formatPoiDistance(974)).toBe("950 m");
+    expect(formatPoiDistance(975)).toBe("1.0 km");
+    expect(formatPoiDistance(1000)).toBe("1.0 km");
+    expect(formatPoiDistance(4249)).toBe("4.2 km");
+    expect(formatPoiDistance(Number.NaN)).toBe("0 m");
+  });
+});
+
+describe("evaluateTop3Candidates", () => {
+  it("filters out oneway_opposite, detour > 1500m, duration > 180s, and inactive categories", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({ id: "opposite", oneway_opposite: true, exit_s_m: 100 }),
+      makePoi({ id: "too-far", detour_distance_m: 1501, exit_s_m: 200 }),
+      makePoi({ id: "too-slow", detour_duration_sec: 181, exit_s_m: 300 }),
+      makePoi({ id: "null-exit", exit_s_m: null }),
+      makePoi({ id: "null-detour", detour_distance_m: null }),
+      makePoi({ id: "null-duration", detour_duration_sec: null }),
+      makePoi({ id: "inactive", category: "tourism", exit_s_m: 350 }),
+      makePoi({ id: "v4", exit_s_m: 4200, detour_distance_m: 400 }),
+      makePoi({ id: "v2", exit_s_m: 1650, detour_distance_m: 500 }),
+      makePoi({ id: "v1", exit_s_m: 650, detour_distance_m: 200 }),
+      makePoi({ id: "v3", exit_s_m: 1650, detour_distance_m: 300 }),
+    ];
+
+    const result = evaluateTop3Candidates(candidates, 0, ["fuel"], "unified");
+    expect(result.layout).toBe("unified");
+    if (result.layout === "unified") {
+      expect(result.items.map((i) => i.poi.id)).toEqual(["v1", "v3", "v2"]);
+      expect(result.items[0]?.formatted_distance).toBe("650 m");
+      expect(result.items[1]?.formatted_distance).toBe("1.6 km");
+    }
+  });
+
+  it("evicts candidates immediately once userProgressM > exit_s_m + 30", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({ id: "exit-1000", exit_s_m: 1000 }),
+      makePoi({ id: "exit-2000", exit_s_m: 2000 }),
+    ];
+
+    const atExactGrace = evaluateTop3Candidates(candidates, 1030, ["fuel"], "unified");
+    expect(atExactGrace.layout === "unified" && atExactGrace.items.map((i) => i.poi.id)).toEqual([
+      "exit-1000",
+      "exit-2000",
+    ]);
+
+    const pastGrace = evaluateTop3Candidates(candidates, 1031, ["fuel"], "unified");
+    expect(pastGrace.layout === "unified" && pastGrace.items.map((i) => i.poi.id)).toEqual([
+      "exit-2000",
+    ]);
+  });
+
+  it("separates fuel and other categories up to 3 each in separated layout", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({ id: "f1", category: "fuel", exit_s_m: 500 }),
+      makePoi({ id: "f2", category: "fuel", exit_s_m: 1000 }),
+      makePoi({ id: "f3", category: "fuel", exit_s_m: 1500 }),
+      makePoi({ id: "f4", category: "fuel", exit_s_m: 2000 }),
+      makePoi({ id: "r1", category: "rest_area", exit_s_m: 600 }),
+      makePoi({ id: "r2", category: "restaurant", exit_s_m: 1100 }),
+      makePoi({ id: "r3", category: "lodging", exit_s_m: 1600 }),
+      makePoi({ id: "r4", category: "tourism", exit_s_m: 2100 }),
+    ];
+
+    const result = evaluateTop3Candidates(
+      candidates,
+      0,
+      ["fuel", "rest_area", "restaurant", "lodging", "tourism"],
+      "separated",
+    );
+    expect(result.layout).toBe("separated");
+    if (result.layout === "separated") {
+      expect(result.fuel.map((i) => i.poi.id)).toEqual(["f1", "f2", "f3"]);
+      expect(result.other.map((i) => i.poi.id)).toEqual(["r1", "r2", "r3"]);
+    }
+  });
+});

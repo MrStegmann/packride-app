@@ -1,0 +1,279 @@
+import type { PoiDTO } from "@packride/shared-types";
+import type { Top3Result } from "@packride/geo-core";
+
+export const REMINDER_DEFAULTS = {
+  stopFrequencyKm: 100,
+  fuelPctThreshold: 20,
+  fuelRangeKmThreshold: 50,
+  maxSnoozes: 3,
+  snoozeDistanceKm: 15,
+  snoozeDurationMin: 15,
+  alertTimeoutMs: 30_000,
+} as const;
+
+export type ReminderStatus = "idle" | "alert_shown" | "snoozed";
+export type ReminderReason = "stop_interval" | "fuel_limit" | "consolidated";
+export type ReminderSnoozeUnit = "km" | "min";
+
+export interface ReminderState {
+  status: ReminderStatus;
+  reason: ReminderReason | null;
+  snoozes: number;
+  snooze_unit: ReminderSnoozeUnit | null;
+  next_trigger_km: number | null;
+  next_trigger_at_ms: number | null;
+  shown_at_ms: number | null;
+  fuel_limit_dismissed: boolean;
+}
+
+export interface ReminderEvaluationInput {
+  currentDistanceKm: number;
+  nowMs: number;
+  stopFrequencyKm?: number;
+  autoSuggestFuelOnLimit?: boolean;
+  isCopilot?: boolean;
+  hasVehicle?: boolean;
+  remainingFuelPct?: number | null;
+  remainingRangeKm?: number | null;
+  timeBasedTrip?: boolean;
+}
+
+export function createInitialReminderState(
+  startDistanceKm = 0,
+  stopFrequencyKm: number = REMINDER_DEFAULTS.stopFrequencyKm,
+): ReminderState {
+  return {
+    status: "idle",
+    reason: null,
+    snoozes: 0,
+    snooze_unit: null,
+    next_trigger_km: startDistanceKm + stopFrequencyKm,
+    next_trigger_at_ms: null,
+    shown_at_ms: null,
+    fuel_limit_dismissed: false,
+  };
+}
+
+/**
+ * Evaluates whether a stop/fuel reminder should be shown or auto-hidden (30 s timeout).
+ * - Consolidates simultaneous triggers prioritizing fuel (`consolidated`).
+ * - Excludes copilots from personal fuel autonomy alerts.
+ * - Timeout hides the alert WITHOUT consuming a snooze.
+ */
+export function evaluateReminderTick(
+  state: ReminderState,
+  input: ReminderEvaluationInput,
+): { state: ReminderState; didTrigger: boolean; didTimeout: boolean } {
+  // Auto-hide after 30 s without consuming a snooze
+  if (
+    state.status === "alert_shown" &&
+    state.shown_at_ms !== null &&
+    input.nowMs - state.shown_at_ms >= REMINDER_DEFAULTS.alertTimeoutMs
+  ) {
+    return {
+      state: {
+        ...state,
+        status: "idle",
+        shown_at_ms: null,
+      },
+      didTrigger: false,
+      didTimeout: true,
+    };
+  }
+
+  if (state.status === "alert_shown") {
+    return { state, didTrigger: false, didTimeout: false };
+  }
+
+  const stopFrequencyKm = input.stopFrequencyKm ?? REMINDER_DEFAULTS.stopFrequencyKm;
+  const autoSuggestFuel = input.autoSuggestFuelOnLimit ?? true;
+  const isCopilot = input.isCopilot ?? false;
+  const hasVehicle = input.hasVehicle ?? false;
+
+  const fuelDue =
+    !isCopilot &&
+    hasVehicle &&
+    autoSuggestFuel &&
+    !state.fuel_limit_dismissed &&
+    ((input.remainingFuelPct !== null &&
+      input.remainingFuelPct !== undefined &&
+      input.remainingFuelPct <= REMINDER_DEFAULTS.fuelPctThreshold) ||
+      (input.remainingRangeKm !== null &&
+        input.remainingRangeKm !== undefined &&
+        input.remainingRangeKm <= REMINDER_DEFAULTS.fuelRangeKmThreshold));
+
+  const timeSnoozeDue =
+    state.status === "snoozed" &&
+    state.next_trigger_at_ms !== null &&
+    input.nowMs >= state.next_trigger_at_ms;
+
+  const kmTrigger = state.next_trigger_km ?? stopFrequencyKm;
+  const distanceDue =
+    state.status === "snoozed" && state.snooze_unit === "min"
+      ? timeSnoozeDue
+      : input.currentDistanceKm >= kmTrigger;
+
+  if (!fuelDue && !distanceDue && !timeSnoozeDue) {
+    return { state, didTrigger: false, didTimeout: false };
+  }
+
+  const reason: ReminderReason =
+    fuelDue && distanceDue
+      ? "consolidated"
+      : fuelDue
+      ? "fuel_limit"
+      : state.status === "snoozed" && state.reason
+      ? state.reason
+      : "stop_interval";
+
+  const snoozeUnit: ReminderSnoozeUnit = input.timeBasedTrip ? "min" : "km";
+
+  return {
+    state: {
+      ...state,
+      status: "alert_shown",
+      reason,
+      snooze_unit: snoozeUnit,
+      shown_at_ms: input.nowMs,
+      next_trigger_at_ms: null,
+    },
+    didTrigger: true,
+    didTimeout: false,
+  };
+}
+
+/**
+ * Snoozes an active reminder (+15 km or +15 min). Enforces strict max of 3 snoozes.
+ */
+export function snoozeReminder(
+  state: ReminderState,
+  currentDistanceKm: number,
+  nowMs: number,
+): { state: ReminderState; accepted: boolean } {
+  if (state.status !== "alert_shown") {
+    return { state, accepted: false };
+  }
+  if (state.snoozes >= REMINDER_DEFAULTS.maxSnoozes) {
+    return { state, accepted: false };
+  }
+
+  const unit: ReminderSnoozeUnit = state.snooze_unit ?? "km";
+  return {
+    accepted: true,
+    state: {
+      ...state,
+      status: "snoozed",
+      snoozes: state.snoozes + 1,
+      snooze_unit: unit,
+      shown_at_ms: null,
+      next_trigger_km:
+        unit === "km"
+          ? currentDistanceKm + REMINDER_DEFAULTS.snoozeDistanceKm
+          : state.next_trigger_km,
+      next_trigger_at_ms:
+        unit === "min"
+          ? nowMs + REMINDER_DEFAULTS.snoozeDurationMin * 60_000
+          : null,
+    },
+  };
+}
+
+/**
+ * Dismisses the active reminder (NO): resets cycle and snoozes = 0.
+ */
+export function dismissReminder(
+  state: ReminderState,
+  currentDistanceKm: number,
+  stopFrequencyKm: number = REMINDER_DEFAULTS.stopFrequencyKm,
+): ReminderState {
+  const dismissFuel =
+    state.reason === "fuel_limit" || state.reason === "consolidated";
+  return {
+    status: "idle",
+    reason: null,
+    snoozes: 0,
+    snooze_unit: null,
+    next_trigger_km: currentDistanceKm + stopFrequencyKm,
+    next_trigger_at_ms: null,
+    shown_at_ms: null,
+    fuel_limit_dismissed: dismissFuel ? true : state.fuel_limit_dismissed,
+  };
+}
+
+/**
+ * Picks the Top 1 valid POI candidate to propose when the user answers YES.
+ * Prioritizes `fuel` candidates for `fuel_limit` and `consolidated` reminders.
+ */
+export function selectTop1ReminderCandidate(
+  reason: ReminderReason | null,
+  top3: Top3Result,
+): PoiDTO | null {
+  const wantsFuel = reason === "fuel_limit" || reason === "consolidated";
+  if (top3.layout === "separated") {
+    if (wantsFuel) {
+      return top3.fuel[0]?.poi ?? null;
+    }
+    return top3.other[0]?.poi ?? top3.fuel[0]?.poi ?? null;
+  }
+
+  if (wantsFuel) {
+    return top3.items.find((c) => c.poi.category === "fuel")?.poi ?? null;
+  }
+  return top3.items[0]?.poi ?? null;
+}
+
+/**
+ * Accepts the active reminder (YES): resets snoozes = 0 and selects the Top 1 valid POI.
+ */
+export function acceptReminder(
+  state: ReminderState,
+  currentDistanceKm: number,
+  top3: Top3Result,
+  stopFrequencyKm: number = REMINDER_DEFAULTS.stopFrequencyKm,
+): { state: ReminderState; proposedPoi: PoiDTO | null } {
+  const proposedPoi = selectTop1ReminderCandidate(state.reason, top3);
+  return {
+    proposedPoi,
+    state: {
+      ...state,
+      status: "idle",
+      reason: null,
+      snoozes: 0,
+      snooze_unit: null,
+      next_trigger_km: currentDistanceKm + stopFrequencyKm,
+      next_trigger_at_ms: null,
+      shown_at_ms: null,
+    },
+  };
+}
+
+/**
+ * Resets snooze counter after completing a real stop.
+ */
+export function resetReminderAfterStop(
+  state: ReminderState,
+  currentDistanceKm: number,
+  stopFrequencyKm: number = REMINDER_DEFAULTS.stopFrequencyKm,
+): ReminderState {
+  return {
+    ...state,
+    status: "idle",
+    reason: null,
+    snoozes: 0,
+    snooze_unit: null,
+    next_trigger_km: currentDistanceKm + stopFrequencyKm,
+    next_trigger_at_ms: null,
+    shown_at_ms: null,
+  };
+}
+
+/**
+ * Resets fuel reminder cycle after confirming a refuel.
+ */
+export function resetFuelCycleAfterRefuel(state: ReminderState): ReminderState {
+  return {
+    ...state,
+    fuel_limit_dismissed: false,
+    snoozes: 0,
+  };
+}
