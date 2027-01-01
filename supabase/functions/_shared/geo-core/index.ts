@@ -71,6 +71,7 @@ export {
   isWithinSpainFuelCoverage,
   getOsmCellKey,
   formatPoiDistance,
+  projectPoisOntoRoute,
   evaluateTop3Candidates,
   type Top3Result,
 } from "./pois.ts";

@@ -194,3 +194,41 @@ T028: apps/mobile/src/features/pois/store/use-pois-store.ts
 4. Add US3 → Secure `pois-proxy` Edge Function + Spain fuel prices + corridor cache fallback.
 5. Add US4 → Consolidated stop/fuel reminders, voice/touch parity, snooze cap `3`, and «¿Has repostado?» local-first logging.
 6. Phase 7 → Screen integration + full CI/constitution validation gates.
+
+---
+
+## Phase 8: Convergence
+
+- [X] T035 Fix `evaluateReminderTick` in `apps/mobile/src/features/pois/services/reminder-engine.ts` so `status === "snoozed"` suppresses `fuel_limit`/`consolidated` re-triggers until `next_trigger_km` or `next_trigger_at_ms` is reached, and add regression tests in `apps/mobile/src/features/pois/__tests__/reminder-engine.test.ts` per FR-014 / US4/AC3 (partial)
+- [X] T036 Instantiate `createPoisStore` with concrete dependencies (`uiPrefs`, `createPoisProxyClient`, `createRefuelRepository`, `ReminderSpeaker`, `onProposeStop`, `onUpdateVehicleFuel`) and wire `usePoisStore`, `isCopilot`, `onProposePoiStop`, `currentDistanceKm`, `stopFrequencyKm` into `<DrivingScreen>` and refuel prompt props into `<GroupLobbyScreen>` in `apps/mobile/src/App.tsx` per FR-002..FR-017 / T032 (missing)
+- [X] T037 Add route-projection/enrichment step between `pois-proxy` responses (which return `null` for `exit_s_m`, `detour_distance_m`, `detour_duration_sec`) and `evaluateTop3Candidates` in `@packride/geo-core` / `apps/mobile/src/features/pois/store/use-pois-store.ts` so live POIs populate the Top 3 widget per FR-004, FR-005, FR-007 / SC-001 (missing)
+- [X] T038 Wire live telemetry/interval hooks in `apps/mobile/src/App.tsx` or `apps/mobile/src/features/driving/components/DrivingScreen.tsx` to call `tickReminder`, `processDwellSample`, spoken `ReminderSpeaker` TTS feedback, and offline voice `handleReminderVoice` per FR-012, FR-013, FR-017 / CONST-AI-001 (partial)
+- [X] T039 Pass active `vehicleId`, `tankCapacityL`, and `currentFuelPct` into `poisState.confirmRefuel` from `apps/mobile/src/features/driving/components/DrivingScreen.tsx` (and `apps/mobile/src/App.tsx` for Lobby) so confirming a refuel persists `vehicle_id` and updates vehicle autonomy % per FR-017 / SC-008 (partial)
+- [X] T040 Update `evaluateReminderTick` in `apps/mobile/src/features/pois/services/reminder-engine.ts` so the `30 s` auto-hide timeout suppresses immediate re-trigger on the next tick without consuming a snooze per FR-013 / US4/AC2 (partial)
+- [X] T041 Review/update `apps/mobile/src/features/pois/components/PoiMapLayer.tsx` to use category-distinct `SymbolLayer` icons (or document `CircleLayer` as final design) while preserving `fuel` `1.25x` / `1.0` opacity vs `0.85x` / `0.65` opacity per FR-003 / plan: PoiMapLayer (partial)
+- [X] T042 Handle the case where the Ministry fuel API fails and no stale cache exists in `supabase/functions/pois-proxy/index.ts` so `prices_status` accurately reflects unavailable vs served stale snapshot per FR-011 / contracts/pois-proxy.md (partial)
+
+---
+
+## Phase 9: Convergence
+
+- [X] T043 Connect `reminderSpeaker.speak` to a real local TTS engine (respecting `preferences.tts_feedback`) and wire an offline voice listener/entry point calling `usePoisStore.getState().handleReminderVoice` in `apps/mobile/src/App.tsx` / `apps/mobile/src/features/driving/components/DrivingScreen.tsx` per FR-013 / US4/AC1 / CONST-AI-001 (partial)
+- [X] T044 Replace direct leader `addWaypoint` mutation and non-leader `Alert.alert` stub in `onProposeStop` / `onProposePoiStop` (`apps/mobile/src/App.tsx`) with integration to the group `stop-proposals` flow (without unilaterally editing `group_routes`) once available, and keep `acceptedStopPoi` synced with accepted proposals per FR-015 / US4/AC2 / CONST-CTR-004 (partial)
+- [X] T045 Refine `oneway_opposite` detection so `tags.oneway === "yes"` is evaluated against the user's travel direction (not only static `tags.oneway === "-1"`) in `supabase/functions/pois-proxy/index.ts` and/or `projectPoisOntoRoute` in `packages/geo-core/src/pois.ts` per FR-005 / US2/AC1 (partial)
+- [X] T046 Trigger `usePoisStore.getState().fetchPoisForLocation` when the driving rider enters a new `0.1° × 0.1°` cell (`getOsmCellKey`) along the route rather than only once from `activeRouteOrigin` in `apps/mobile/src/App.tsx` per FR-011 / US3/AC1 (partial)
+
+---
+
+## Phase 10: Convergence
+
+- [X] T047 Remove the `if (self?.is_copilot) return;` guard in `submitPoiStopProposal` (`apps/mobile/src/App.tsx`) so copilots (`is_copilot = true`) can send stop proposals from Top 3/map taps while keeping votes, direct `group_routes` edits, and personal fuel/refuel alerts blocked per FR-015 (contradicts)
+- [ ] T048 Add `expo-speech` (or another linked local TTS dependency) to `apps/mobile/package.json` so `createReminderSpeaker` (`apps/mobile/src/features/pois/services/reminder-speaker.ts`) actually speaks reminders on iOS/Android instead of silently returning `null`, and wire a real offline microphone/STT input feeding `handleReminderVoice` (beyond the touch-only chips in `ReminderBanner.tsx`) per FR-013 / US4/AC1 / CONST-AI-001 (partial)
+- [X] T049 Populate `road_heading_deg` for `oneway="yes"` POIs in `supabase/functions/pois-proxy/index.ts` (or compute direction from Overpass way geometry) so the `angularDifferenceDeg` opposite-direction check in `projectPoisOntoRoute` (`packages/geo-core/src/pois.ts`) executes for live OSM data instead of remaining dead code per FR-005 / US2/AC1 (partial)
+- [ ] T050 Replace the `Alert.alert` stub in `submitPoiStopProposal` (`apps/mobile/src/App.tsx`) with a real client call to the group `stop-proposals` Edge Function once that function is implemented, keeping `acceptedStopPoi` synced with accepted group proposals per FR-015 / US4/AC2 (partial)
+
+---
+
+## Phase 11: Convergence
+
+- [ ] T051 Wire a real offline microphone/STT input feeding `usePoisStore.getState().handleReminderVoice` in `apps/mobile/src/App.tsx` / `apps/mobile/src/features/driving/components/DrivingScreen.tsx` (beyond the simulated touch chips in `apps/mobile/src/features/pois/components/ReminderBanner.tsx`); note that local TTS via `expo-speech` (`~13.1.7`) is already installed in `apps/mobile/package.json` per FR-013 / US4/AC1 / CONST-AI-001 (partial)
+- [ ] T052 Replace the `Alert.alert` stub and immediate local `setAcceptedStopPoi(poi)` call in `submitPoiStopProposal` (`apps/mobile/src/App.tsx`) with a real client call to the group `stop-proposals` Edge Function (not yet present under `supabase/functions/`) and sync `acceptedStopPoi` from accepted group proposals per FR-015 / US4/AC2 / CONST-CTR-004 (partial)

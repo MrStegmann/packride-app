@@ -64,6 +64,109 @@ describe("reminder-engine", () => {
     expect(afterTimeout.didTimeout).toBe(true);
     expect(afterTimeout.state.status).toBe("idle");
     expect(afterTimeout.state.snoozes).toBe(0);
+
+    // Next tick must NOT immediately re-trigger the timed-out alert
+    const nextTick = evaluateReminderTick(afterTimeout.state, {
+      currentDistanceKm: 100.1,
+      nowMs: 10_000 + REMINDER_DEFAULTS.alertTimeoutMs + 1_000,
+    });
+    expect(nextTick.didTrigger).toBe(false);
+    expect(nextTick.state.status).toBe("idle");
+  });
+
+  it("suppresses fuel_limit and consolidated re-triggers after 30 s timeout without consuming a snooze", () => {
+    const shown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 10_000,
+      hasVehicle: true,
+      remainingFuelPct: 12,
+    }).state;
+    expect(shown.reason).toBe("consolidated");
+
+    const afterTimeout = evaluateReminderTick(shown, {
+      currentDistanceKm: 100,
+      nowMs: 10_000 + REMINDER_DEFAULTS.alertTimeoutMs,
+      hasVehicle: true,
+      remainingFuelPct: 12,
+    });
+    expect(afterTimeout.didTimeout).toBe(true);
+    expect(afterTimeout.state.snoozes).toBe(0);
+    expect(afterTimeout.state.fuel_limit_dismissed).toBe(true);
+
+    const nextTick = evaluateReminderTick(afterTimeout.state, {
+      currentDistanceKm: 100.5,
+      nowMs: 10_000 + REMINDER_DEFAULTS.alertTimeoutMs + 2_000,
+      hasVehicle: true,
+      remainingFuelPct: 12,
+    });
+    expect(nextTick.didTrigger).toBe(false);
+    expect(nextTick.state.status).toBe("idle");
+  });
+
+  it("suppresses fuel_limit and consolidated re-triggers while snoozed until threshold is reached", () => {
+    const shown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 1_000,
+      hasVehicle: true,
+      remainingFuelPct: 15,
+    }).state;
+    expect(shown.reason).toBe("consolidated");
+
+    const snoozed = snoozeReminder(shown, 100, 2_000);
+    expect(snoozed.accepted).toBe(true);
+    expect(snoozed.state.next_trigger_km).toBe(115);
+
+    // Before +15 km, must stay snoozed even though fuel is still <= 20%
+    const beforeKm = evaluateReminderTick(snoozed.state, {
+      currentDistanceKm: 114.9,
+      nowMs: 5_000,
+      hasVehicle: true,
+      remainingFuelPct: 14,
+    });
+    expect(beforeKm.didTrigger).toBe(false);
+    expect(beforeKm.state.status).toBe("snoozed");
+
+    // Once +15 km is reached, triggers again
+    const atKm = evaluateReminderTick(snoozed.state, {
+      currentDistanceKm: 115,
+      nowMs: 6_000,
+      hasVehicle: true,
+      remainingFuelPct: 14,
+    });
+    expect(atKm.didTrigger).toBe(true);
+    expect(atKm.state.status).toBe("alert_shown");
+
+    // Time-based snooze also suppresses fuel re-trigger until +15 min
+    const timeShown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 40,
+      nowMs: 1_000,
+      hasVehicle: true,
+      remainingFuelPct: 15,
+      timeBasedTrip: true,
+    }).state;
+    const timeSnoozed = snoozeReminder(timeShown, 40, 2_000);
+    expect(timeSnoozed.accepted).toBe(true);
+    expect(timeSnoozed.state.snooze_unit).toBe("min");
+
+    const beforeTime = evaluateReminderTick(timeSnoozed.state, {
+      currentDistanceKm: 45,
+      nowMs: 2_000 + 14 * 60_000,
+      hasVehicle: true,
+      remainingFuelPct: 14,
+      timeBasedTrip: true,
+    });
+    expect(beforeTime.didTrigger).toBe(false);
+    expect(beforeTime.state.status).toBe("snoozed");
+
+    const atTime = evaluateReminderTick(timeSnoozed.state, {
+      currentDistanceKm: 45,
+      nowMs: 2_000 + 15 * 60_000,
+      hasVehicle: true,
+      remainingFuelPct: 14,
+      timeBasedTrip: true,
+    });
+    expect(atTime.didTrigger).toBe(true);
+    expect(atTime.state.status).toBe("alert_shown");
   });
 
   it("enforces strict max 3 snoozes (+15 km or +15 min)", () => {

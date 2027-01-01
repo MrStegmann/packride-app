@@ -218,3 +218,94 @@ Deno.test("uses stale_fallback when Ministry fuel API fails", async () => {
   assertEquals(body.prices_status, "stale_fallback");
   assertEquals(body.pois[0]?.fuel_prices?.gasolina_95, 1.51);
 });
+
+Deno.test("returns unavailable when Ministry fuel API fails and no stale cache exists", async () => {
+  const { deps } = createMockDeps({
+    fetchImpl: async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("overpass")) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                type: "node",
+                id: 303,
+                lat: 40.4168,
+                lon: -3.7038,
+                tags: { amenity: "fuel", name: "BP No Cache" },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("upstream down", { status: 503 });
+    },
+  });
+
+  const res = await handlePoisProxy(
+    new Request(
+      "https://example.com/pois-proxy?lat=40.4168&lng=-3.7038&categories=fuel",
+      { headers: { Authorization: "Bearer valid-jwt" } },
+    ),
+    deps,
+  );
+  assertEquals(res.status, 200);
+  const body = PoiProxyResponseDTOSchema.parse(await res.json());
+  assertEquals(body.prices_status, "unavailable");
+  assertEquals(body.pois[0]?.fuel_prices, null);
+});
+
+Deno.test("populates road_heading_deg from parent oneway='yes' Overpass way geometry", async () => {
+  const { deps } = createMockDeps({
+    fetchImpl: async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("overpass")) {
+        return new Response(
+          JSON.stringify({
+            elements: [
+              {
+                type: "node",
+                id: 404,
+                lat: 40.42,
+                lon: -3.7,
+                tags: { amenity: "fuel", name: "Oneway Fuel", oneway: "yes" },
+              },
+              {
+                type: "way",
+                id: 9001,
+                tags: { highway: "motorway", oneway: "yes" },
+                nodes: [404, 405],
+                geometry: [
+                  { lat: 40.42, lon: -3.7 },
+                  { lat: 40.43, lon: -3.7 },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ ListaEESSPrecio: [] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+
+  const res = await handlePoisProxy(
+    new Request(
+      "https://example.com/pois-proxy?lat=40.42&lng=-3.7&categories=fuel",
+      { headers: { Authorization: "Bearer valid-jwt" } },
+    ),
+    deps,
+  );
+  assertEquals(res.status, 200);
+  const body = PoiProxyResponseDTOSchema.parse(await res.json());
+  assertEquals(body.pois.length, 1);
+  assertEquals(body.pois[0]?.oneway_tag, "yes");
+  assertExists(body.pois[0]?.road_heading_deg);
+  // Northbound segment bearing should be ~0°
+  const heading = body.pois[0]!.road_heading_deg!;
+  assertEquals(heading < 5 || heading > 355, true);
+});

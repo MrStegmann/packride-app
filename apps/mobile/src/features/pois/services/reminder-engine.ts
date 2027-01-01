@@ -64,17 +64,25 @@ export function evaluateReminderTick(
   state: ReminderState,
   input: ReminderEvaluationInput,
 ): { state: ReminderState; didTrigger: boolean; didTimeout: boolean } {
-  // Auto-hide after 30 s without consuming a snooze
+  // Auto-hide after 30 s without consuming a snooze; advance cycle/suppress
+  // so the next tick does not immediately re-trigger the dismissed alert.
   if (
     state.status === "alert_shown" &&
     state.shown_at_ms !== null &&
     input.nowMs - state.shown_at_ms >= REMINDER_DEFAULTS.alertTimeoutMs
   ) {
+    const stopFrequencyKm = input.stopFrequencyKm ?? REMINDER_DEFAULTS.stopFrequencyKm;
+    const timedOutFuel =
+      state.reason === "fuel_limit" || state.reason === "consolidated";
     return {
       state: {
         ...state,
         status: "idle",
+        reason: null,
         shown_at_ms: null,
+        next_trigger_km: input.currentDistanceKm + stopFrequencyKm,
+        next_trigger_at_ms: null,
+        fuel_limit_dismissed: timedOutFuel ? true : state.fuel_limit_dismissed,
       },
       didTrigger: false,
       didTimeout: true,
@@ -113,7 +121,15 @@ export function evaluateReminderTick(
       ? timeSnoozeDue
       : input.currentDistanceKm >= kmTrigger;
 
-  if (!fuelDue && !distanceDue && !timeSnoozeDue) {
+  // While snoozed, suppress ALL triggers (including fuel_limit/consolidated)
+  // until the snooze distance or timestamp threshold is reached.
+  if (state.status === "snoozed") {
+    const snoozeDue =
+      state.snooze_unit === "min" ? timeSnoozeDue : distanceDue;
+    if (!snoozeDue) {
+      return { state, didTrigger: false, didTimeout: false };
+    }
+  } else if (!fuelDue && !distanceDue && !timeSnoozeDue) {
     return { state, didTrigger: false, didTimeout: false };
   }
 

@@ -27,6 +27,8 @@ export const PoiDTOSchema = z.object({
   detour_distance_m: z.number().nonnegative().nullable(),
   detour_duration_sec: z.number().nonnegative().nullable(),
   oneway_opposite: z.boolean(),
+  oneway_tag: z.string().nullable().optional(),
+  road_heading_deg: z.number().min(0).max(360).nullable().optional(),
   fuel_prices: FuelPricesSchema.nullable(),
 });
 export type PoiDTO = z.infer<typeof PoiDTOSchema>;
@@ -51,6 +53,7 @@ export type PoiProxySourceCache = z.infer<typeof PoiProxySourceCacheSchema>;
 export const PoiProxyPricesStatusSchema = z.enum([
   "ok",
   "stale_fallback",
+  "unavailable",
   "out_of_coverage",
   "not_requested",
 ]);

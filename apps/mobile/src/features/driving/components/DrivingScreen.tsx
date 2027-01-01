@@ -71,6 +71,9 @@ export interface DrivingScreenProps {
   onProposePoiStop?: (poi: PoiDTO) => void | Promise<void>;
   currentDistanceKm?: number;
   stopFrequencyKm?: number;
+  vehicleId?: string | null;
+  tankCapacityL?: number | null;
+  currentFuelPct?: number | null;
 }
 
 const EMPTY_GEOJSON: TelemetryFeatureCollection = {
@@ -176,6 +179,9 @@ export function DrivingScreen({
   onProposePoiStop,
   currentDistanceKm = 0,
   stopFrequencyKm,
+  vehicleId = null,
+  tankCapacityL = null,
+  currentFuelPct = null,
 }: DrivingScreenProps) {
   const poisState = poisStoreHook ? poisStoreHook() : null;
   const visiblePois = poisState ? poisState.getVisiblePois() : [];
@@ -1129,6 +1135,13 @@ export function DrivingScreen({
               onSnooze={() => {
                 poisState.handleReminderSnooze(currentDistanceKm);
               }}
+              onVoiceCommand={(utterance) => {
+                void poisState.handleReminderVoice(
+                  utterance,
+                  currentDistanceKm,
+                  stopFrequencyKm,
+                );
+              }}
             />
           ) : null}
           <PoiCategoryPicker
@@ -1150,7 +1163,14 @@ export function DrivingScreen({
               visible={poisState.refuelPromptVisible}
               stationName={poisState.refuelPromptStation?.name ?? null}
               onDismiss={() => poisState.dismissRefuelPrompt()}
-              onConfirm={(payload) => poisState.confirmRefuel(payload)}
+              onConfirm={(payload) =>
+                poisState.confirmRefuel({
+                  ...payload,
+                  vehicleId,
+                  tankCapacityL,
+                  currentFuelPct,
+                })
+              }
             />
           ) : null}
         </View>

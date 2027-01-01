@@ -4,6 +4,7 @@ import {
   formatPoiDistance,
   getOsmCellKey,
   isWithinSpainFuelCoverage,
+  projectPoisOntoRoute,
   type PoiCandidateInput,
 } from "../pois.ts";
 
@@ -133,5 +134,71 @@ describe("evaluateTop3Candidates", () => {
       expect(result.fuel.map((i) => i.poi.id)).toEqual(["f1", "f2", "f3"]);
       expect(result.other.map((i) => i.poi.id)).toEqual(["r1", "r2", "r3"]);
     }
+  });
+
+  it("projects POIs with null routing metrics onto the active route polyline", () => {
+    const route = [
+      { lat: 40.4, lng: -3.7 },
+      { lat: 40.42, lng: -3.7 },
+    ];
+    const rawPoi = makePoi({
+      id: "raw-fuel",
+      lat: 40.41,
+      lng: -3.699,
+      exit_s_m: null,
+      detour_distance_m: null,
+      detour_duration_sec: null,
+    });
+    const preEnriched = makePoi({
+      id: "already-enriched",
+      lat: 40.415,
+      lng: -3.7,
+      exit_s_m: 1500,
+      detour_distance_m: 100,
+      detour_duration_sec: 15,
+    });
+
+    const projected = projectPoisOntoRoute([rawPoi, preEnriched], route);
+    expect(projected[0]?.exit_s_m).toBeGreaterThan(900);
+    expect(projected[0]?.detour_distance_m).toBeGreaterThan(0);
+    expect(projected[0]?.detour_duration_sec).toBeGreaterThan(0);
+    expect(projected[1]).toEqual(preEnriched);
+
+    const top3 = evaluateTop3Candidates(projected, 0, ["fuel"], "unified");
+    expect(top3.layout).toBe("unified");
+    if (top3.layout === "unified") {
+      expect(top3.items.map((i) => i.poi.id)).toEqual([
+        "raw-fuel",
+        "already-enriched",
+      ]);
+    }
+  });
+
+  it("evaluates oneway_tag='yes' against the active route heading", () => {
+    // Route runs due North (heading ~0°)
+    const northRoute = [
+      { lat: 40.4, lng: -3.7 },
+      { lat: 40.42, lng: -3.7 },
+    ];
+    const sameWay = makePoi({
+      id: "same-way",
+      lat: 40.41,
+      lng: -3.7,
+      oneway_opposite: false,
+      oneway_tag: "yes",
+      road_heading_deg: 10,
+    });
+    const oppositeWay = makePoi({
+      id: "opp-way",
+      lat: 40.41,
+      lng: -3.7,
+      oneway_opposite: false,
+      oneway_tag: "yes",
+      road_heading_deg: 185,
+    });
+
+    const projected = projectPoisOntoRoute([sameWay, oppositeWay], northRoute);
+    expect(projected[0]?.oneway_opposite).toBe(false);
+    expect(projected[1]?.oneway_opposite).toBe(true);
   });
 });

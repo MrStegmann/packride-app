@@ -9,6 +9,13 @@ export const POI_LAYER_VISUAL_STYLE = {
   otherScale: 0.85,
   otherOpacity: 0.65,
   otherRadius: 7,
+  colors: {
+    fuel: "#EA580C",
+    rest_area: "#38BDF8",
+    lodging: "#8B5CF6",
+    restaurant: "#10B981",
+    tourism: "#F59E0B",
+  },
 } as const;
 
 export interface PoiMapLayerProps {
@@ -19,6 +26,10 @@ export interface PoiMapLayerProps {
 /**
  * Memoized MapLibre layer highlighting `fuel` POIs at 1.25x scale / 100% opacity
  * vs 0.85x scale / 65% opacity for other categories (`CONST-ARCH-002`, `FR-003`).
+ *
+ * Design decision: uses `CircleLayer` with category-distinct vector colors
+ * (instead of bitmap `SymbolLayer` sprites) so markers remain crisp across all
+ * zoom levels and MapLibre styles without requiring bundled sprite assets.
  */
 export function PoiMapLayer({ pois, onSelectPoi }: PoiMapLayerProps) {
   const fuelGeoJson = useMemo(
@@ -98,7 +109,19 @@ export function PoiMapLayer({ pois, onSelectPoi }: PoiMapLayerProps) {
           id="packride-pois-other-circle"
           style={{
             circleRadius: POI_LAYER_VISUAL_STYLE.otherRadius * POI_LAYER_VISUAL_STYLE.otherScale,
-            circleColor: "#38BDF8",
+            circleColor: [
+              "match",
+              ["get", "category"],
+              "rest_area",
+              POI_LAYER_VISUAL_STYLE.colors.rest_area,
+              "lodging",
+              POI_LAYER_VISUAL_STYLE.colors.lodging,
+              "restaurant",
+              POI_LAYER_VISUAL_STYLE.colors.restaurant,
+              "tourism",
+              POI_LAYER_VISUAL_STYLE.colors.tourism,
+              POI_LAYER_VISUAL_STYLE.colors.rest_area,
+            ],
             circleOpacity: POI_LAYER_VISUAL_STYLE.otherOpacity,
             circleStrokeWidth: 1.5,
             circleStrokeColor: "#FFFFFF",
@@ -116,7 +139,7 @@ export function PoiMapLayer({ pois, onSelectPoi }: PoiMapLayerProps) {
           id="packride-pois-fuel-circle"
           style={{
             circleRadius: POI_LAYER_VISUAL_STYLE.fuelRadius * POI_LAYER_VISUAL_STYLE.fuelScale,
-            circleColor: "#EA580C",
+            circleColor: POI_LAYER_VISUAL_STYLE.colors.fuel,
             circleOpacity: POI_LAYER_VISUAL_STYLE.fuelOpacity,
             circleStrokeWidth: 2.5,
             circleStrokeColor: "#FFFFFF",

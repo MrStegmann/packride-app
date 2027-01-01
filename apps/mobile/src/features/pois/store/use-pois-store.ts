@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import {
   evaluateTop3Candidates,
+  projectPoisOntoRoute,
+  type LatLng,
   type Top3Result,
 } from "@packride/geo-core";
 import { matchReminderIntent } from "@packride/voice-intents";
@@ -56,6 +58,7 @@ export interface PoisStoreState {
   groupDefaultCategories: PoiCategory[];
   localCategoryOverride: PoiCategory[] | null;
   pois: PoiDTO[];
+  routePolyline: LatLng[];
   userProgressM: number;
   top3Layout: Top3Layout;
   isLoadingPois: boolean;
@@ -78,6 +81,7 @@ export interface PoisStoreState {
   setLocalCategoryOverride: (categories: PoiCategory[] | null) => void;
   toggleLocalCategory: (category: PoiCategory) => void;
   setPois: (pois: PoiDTO[]) => void;
+  setRoutePolyline: (polyline: readonly LatLng[]) => void;
   setUserProgressM: (progressM: number) => void;
   setTop3Layout: (layout: Top3Layout) => void;
   setAcceptedStopPoi: (poi: PoiDTO | null) => void;
@@ -169,6 +173,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     groupDefaultCategories: [...DEFAULT_CATEGORIES],
     localCategoryOverride: null,
     pois: [],
+    routePolyline: [],
     userProgressM: 0,
     top3Layout: "separated",
     isLoadingPois: false,
@@ -215,7 +220,25 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     setPois(pois) {
-      set({ pois });
+      const { routePolyline } = get();
+      set({
+        pois:
+          routePolyline.length >= 2
+            ? projectPoisOntoRoute(pois, routePolyline)
+            : pois,
+      });
+    },
+
+    setRoutePolyline(polyline) {
+      const nextPolyline = [...polyline];
+      const { pois } = get();
+      set({
+        routePolyline: nextPolyline,
+        pois:
+          nextPolyline.length >= 2 && pois.length > 0
+            ? projectPoisOntoRoute(pois, nextPolyline)
+            : pois,
+      });
     },
 
     setUserProgressM(progressM) {
@@ -270,8 +293,14 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         pricesOnly: options?.pricesOnly,
       });
 
+      const { routePolyline } = get();
+      const enrichedPois =
+        routePolyline.length >= 2
+          ? projectPoisOntoRoute(result.pois, routePolyline)
+          : result.pois;
+
       set({
-        pois: result.pois,
+        pois: enrichedPois,
         isLoadingPois: false,
         fromCorridorCache: result.fromCorridorCache,
         pricesOutOfCoverage: result.outOfCoverage,

@@ -1,3 +1,10 @@
+import {
+  angularDifferenceDeg,
+  computeCumulativeDistances,
+  projectPointOntoPolyline,
+} from "./linear-referencing.ts";
+import type { LatLng } from "./polyline.ts";
+
 export type PoiCategory =
   | "fuel"
   | "rest_area"
@@ -24,6 +31,8 @@ export interface PoiCandidateInput {
   detour_distance_m: number | null;
   detour_duration_sec: number | null;
   oneway_opposite: boolean;
+  oneway_tag?: string | null;
+  road_heading_deg?: number | null;
   fuel_prices: FuelPricesLike | null;
 }
 
@@ -40,6 +49,8 @@ export const POI_ANTI_DETOUR_DEFAULTS = {
   maxItemsPerSection: 3,
   distanceKmThresholdM: 975,
   distanceStepM: 50,
+  /** Approximate urban/access-road detour speed (40 km/h) in m/s. */
+  defaultDetourSpeedMps: 40 / 3.6,
 } as const;
 
 export type Top3Result<T extends PoiCandidateInput = PoiCandidateInput> =
@@ -193,6 +204,68 @@ function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): numbe
     return exitDiff;
   }
   return (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
+}
+
+/**
+ * Projects POIs with missing route-projection metrics (`exit_s_m`,
+ * `detour_distance_m`, `detour_duration_sec`) onto the active route polyline.
+ * - Uses `2 × lateralDistanceM` as an approximate round-trip detour distance.
+ * - Estimates detour duration using `defaultDetourSpeedMps` (40 km/h).
+ * - Preserves POIs that already carry explicit routing metrics.
+ */
+export function projectPoisOntoRoute<T extends PoiCandidateInput>(
+  pois: readonly T[],
+  routePolyline: readonly LatLng[],
+  detourSpeedMps: number = POI_ANTI_DETOUR_DEFAULTS.defaultDetourSpeedMps,
+): T[] {
+  if (routePolyline.length < 2) {
+    return [...pois];
+  }
+  const safeSpeedMps =
+    Number.isFinite(detourSpeedMps) && detourSpeedMps > 0
+      ? detourSpeedMps
+      : POI_ANTI_DETOUR_DEFAULTS.defaultDetourSpeedMps;
+  const cumulative = computeCumulativeDistances(routePolyline);
+
+  return pois.map((poi) => {
+    const needsProjection =
+      poi.exit_s_m === null ||
+      poi.detour_distance_m === null ||
+      poi.detour_duration_sec === null;
+    const needsDirectionCheck =
+      !poi.oneway_opposite &&
+      poi.oneway_tag === "yes" &&
+      typeof poi.road_heading_deg === "number" &&
+      Number.isFinite(poi.road_heading_deg);
+
+    if (!needsProjection && !needsDirectionCheck) {
+      return poi;
+    }
+    const proj = projectPointOntoPolyline(
+      { lat: poi.lat, lng: poi.lng },
+      routePolyline,
+      cumulative,
+    );
+    const exitSM = poi.exit_s_m ?? Math.max(0, Math.round(proj.sMeters));
+    const detourDistanceM =
+      poi.detour_distance_m ?? Math.max(0, Math.round(proj.lateralDistanceM * 2));
+    const detourDurationSec =
+      poi.detour_duration_sec ??
+      Math.max(0, Math.round(detourDistanceM / safeSpeedMps));
+    const isOppositeOneway =
+      poi.oneway_opposite ||
+      (poi.oneway_tag === "yes" &&
+        typeof poi.road_heading_deg === "number" &&
+        Number.isFinite(poi.road_heading_deg) &&
+        angularDifferenceDeg(poi.road_heading_deg, proj.headingDeg) > 90);
+    return {
+      ...poi,
+      exit_s_m: exitSM,
+      detour_distance_m: detourDistanceM,
+      detour_duration_sec: detourDurationSec,
+      oneway_opposite: isOppositeOneway,
+    };
+  });
 }
 
 /**

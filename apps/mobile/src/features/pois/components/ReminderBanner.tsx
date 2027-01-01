@@ -9,6 +9,7 @@ export interface ReminderBannerProps {
   onYes: () => void;
   onNo: () => void;
   onSnooze: () => void;
+  onVoiceCommand?: (utterance: string) => void;
   noCandidateNotice?: boolean;
 }
 
@@ -43,6 +44,7 @@ export function ReminderBanner({
   onYes,
   onNo,
   onSnooze,
+  onVoiceCommand,
   noCandidateNotice = false,
 }: ReminderBannerProps) {
   if (noCandidateNotice) {
@@ -100,6 +102,37 @@ export function ReminderBanner({
           <Text style={styles.btnText}>{snoozeLabel}</Text>
         </Pressable>
       </View>
+      {onVoiceCommand ? (
+        <View style={styles.voiceRow} accessibilityLabel="Comandos de voz offline">
+          <Text style={styles.voiceLabel}>Voz offline:</Text>
+          <Pressable
+            style={styles.voiceChip}
+            onPress={() => onVoiceCommand("sí")}
+            accessibilityRole="button"
+            accessibilityLabel="Decir Sí"
+          >
+            <Text style={styles.voiceChipText}>“Sí”</Text>
+          </Pressable>
+          <Pressable
+            style={styles.voiceChip}
+            onPress={() => onVoiceCommand("no")}
+            accessibilityRole="button"
+            accessibilityLabel="Decir No"
+          >
+            <Text style={styles.voiceChipText}>“No”</Text>
+          </Pressable>
+          <Pressable
+            style={[styles.voiceChip, !canSnooze && styles.btnDisabled]}
+            onPress={() => onVoiceCommand("posponer")}
+            disabled={!canSnooze}
+            accessibilityRole="button"
+            accessibilityLabel="Decir Posponer"
+            accessibilityState={{ disabled: !canSnooze }}
+          >
+            <Text style={styles.voiceChipText}>“Posponer”</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -153,6 +186,30 @@ const styles = StyleSheet.create({
     color: "#FFFFFF",
     fontSize: 12,
     fontWeight: "700",
+  },
+  voiceRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    marginTop: 2,
+  },
+  voiceLabel: {
+    color: "#94A3B8",
+    fontSize: 10,
+    fontWeight: "600",
+  },
+  voiceChip: {
+    backgroundColor: "rgba(51, 65, 85, 0.9)",
+    borderRadius: 999,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderWidth: 1,
+    borderColor: "#475569",
+  },
+  voiceChipText: {
+    color: "#E2E8F0",
+    fontSize: 10,
+    fontWeight: "600",
   },
   noticeContainer: {
     backgroundColor: "rgba(30, 41, 59, 0.92)",

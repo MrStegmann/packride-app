@@ -4,13 +4,14 @@ import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, Text, View } from "react-native";
-import { decodePolyline6, type LatLng } from "@packride/geo-core";
-import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
+import { decodePolyline6, getOsmCellKey, type LatLng } from "@packride/geo-core";
+import { parseGroupInviteUrl, type OutboxEventDTO, type PoiDTO } from "@packride/shared-types";
 import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
 import {
   getSupabaseClient,
+  getSupabaseEnvConfig,
   isSupabaseConfigured,
 } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
@@ -28,6 +29,10 @@ import { QrScannerScreen } from "./features/groups/components/QrScannerScreen.ts
 import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
+import { createPoisProxyClient } from "./features/pois/services/pois-proxy-client.ts";
+import { createRefuelRepository } from "./features/pois/services/refuel-repository.ts";
+import { createReminderSpeaker } from "./features/pois/services/reminder-speaker.ts";
+import { createPoisStore } from "./features/pois/store/use-pois-store.ts";
 import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
 import { getCurrentGpsPoint } from "./features/route-planning/services/current-location.ts";
 import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
@@ -125,12 +130,51 @@ function createSupabaseOutboxTransport(): SyncTransport {
   };
 }
 
-const localRepo = new LocalRepository(createSqliteExecutor());
+const sqliteExecutor = createSqliteExecutor();
+const localRepo = new LocalRepository(sqliteExecutor);
+const refuelRepository = createRefuelRepository(sqliteExecutor);
 const vehicleService = new VehicleService(localRepo);
 const authService = createSupabaseAuthService();
 const groupService = createSupabaseGroupService();
 const groupRealtimeManager = createSupabaseGroupRealtimeManager();
 const routeProxyClient = createSupabaseRouteProxyClient();
+const poisProxyClient = createPoisProxyClient({
+  supabaseUrl: getSupabaseEnvConfig().url,
+  getAccessToken: async () => {
+    if (!isSupabaseConfigured()) {
+      return null;
+    }
+    const { data } = await getSupabaseClient().auth.getSession();
+    return data.session?.access_token ?? null;
+  },
+  corridorCache: {
+    get: (groupId) => uiPrefs.getPoiCorridorCache(groupId),
+    set: (groupId, entry) => uiPrefs.setPoiCorridorCache(groupId, entry),
+  },
+});
+const reminderSpeaker = createReminderSpeaker({
+  isEnabled: () => useVehicleStore.getState().preferences.tts_feedback,
+});
+
+function submitPoiStopProposal(poi: PoiDTO): void {
+  const groupState = useGroupStore.getState();
+  const drivingGroupId = useDrivingStore.getState().activeGroupId;
+  const currentUid = useAuthStore.getState().userId;
+  const members = drivingGroupId
+    ? (groupState.membersByGroupId[drivingGroupId] ?? groupState.lobbyMembers)
+    : [];
+  const self = members.find((m) => m.user_id === currentUid);
+  // Copilots (`is_copilot = true`) CAN send stop proposals from Top 3 / map taps (FR-015).
+  // Never mutate `group_routes` unilaterally (`CONST-CTR-004`).
+  // Personal dwell/refuel detection only applies to non-copilot riders.
+  if (!self?.is_copilot) {
+    usePoisStore.getState().setAcceptedStopPoi(poi);
+  }
+  Alert.alert(
+    "Parada propuesta",
+    `Se ha enviado la propuesta de parada en ${poi.name} al grupo.`,
+  );
+}
 const groupRouteService = createSupabaseGroupRouteService();
 const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
 const locationService = new LocationService();
@@ -201,6 +245,40 @@ export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs, {
   },
 });
 
+export const usePoisStore = createPoisStore({
+  prefs: uiPrefs,
+  proxyClient: poisProxyClient,
+  refuelRepo: refuelRepository,
+  speaker: reminderSpeaker,
+  onProposeStop: async (poi) => {
+    submitPoiStopProposal(poi);
+  },
+  onUpdateVehicleFuel: async (nextFuelPct) => {
+    const currentVehicle = useVehicleStore.getState().activeVehicle;
+    const authState = useAuthStore.getState();
+    if (!currentVehicle) {
+      return;
+    }
+    await useVehicleStore.getState().updateVehicle(
+      currentVehicle.id,
+      {
+        model_name: currentVehicle.model_name,
+        fuel_type: currentVehicle.fuel_type,
+        tank_capacity_l: currentVehicle.tank_capacity_l,
+        avg_consumption_l_100km: currentVehicle.avg_consumption_l_100km,
+        initial_fuel_pct: Math.min(100, Math.max(0, Math.round(nextFuelPct))),
+      },
+      {
+        ownerId: authState.userId,
+        isRegistered:
+          authState.status === "Registered" &&
+          !authState.isAnonymous &&
+          authState.userId !== null,
+      },
+    );
+  },
+});
+
 type Screen =
   | { name: "home" }
   | { name: "settings" }
@@ -223,6 +301,7 @@ export default function App() {
   } | null>(null);
   const notifiedTripGroupIdsRef = useRef<Set<string>>(new Set());
   const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastPoiCellKeyRef = useRef<string | null>(null);
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
@@ -252,6 +331,8 @@ export default function App() {
   const isDriving = useDrivingStore((s) => s.isDriving);
   const ownProgressSM = useDrivingStore((s) => s.ownProgressSM);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const refuelPromptVisible = usePoisStore((s) => s.refuelPromptVisible);
+  const refuelPromptStation = usePoisStore((s) => s.refuelPromptStation);
   const activeTripMembers = activeDrivingGroupId
     ? (membersByGroupId[activeDrivingGroupId] ?? lobbyMembers)
     : lobbyMembers;
@@ -361,6 +442,7 @@ export default function App() {
       etaSec: activeRouteEtaSec,
     });
     locationService.updateRoute(decoded);
+    usePoisStore.getState().setRoutePolyline(decoded);
     const waypointsKey = activeRouteWaypoints
       .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
       .join("|");
@@ -401,6 +483,13 @@ export default function App() {
         laggingThresholdKm: activeGroupRow.settings.lagging_threshold_km,
         laggingThresholdMin: activeGroupRow.settings.lagging_threshold_min,
       });
+      if (activeDrivingGroupId) {
+        usePoisStore.getState().initializeForGroup(
+          activeDrivingGroupId,
+          activeGroupRow.settings.default_poi_categories,
+          useVehicleStore.getState().preferences.top3_layout,
+        );
+      }
     }
   }, [activeTripMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
 
@@ -506,6 +595,7 @@ export default function App() {
       telemetryMapController.clear();
       liveRouteRerouter.reset();
       speedLimitService.reset();
+      lastPoiCellKeyRef.current = null;
       return;
     }
 
@@ -559,6 +649,31 @@ export default function App() {
                 speedKmh: frame.speed_kmh,
               },
             );
+            const activeGroupRow = useGroupStore
+              .getState()
+              .groups.find((g) => g.id === activeDrivingGroupId);
+            const stopFreqKm = activeGroupRow?.settings?.stop_frequency_km;
+            if (isSupabaseConfigured() && isNetworkOnline) {
+              const cellKey = getOsmCellKey(frame.lat, frame.lng);
+              if (cellKey !== lastPoiCellKeyRef.current) {
+                lastPoiCellKeyRef.current = cellKey;
+                void usePoisStore
+                  .getState()
+                  .fetchPoisForLocation(frame.lat, frame.lng, {
+                    includePrices: true,
+                  });
+              }
+            }
+            usePoisStore.getState().setUserProgressM(frame.progress_s_m);
+            usePoisStore.getState().processDwellSample({
+              lat: frame.lat,
+              lng: frame.lng,
+              speedKmh: frame.speed_kmh,
+              nowMs: Date.now(),
+              isCopilot,
+              currentDistanceKm: frame.progress_s_m / 1000,
+              stopFrequencyKm: stopFreqKm,
+            });
           },
           onFrame: (frame) => {
             void telemetryChannel.sendFrame(frame);
@@ -683,7 +798,79 @@ export default function App() {
       ownProgressSM / 1000,
     );
     locationService.setEstimatedRangeKm(estimatedRangeKm);
-  }, [activeVehicle, ownProgressSM]);
+    if (!isTripActive || !activeDrivingGroupId) {
+      return;
+    }
+    const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
+    const fullRangeKm =
+      activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
+        ? (activeVehicle.tank_capacity_l / activeVehicle.avg_consumption_l_100km) * 100
+        : null;
+    const remainingFuelPct =
+      estimatedRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
+        ? Math.min(100, Math.max(0, (estimatedRangeKm / fullRangeKm) * 100))
+        : null;
+    usePoisStore.getState().setUserProgressM(ownProgressSM);
+    usePoisStore.getState().tickReminder({
+      currentDistanceKm: ownProgressSM / 1000,
+      nowMs: Date.now(),
+      stopFrequencyKm: activeGroupRow?.settings?.stop_frequency_km,
+      autoSuggestFuelOnLimit:
+        activeGroupRow?.settings?.auto_suggest_fuel_on_limit ?? true,
+      isCopilot,
+      hasVehicle: Boolean(activeVehicle),
+      remainingFuelPct,
+      remainingRangeKm: estimatedRangeKm,
+    });
+  }, [activeVehicle, ownProgressSM, isTripActive, activeDrivingGroupId, groups, isCopilot]);
+
+  // Periodically evaluate reminder auto-hide timeout (30 s) & fetch POIs when online in driving mode.
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      return;
+    }
+    const origin = activeRouteOrigin;
+    if (origin && isSupabaseConfigured() && isOnline) {
+      const originCellKey = getOsmCellKey(origin.lat, origin.lng);
+      if (originCellKey !== lastPoiCellKeyRef.current) {
+        lastPoiCellKeyRef.current = originCellKey;
+        void usePoisStore.getState().fetchPoisForLocation(origin.lat, origin.lng, {
+          includePrices: true,
+        });
+      }
+    }
+    const timer = setInterval(() => {
+      const activeGroupRow = useGroupStore
+        .getState()
+        .groups.find((g) => g.id === activeDrivingGroupId);
+      const currentProgressKm = useDrivingStore.getState().ownProgressSM / 1000;
+      const vehicle = useVehicleStore.getState().activeVehicle;
+      const estimatedRangeKm = calculateEstimatedRangeKm(
+        vehicle,
+        currentProgressKm,
+      );
+      const fullRangeKm =
+        vehicle?.tank_capacity_l && vehicle?.avg_consumption_l_100km
+          ? (vehicle.tank_capacity_l / vehicle.avg_consumption_l_100km) * 100
+          : null;
+      const remainingFuelPct =
+        estimatedRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
+          ? Math.min(100, Math.max(0, (estimatedRangeKm / fullRangeKm) * 100))
+          : null;
+      usePoisStore.getState().tickReminder({
+        currentDistanceKm: currentProgressKm,
+        nowMs: Date.now(),
+        stopFrequencyKm: activeGroupRow?.settings?.stop_frequency_km,
+        autoSuggestFuelOnLimit:
+          activeGroupRow?.settings?.auto_suggest_fuel_on_limit ?? true,
+        isCopilot,
+        hasVehicle: Boolean(vehicle),
+        remainingFuelPct,
+        remainingRangeKm: estimatedRangeKm,
+      });
+    }, 5_000);
+    return () => clearInterval(timer);
+  }, [isTripActive, activeDrivingGroupId, activeRouteOrigin, isOnline, isCopilot]);
 
   // Refresh Home groups when session becomes ready.
   useEffect(() => {
@@ -868,6 +1055,32 @@ export default function App() {
           setScreen({ name: "vehicle-settings", returnToGroupId: gid });
         }}
         isGpsDriving={isDriving}
+        refuelPromptVisible={!isCopilot && refuelPromptVisible}
+        refuelStationName={refuelPromptStation?.name ?? null}
+        onDismissRefuelPrompt={() => usePoisStore.getState().dismissRefuelPrompt()}
+        onConfirmRefuel={(payload) => {
+          const fullRangeKm =
+            activeVehicle?.tank_capacity_l &&
+            activeVehicle?.avg_consumption_l_100km
+              ? (activeVehicle.tank_capacity_l /
+                  activeVehicle.avg_consumption_l_100km) *
+                100
+              : null;
+          const estRangeKm = calculateEstimatedRangeKm(
+            activeVehicle,
+            ownProgressSM / 1000,
+          );
+          const currentFuelPct =
+            estRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
+              ? Math.min(100, Math.max(0, (estRangeKm / fullRangeKm) * 100))
+              : null;
+          return usePoisStore.getState().confirmRefuel({
+            ...payload,
+            vehicleId: activeVehicle?.id ?? null,
+            tankCapacityL: activeVehicle?.tank_capacity_l ?? null,
+            currentFuelPct,
+          });
+        }}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
           const drivingStore = useDrivingStore.getState();
@@ -930,12 +1143,41 @@ export default function App() {
     const decodedRoute: LatLng[] = activeRoutePolyline
       ? decodePolyline6(activeRoutePolyline)
       : [];
+    const drivingFullRangeKm =
+      activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
+        ? (activeVehicle.tank_capacity_l /
+            activeVehicle.avg_consumption_l_100km) *
+          100
+        : null;
+    const drivingEstimatedRangeKm = calculateEstimatedRangeKm(
+      activeVehicle,
+      ownProgressSM / 1000,
+    );
+    const drivingCurrentFuelPct =
+      drivingEstimatedRangeKm !== null &&
+      drivingFullRangeKm !== null &&
+      drivingFullRangeKm > 0
+        ? Math.min(
+            100,
+            Math.max(0, (drivingEstimatedRangeKm / drivingFullRangeKm) * 100),
+          )
+        : null;
     content = (
       <DrivingScreen
         routePolyline={decodedRoute}
         waypoints={activeRouteWaypoints}
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}
+        usePoisStore={usePoisStore}
+        isCopilot={isCopilot}
+        currentDistanceKm={ownProgressSM / 1000}
+        stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
+        vehicleId={activeVehicle?.id ?? null}
+        tankCapacityL={activeVehicle?.tank_capacity_l ?? null}
+        currentFuelPct={drivingCurrentFuelPct}
+        onProposePoiStop={(poi) => {
+          submitPoiStopProposal(poi);
+        }}
         isLeader={isLeader}
         isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
         destinationLabel={activeRouteDestination?.label ?? null}

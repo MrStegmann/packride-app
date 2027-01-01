@@ -8,6 +8,7 @@ import {
   type PoiProxySourceCache,
 } from "@packride/shared-types";
 import {
+  computeBearingDeg,
   getOsmCellKey,
   isWithinSpainFuelCoverage,
 } from "@packride/geo-core";
@@ -160,7 +161,7 @@ function buildOverpassQuery(
     }
   }
 
-  return `[out:json][timeout:10];(${filters.join("")});out body 120;`;
+  return `[out:json][timeout:10];(${filters.join("")})->.pois;.pois out body 120;way(bn.pois)["oneway"~"^(yes|-1)$"];out geom;`;
 }
 
 interface OverpassElement {
@@ -168,7 +169,53 @@ interface OverpassElement {
   id?: number;
   lat?: number;
   lon?: number;
+  nodes?: number[];
+  geometry?: Array<{ lat?: number; lon?: number }>;
   tags?: Record<string, string | undefined>;
+}
+
+function computeWayNodeHeadings(
+  elements: readonly OverpassElement[],
+): Map<number, number> {
+  const headings = new Map<number, number>();
+  for (const el of elements) {
+    if (el.type !== "way") {
+      continue;
+    }
+    const oneway = el.tags?.oneway;
+    if (oneway !== "yes" && oneway !== "-1") {
+      continue;
+    }
+    const geom = el.geometry;
+    const nodes = el.nodes;
+    if (!Array.isArray(geom) || !Array.isArray(nodes) || geom.length < 2) {
+      continue;
+    }
+    const count = Math.min(geom.length, nodes.length);
+    for (let i = 0; i < count; i++) {
+      const nodeId = nodes[i];
+      if (typeof nodeId !== "number" || headings.has(nodeId)) {
+        continue;
+      }
+      const fromPt = i < count - 1 ? geom[i] : geom[i - 1];
+      const toPt = i < count - 1 ? geom[i + 1] : geom[i];
+      if (
+        typeof fromPt?.lat !== "number" ||
+        typeof fromPt?.lon !== "number" ||
+        typeof toPt?.lat !== "number" ||
+        typeof toPt?.lon !== "number"
+      ) {
+        continue;
+      }
+      const rawHeading = computeBearingDeg(
+        { lat: fromPt.lat, lng: fromPt.lon },
+        { lat: toPt.lat, lng: toPt.lon },
+      );
+      const heading = oneway === "-1" ? (rawHeading + 180) % 360 : rawHeading;
+      headings.set(nodeId, heading);
+    }
+  }
+  return headings;
 }
 
 function inferCategoryFromTags(tags: Record<string, string | undefined>): PoiCategory | null {
@@ -204,9 +251,11 @@ function mapOverpassResponse(
   if (!Array.isArray(elements)) {
     return [];
   }
+  const wayNodeHeadings = computeWayNodeHeadings(elements);
   const pois: PoiDTO[] = [];
   for (const el of elements) {
     if (
+      el.type === "way" ||
       typeof el.id !== "number" ||
       typeof el.lat !== "number" ||
       typeof el.lon !== "number" ||
@@ -220,6 +269,8 @@ function mapOverpassResponse(
     if (!category || !allowed.has(category)) {
       continue;
     }
+    const wayHeading = wayNodeHeadings.get(el.id) ?? null;
+    const onewayTag = tags.oneway ?? (wayHeading !== null ? "yes" : null);
     const name =
       (tags.name ?? tags.brand ?? "").trim() ||
       (category === "fuel" ? "Gasolinera" : "Punto de interés");
@@ -233,6 +284,8 @@ function mapOverpassResponse(
       detour_distance_m: null,
       detour_duration_sec: null,
       oneway_opposite: tags.oneway === "-1",
+      oneway_tag: onewayTag,
+      road_heading_deg: wayHeading,
       fuel_prices: null,
     });
   }
@@ -477,7 +530,7 @@ export async function handlePoisProxy(
           return { snapshot: stale, status: "stale_fallback" };
         }
       }
-      return { snapshot: null, status: "stale_fallback" };
+      return { snapshot: null, status: "unavailable" };
     }
   }
 
