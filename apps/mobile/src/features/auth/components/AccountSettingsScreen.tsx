@@ -25,6 +25,9 @@ const CredentialsSchema = z.object({
 export interface AccountSettingsScreenProps {
   useAuthStore: UseBoundStore<StoreApi<AuthStoreState>>;
   onBack?: () => void;
+  onOpenVehicleSettings?: () => void;
+  vehicleSettingsLocked?: boolean;
+  vehicleSummaryLabel?: string;
 }
 
 /**
@@ -38,6 +41,9 @@ export interface AccountSettingsScreenProps {
 export function AccountSettingsScreen({
   useAuthStore,
   onBack,
+  onOpenVehicleSettings,
+  vehicleSettingsLocked = false,
+  vehicleSummaryLabel = "No configurado",
 }: AccountSettingsScreenProps) {
   const status = useAuthStore((s) => s.status);
   const isAnonymous = useAuthStore((s) => s.isAnonymous);
@@ -148,6 +154,26 @@ export function AccountSettingsScreen({
         Estado: {status}
         {!isAnonymous && emailInState ? ` · ${emailInState}` : ""}
       </Text>
+
+      {onOpenVehicleSettings ? (
+        <Pressable
+          onPress={onOpenVehicleSettings}
+          disabled={vehicleSettingsLocked}
+          accessibilityRole="button"
+          accessibilityState={{ disabled: vehicleSettingsLocked }}
+          style={[
+            styles.button,
+            styles.secondary,
+            vehicleSettingsLocked && { opacity: 0.5 },
+          ]}
+        >
+          <Text style={styles.secondaryText}>
+            {vehicleSettingsLocked
+              ? "Vehículo y preferencias (bloqueado en marcha)"
+              : `Vehículo y preferencias · ${vehicleSummaryLabel}`}
+          </Text>
+        </Pressable>
+      ) : null}
 
       {isSyncPaused ? (
         <View style={styles.warningBanner}>

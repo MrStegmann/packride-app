@@ -32,8 +32,8 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 **Purpose**: Ensure `@packride/vehicle-catalog` can depend on `@packride/shared-types` and compile cleanly in the monorepo.
 
-- [ ] T001 Add `@packride/shared-types` workspace dependency to `packages/vehicle-catalog/package.json` and verify package scripts (`build`, `typecheck`, `test`) align with `plan.md`
-- [ ] T002 [P] Create `packages/vehicle-catalog/tsconfig.json` if missing or verify strict TypeScript config matches monorepo conventions
+- [X] T001 Add `@packride/shared-types` workspace dependency to `packages/vehicle-catalog/package.json` and verify package scripts (`build`, `typecheck`, `test`) align with `plan.md`
+- [X] T002 [P] Create `packages/vehicle-catalog/tsconfig.json` if missing or verify strict TypeScript config matches monorepo conventions
 
 ---
 
@@ -43,9 +43,9 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete.
 
-- [ ] T003 [P] Add `CombustionFuelTypeSchema`, `CombustionFuelType`, and `V1_UI_FUEL_TYPES` in `packages/shared-types/src/enums.ts` while preserving existing `FuelTypeSchema` for `data-model.md` `VehicleProfile.fuel_type` and `VehicleCatalogEntry.fuel_type`
-- [ ] T004 [P] Add `VehicleCatalogCategorySchema`, `VehicleCatalogEntrySchema`, `SnoozeIntervalMinSchema`, `UserPreferencesSchema`, and `DEFAULT_USER_PREFERENCES` in `packages/shared-types/src/vehicle.ts` matching `data-model.md` constrained fields (`VehicleCatalogEntry.id`, `VehicleCatalogEntry.brand`, `VehicleCatalogEntry.model_name`, `VehicleCatalogEntry.fuel_type`, `VehicleCatalogEntry.tank_capacity_l`, `VehicleCatalogEntry.avg_consumption_l_100km`, `VehicleCatalogEntry.category`, `UserPreferences.peer_map_opacity_pct`, `UserPreferences.top3_layout`, `UserPreferences.snooze_interval_min`, `UserPreferences.voice_enabled`, `UserPreferences.tts_feedback`)
-- [ ] T005 Re-export all new schemas, constants, and types (`CombustionFuelTypeSchema`, `V1_UI_FUEL_TYPES`, `VehicleCatalogCategorySchema`, `VehicleCatalogEntrySchema`, `SnoozeIntervalMinSchema`, `UserPreferencesSchema`, `DEFAULT_USER_PREFERENCES`, and corresponding types) from `packages/shared-types/src/index.ts` (depends on T003, T004)
+- [X] T003 [P] Add `CombustionFuelTypeSchema`, `CombustionFuelType`, and `V1_UI_FUEL_TYPES` in `packages/shared-types/src/enums.ts` while preserving existing `FuelTypeSchema` for `data-model.md` `VehicleProfile.fuel_type` and `VehicleCatalogEntry.fuel_type`
+- [X] T004 [P] Add `VehicleCatalogCategorySchema`, `VehicleCatalogEntrySchema`, `SnoozeIntervalMinSchema`, `UserPreferencesSchema`, and `DEFAULT_USER_PREFERENCES` in `packages/shared-types/src/vehicle.ts` matching `data-model.md` constrained fields (`VehicleCatalogEntry.id`, `VehicleCatalogEntry.brand`, `VehicleCatalogEntry.model_name`, `VehicleCatalogEntry.fuel_type`, `VehicleCatalogEntry.tank_capacity_l`, `VehicleCatalogEntry.avg_consumption_l_100km`, `VehicleCatalogEntry.category`, `UserPreferences.peer_map_opacity_pct`, `UserPreferences.top3_layout`, `UserPreferences.snooze_interval_min`, `UserPreferences.voice_enabled`, `UserPreferences.tts_feedback`)
+- [X] T005 Re-export all new schemas, constants, and types (`CombustionFuelTypeSchema`, `V1_UI_FUEL_TYPES`, `VehicleCatalogCategorySchema`, `VehicleCatalogEntrySchema`, `SnoozeIntervalMinSchema`, `UserPreferencesSchema`, `DEFAULT_USER_PREFERENCES`, and corresponding types) from `packages/shared-types/src/index.ts` (depends on T003, T004)
 
 **Checkpoint**: Foundation ready — `@packride/shared-types` exports all contracts needed for US1–US5.
 
@@ -59,18 +59,18 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 ### Implementation for User Story 1
 
-- [ ] T006 [P] [US1] Populate offline read-only `VEHICLE_CATALOG` (18 Spanish-market combustion motorcycles, sorted alphabetically by `brand` then `model_name`, validated with `VehicleCatalogEntrySchema`) and implement `searchVehicleCatalog` and `getCatalogEntryById` in `packages/vehicle-catalog/src/catalog-data.ts` (citing `data-model.md` `VehicleCatalogEntry.id`, `VehicleCatalogEntry.brand`, `VehicleCatalogEntry.model_name`, `VehicleCatalogEntry.fuel_type`, `VehicleCatalogEntry.tank_capacity_l`, `VehicleCatalogEntry.avg_consumption_l_100km`, `VehicleCatalogEntry.category`; zero `electrico` entries per `FR-013`)
-- [ ] T007 [US1] Export `VEHICLE_CATALOG`, `searchVehicleCatalog`, and `getCatalogEntryById` from `packages/vehicle-catalog/src/index.ts` (depends on T006)
-- [ ] T008 [US1] Implement `resolveVehicleSource`, `validateVehicleDraft`, and `VehicleService` (`getActiveVehicle`, `saveVehicle`, `deleteActiveVehicle`, `backfillOwnerId`) in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` enforcing `data-model.md` `VehicleProfile.id`, `VehicleProfile.owner_id`, `VehicleProfile.is_active`, `VehicleProfile.source`, `VehicleProfile.model_name`, `VehicleProfile.fuel_type` (v1 UI narrowed to `CombustionFuelTypeSchema`), `VehicleProfile.tank_capacity_l`, `VehicleProfile.avg_consumption_l_100km`, `VehicleProfile.initial_fuel_pct`, and `VehicleProfile.updated_at`, plus the single-active-vehicle invariant via `LocalRepository`
-- [ ] T009 [US1] Create `useVehicleStore` Zustand store (state: `activeVehicle`, `isLoading`, `lastError`; actions: `loadVehicle`, `saveVehicle`, `deleteActiveVehicle`, `backfillOwnerId`) in `apps/mobile/src/features/vehicle/store/use-vehicle-store.ts` (depends on T008)
-- [ ] T010 [US1] Create `ProfileSettingsScreen.tsx` vehicle configuration UI (`P-02`: offline catalog search/picker, editable manual form restricted to `V1_UI_FUEL_TYPES`, inline field validation errors, confirmation dialog to delete active vehicle back to `"No configurado"`, and `source` tracking) in `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` (depends on T007, T008, T009)
-- [ ] T011 [US1] Wire `ProfileSettingsScreen` navigation entry and initial `useVehicleStore.loadVehicle()` + `backfillOwnerId` on anonymous identity acquisition in `apps/mobile/src/App.tsx` (depends on T009, T010)
+- [X] T006 [P] [US1] Populate offline read-only `VEHICLE_CATALOG` (18 Spanish-market combustion motorcycles, sorted alphabetically by `brand` then `model_name`, validated with `VehicleCatalogEntrySchema`) and implement `searchVehicleCatalog` and `getCatalogEntryById` in `packages/vehicle-catalog/src/catalog-data.ts` (citing `data-model.md` `VehicleCatalogEntry.id`, `VehicleCatalogEntry.brand`, `VehicleCatalogEntry.model_name`, `VehicleCatalogEntry.fuel_type`, `VehicleCatalogEntry.tank_capacity_l`, `VehicleCatalogEntry.avg_consumption_l_100km`, `VehicleCatalogEntry.category`; zero `electrico` entries per `FR-013`)
+- [X] T007 [US1] Export `VEHICLE_CATALOG`, `searchVehicleCatalog`, and `getCatalogEntryById` from `packages/vehicle-catalog/src/index.ts` (depends on T006)
+- [X] T008 [US1] Implement `resolveVehicleSource`, `validateVehicleDraft`, and `VehicleService` (`getActiveVehicle`, `saveVehicle`, `deleteActiveVehicle`, `backfillOwnerId`) in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` enforcing `data-model.md` `VehicleProfile.id`, `VehicleProfile.owner_id`, `VehicleProfile.is_active`, `VehicleProfile.source`, `VehicleProfile.model_name`, `VehicleProfile.fuel_type` (v1 UI narrowed to `CombustionFuelTypeSchema`), `VehicleProfile.tank_capacity_l`, `VehicleProfile.avg_consumption_l_100km`, `VehicleProfile.initial_fuel_pct`, and `VehicleProfile.updated_at`, plus the single-active-vehicle invariant via `LocalRepository`
+- [X] T009 [US1] Create `useVehicleStore` Zustand store (state: `activeVehicle`, `isLoading`, `lastError`; actions: `loadVehicle`, `saveVehicle`, `deleteActiveVehicle`, `backfillOwnerId`) in `apps/mobile/src/features/vehicle/store/use-vehicle-store.ts` (depends on T008)
+- [X] T010 [US1] Create `ProfileSettingsScreen.tsx` vehicle configuration UI (`P-02`: offline catalog search/picker, editable manual form restricted to `V1_UI_FUEL_TYPES`, inline field validation errors, confirmation dialog to delete active vehicle back to `"No configurado"`, and `source` tracking) in `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` (depends on T007, T008, T009)
+- [X] T011 [US1] Wire `ProfileSettingsScreen` navigation entry and initial `useVehicleStore.loadVehicle()` + `backfillOwnerId` on anonymous identity acquisition in `apps/mobile/src/App.tsx` (depends on T009, T010)
 
 ### Tests for User Story 1
 
-- [ ] T012 [P] [US1] Add unit/contract tests for `VEHICLE_CATALOG` integrity (18 entries, Zod parse, zero `electrico`, alphabetical sort), `searchVehicleCatalog` (accent/case-insensitive, empty query), and `getCatalogEntryById` in `packages/vehicle-catalog/src/__tests__/catalog.test.ts`
-- [ ] T013 [P] [US1] Add unit tests for `resolveVehicleSource`, `validateVehicleDraft`, single-active-vehicle replacement, offline save with `owner_id = null`, invalid save preserving prior row, `backfillOwnerId`, and local `deleteActiveVehicle` in `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts`
-- [ ] T014 [P] [US1] Add unit tests for `useVehicleStore` vehicle actions and state transitions in `apps/mobile/src/features/vehicle/__tests__/use-vehicle-store.test.ts`
+- [X] T012 [P] [US1] Add unit/contract tests for `VEHICLE_CATALOG` integrity (18 entries, Zod parse, zero `electrico`, alphabetical sort), `searchVehicleCatalog` (accent/case-insensitive, empty query), and `getCatalogEntryById` in `packages/vehicle-catalog/src/__tests__/catalog.test.ts`
+- [X] T013 [P] [US1] Add unit tests for `resolveVehicleSource`, `validateVehicleDraft`, single-active-vehicle replacement, offline save with `owner_id = null`, invalid save preserving prior row, `backfillOwnerId`, and local `deleteActiveVehicle` in `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts`
+- [X] T014 [P] [US1] Add unit tests for `useVehicleStore` vehicle actions and state transitions in `apps/mobile/src/features/vehicle/__tests__/use-vehicle-store.test.ts`
 
 **Checkpoint**: User Story 1 (MVP) is complete and independently testable offline without account or network.
 
@@ -84,15 +84,15 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 ### Implementation for User Story 2
 
-- [ ] T015 [P] [US2] Implement pure deterministic `calculateInitialRangeKm` and `calculateEstimatedRangeKm` (0.1 km rounding, negative/non-finite clamping to `0`, `null` when no vehicle) in `packages/vehicle-catalog/src/range.ts` (citing `data-model.md` `VehicleProfile.tank_capacity_l`, `VehicleProfile.avg_consumption_l_100km`, `VehicleProfile.initial_fuel_pct`, `TelemetryFrameDTO.estimated_range_km`)
-- [ ] T016 [US2] Export `calculateInitialRangeKm` and `calculateEstimatedRangeKm` from `packages/vehicle-catalog/src/index.ts` (depends on T015)
-- [ ] T017 [US2] Add scalar `setEstimatedRangeKm(rangeKm: number | null): void` method to `LocationService` in `apps/mobile/src/features/driving/services/location-service.ts` so emitted `telemetry_frame` payloads carry updated `TelemetryFrameDTO.estimated_range_km` (`data-model.md`) without React/MapLibre re-renders
-- [ ] T018 [US2] Recompute `calculateEstimatedRangeKm(activeVehicle, ownProgressSM / 1000)` and push to `locationService.setEstimatedRangeKm(...)` when `activeVehicle` changes or trip progress advances in `apps/mobile/src/App.tsx` (depends on T016, T017, T011)
+- [X] T015 [P] [US2] Implement pure deterministic `calculateInitialRangeKm` and `calculateEstimatedRangeKm` (0.1 km rounding, negative/non-finite clamping to `0`, `null` when no vehicle) in `packages/vehicle-catalog/src/range.ts` (citing `data-model.md` `VehicleProfile.tank_capacity_l`, `VehicleProfile.avg_consumption_l_100km`, `VehicleProfile.initial_fuel_pct`, `TelemetryFrameDTO.estimated_range_km`)
+- [X] T016 [US2] Export `calculateInitialRangeKm` and `calculateEstimatedRangeKm` from `packages/vehicle-catalog/src/index.ts` (depends on T015)
+- [X] T017 [US2] Add scalar `setEstimatedRangeKm(rangeKm: number | null): void` method to `LocationService` in `apps/mobile/src/features/driving/services/location-service.ts` so emitted `telemetry_frame` payloads carry updated `TelemetryFrameDTO.estimated_range_km` (`data-model.md`) without React/MapLibre re-renders
+- [X] T018 [US2] Recompute `calculateEstimatedRangeKm(activeVehicle, ownProgressSM / 1000)` and push to `locationService.setEstimatedRangeKm(...)` when `activeVehicle` changes or trip progress advances in `apps/mobile/src/App.tsx` (depends on T016, T017, T011)
 
 ### Tests for User Story 2
 
-- [ ] T019 [P] [US2] Add unit tests for `calculateInitialRangeKm` and `calculateEstimatedRangeKm` (full/partial/empty tank, over-range clamping to `0`, negative/non-finite distance handling, `null` vehicle, determinism) in `packages/vehicle-catalog/src/__tests__/range.test.ts`
-- [ ] T020 [US2] Extend `apps/mobile/src/features/driving/__tests__/location-service.test.ts` to verify `setEstimatedRangeKm` updates emitted `telemetry_frame.estimated_range_km` dynamically and accepts `null`
+- [X] T019 [P] [US2] Add unit tests for `calculateInitialRangeKm` and `calculateEstimatedRangeKm` (full/partial/empty tank, over-range clamping to `0`, negative/non-finite distance handling, `null` vehicle, determinism) in `packages/vehicle-catalog/src/__tests__/range.test.ts`
+- [X] T020 [US2] Extend `apps/mobile/src/features/driving/__tests__/location-service.test.ts` to verify `setEstimatedRangeKm` updates emitted `telemetry_frame.estimated_range_km` dynamically and accepts `null`
 
 **Checkpoint**: User Stories 1 and 2 work independently and together to emit deterministic live range telemetry.
 
@@ -106,8 +106,8 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 ### Implementation for User Story 3
 
-- [ ] T021 [US3] Audit and update `apps/mobile/src/App.tsx` so starting or joining a group and entering driving mode proceed cleanly when `activeVehicle === null`, explicitly passing `estimatedRangeKm: null` to `LocationService` (depends on T018)
-- [ ] T022 [US3] Verify `"No configurado"` display fallback when vehicle/consumption/range is `null` in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` (read-only check; update only if missing or inconsistent with `FR-009`)
+- [X] T021 [US3] Audit and update `apps/mobile/src/App.tsx` so starting or joining a group and entering driving mode proceed cleanly when `activeVehicle === null`, explicitly passing `estimatedRangeKm: null` to `LocationService` (depends on T018)
+- [X] T022 [US3] Verify `"No configurado"` display fallback when vehicle/consumption/range is `null` in `apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx` (read-only check; update only if missing or inconsistent with `FR-009`)
 
 **Checkpoint**: Users without a configured vehicle can ride and participate in groups without friction.
 
@@ -121,17 +121,17 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 ### Implementation for User Story 4
 
-- [ ] T023 [P] [US4] Extend `USER_UI_PREF_KEYS` with the 5 allowlisted preference keys, add `getNumber`/`setNumber` to `MmkvLike` and `createUiPrefsStore`, and implement Zod-validated `getUserPreferences()` and `saveUserPreferences(patch)` in `apps/mobile/src/shared/mmkv-prefs.ts` (citing `data-model.md` `UserPreferences.peer_map_opacity_pct`, `UserPreferences.top3_layout`, `UserPreferences.snooze_interval_min`, `UserPreferences.voice_enabled`, `UserPreferences.tts_feedback`)
-- [ ] T024 [P] [US4] Implement pure road-safety guard `canAccessProfileSettings({ isDriving, isCopilot }): boolean` in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` per `FR-011` and `contracts/vehicle-profile-and-prefs.md`
-- [ ] T025 [US4] Extend `useVehicleStore` in `apps/mobile/src/features/vehicle/store/use-vehicle-store.ts` with `preferences` state, `loadPreferences`, and `updatePreferences(patch)` backed by `uiPrefs` (depends on T023, T009)
-- [ ] T026 [US4] Add personal preferences controls (`peer_map_opacity_pct` 25–100, `top3_layout` separated/unified, `snooze_interval_min` 5/10/15, `voice_enabled`, `tts_feedback`) and defense-in-depth read-only safety lock notice when `!canAccessProfileSettings(...)` to `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` (depends on T024, T025, T010)
-- [ ] T027 [US4] Gate `P-02` navigation button in `apps/mobile/src/App.tsx` using `canAccessProfileSettings({ isDriving, isCopilot })` so drivers cannot open `P-02` while driving while Copilots keep access (depends on T024, T026, T011)
+- [X] T023 [P] [US4] Extend `USER_UI_PREF_KEYS` with the 5 allowlisted preference keys, add `getNumber`/`setNumber` to `MmkvLike` and `createUiPrefsStore`, and implement Zod-validated `getUserPreferences()` and `saveUserPreferences(patch)` in `apps/mobile/src/shared/mmkv-prefs.ts` (citing `data-model.md` `UserPreferences.peer_map_opacity_pct`, `UserPreferences.top3_layout`, `UserPreferences.snooze_interval_min`, `UserPreferences.voice_enabled`, `UserPreferences.tts_feedback`)
+- [X] T024 [P] [US4] Implement pure road-safety guard `canAccessProfileSettings({ isDriving, isCopilot }): boolean` in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` per `FR-011` and `contracts/vehicle-profile-and-prefs.md`
+- [X] T025 [US4] Extend `useVehicleStore` in `apps/mobile/src/features/vehicle/store/use-vehicle-store.ts` with `preferences` state, `loadPreferences`, and `updatePreferences(patch)` backed by `uiPrefs` (depends on T023, T009)
+- [X] T026 [US4] Add personal preferences controls (`peer_map_opacity_pct` 25–100, `top3_layout` separated/unified, `snooze_interval_min` 5/10/15, `voice_enabled`, `tts_feedback`) and defense-in-depth read-only safety lock notice when `!canAccessProfileSettings(...)` to `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` (depends on T024, T025, T010)
+- [X] T027 [US4] Gate `P-02` navigation button in `apps/mobile/src/App.tsx` using `canAccessProfileSettings({ isDriving, isCopilot })` so drivers cannot open `P-02` while driving while Copilots keep access (depends on T024, T026, T011)
 
 ### Tests for User Story 4
 
-- [ ] T028 [P] [US4] Add unit tests for `mmkv-prefs.ts` (default values, round-trip persistence for all 5 keys, invalid/corrupted value fallback, allowlist rejection for forbidden credential keys) in `apps/mobile/src/shared/__tests__/mmkv-prefs.test.ts`
-- [ ] T029 [P] [US4] Extend `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts` to test `canAccessProfileSettings` across all 4 `{ isDriving, isCopilot }` combinations
-- [ ] T030 [US4] Extend `apps/mobile/src/features/vehicle/__tests__/use-vehicle-store.test.ts` to cover `loadPreferences` and `updatePreferences` persistence and fallback behavior (depends on T025)
+- [X] T028 [P] [US4] Add unit tests for `mmkv-prefs.ts` (default values, round-trip persistence for all 5 keys, invalid/corrupted value fallback, allowlist rejection for forbidden credential keys) in `apps/mobile/src/shared/__tests__/mmkv-prefs.test.ts`
+- [X] T029 [P] [US4] Extend `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts` to test `canAccessProfileSettings` across all 4 `{ isDriving, isCopilot }` combinations
+- [X] T030 [US4] Extend `apps/mobile/src/features/vehicle/__tests__/use-vehicle-store.test.ts` to cover `loadPreferences` and `updatePreferences` persistence and fallback behavior (depends on T025)
 
 **Checkpoint**: User Story 4 is complete — preferences persist offline in MMKV and `P-02` respects road-safety locking.
 
@@ -145,12 +145,12 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 ### Implementation for User Story 5
 
-- [ ] T031 [US5] Add conditional outbox enqueueing (`entity_type: "vehicle"`, `operation: "upsert"` on save, `operation: "delete"` on delete, skipped when `isAnonymous || ownerId === null`) to `VehicleService` in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` citing `data-model.md` `OutboxEvent` and `VehicleProfile.updated_at`
-- [ ] T032 [US5] Pass live auth context (`isRegistered`, `ownerId`) from `useAuthStore` into `useVehicleStore.saveVehicle` / `deleteActiveVehicle` calls in `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` and confirm `apps/mobile/src/App.tsx` triggers existing `resolveLoginConflict` / `ConflictResolutionModal` on `Log In` with local vehicle data (depends on T031, T026, T027)
+- [X] T031 [US5] Add conditional outbox enqueueing (`entity_type: "vehicle"`, `operation: "upsert"` on save, `operation: "delete"` on delete, skipped when `isAnonymous || ownerId === null`) to `VehicleService` in `apps/mobile/src/features/vehicle/services/vehicle-service.ts` citing `data-model.md` `OutboxEvent` and `VehicleProfile.updated_at`
+- [X] T032 [US5] Pass live auth context (`isRegistered`, `ownerId`) from `useAuthStore` into `useVehicleStore.saveVehicle` / `deleteActiveVehicle` calls in `apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx` and confirm `apps/mobile/src/App.tsx` triggers existing `resolveLoginConflict` / `ConflictResolutionModal` on `Log In` with local vehicle data (depends on T031, T026, T027)
 
 ### Tests for User Story 5
 
-- [ ] T033 [US5] Extend `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts` to verify registered users enqueue `upsert`/`delete` outbox events with UTC `updated_at`, while anonymous and `LocalOnly` users enqueue zero outbox events (depends on T031)
+- [X] T033 [US5] Extend `apps/mobile/src/features/vehicle/__tests__/vehicle-service.test.ts` to verify registered users enqueue `upsert`/`delete` outbox events with UTC `updated_at`, while anonymous and `LocalOnly` users enqueue zero outbox events (depends on T031)
 
 **Checkpoint**: All 5 user stories are implemented and independently testable.
 
@@ -160,9 +160,9 @@ description: "Task list for feature implementation: Perfil de Vehículo y Cálcu
 
 **Purpose**: Verify static gates, automated test suites, and end-to-end quickstart checks across all affected packages.
 
-- [ ] T034 Run Vitest suites with coverage for `@packride/shared-types`, `@packride/vehicle-catalog`, and `@packride/mobile` (`pnpm --filter @packride/shared-types test; pnpm --filter @packride/vehicle-catalog test; pnpm --filter @packride/mobile test -- --coverage`) and confirm 0 retries, 0 failures, and `≥ 70%` coverage on mobile vehicle store/service
-- [ ] T035 [P] Run monorepo static checks (`pnpm turbo run typecheck lint`) and resolve any strict TypeScript or ESLint issues in touched files
-- [ ] T036 Validate all scenarios (`A`–`E`) from `specs/006-vehicle-profile-range/quickstart.md` and confirm coverage meets `CONST-QA-002` (`≥ 70%` on mobile vehicle store/service)
+- [X] T034 Run Vitest suites with coverage for `@packride/shared-types`, `@packride/vehicle-catalog`, and `@packride/mobile` (`pnpm --filter @packride/shared-types test; pnpm --filter @packride/vehicle-catalog test; pnpm --filter @packride/mobile test -- --coverage`) and confirm 0 retries, 0 failures, and `≥ 70%` coverage on mobile vehicle store/service
+- [X] T035 [P] Run monorepo static checks (`pnpm turbo run typecheck lint`) and resolve any strict TypeScript or ESLint issues in touched files
+- [X] T036 Validate all scenarios (`A`–`E`) from `specs/006-vehicle-profile-range/quickstart.md` and confirm coverage meets `CONST-QA-002` (`≥ 70%` on mobile vehicle store/service)
 
 ---
 

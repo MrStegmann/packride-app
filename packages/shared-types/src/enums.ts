@@ -23,6 +23,19 @@ export const FuelTypeSchema = z.enum([
 ]);
 export type FuelType = z.infer<typeof FuelTypeSchema>;
 
+export const CombustionFuelTypeSchema = z.enum([
+  "gasolina_95",
+  "gasolina_98",
+  "diesel",
+]);
+export type CombustionFuelType = z.infer<typeof CombustionFuelTypeSchema>;
+
+export const V1_UI_FUEL_TYPES = [
+  "gasolina_95",
+  "gasolina_98",
+  "diesel",
+] as const;
+
 export const MARKER_COLOR_PALETTE = {
   color_1: "#E53935",
   color_2: "#1E88E5",

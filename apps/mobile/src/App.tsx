@@ -6,6 +6,7 @@ import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, Text, View } from "react-native";
 import { decodePolyline6, type LatLng } from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
+import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
 import {
@@ -42,6 +43,13 @@ import {
   SyncEngine,
   type SyncTransport,
 } from "./features/sync/engine/sync-engine.ts";
+import { ProfileSettingsScreen } from "./features/vehicle/components/ProfileSettingsScreen.tsx";
+import {
+  VehicleService,
+  canAccessProfileSettings,
+} from "./features/vehicle/services/vehicle-service.ts";
+import { createVehicleStore } from "./features/vehicle/store/use-vehicle-store.ts";
+import { uiPrefs } from "./shared/mmkv-prefs.ts";
 
 function createSqliteExecutor(): SqliteExecutor {
   const dbPromise = SQLite.openDatabaseAsync("packride.db").then(async (db) => {
@@ -117,6 +125,7 @@ function createSupabaseOutboxTransport(): SyncTransport {
 }
 
 const localRepo = new LocalRepository(createSqliteExecutor());
+const vehicleService = new VehicleService(localRepo);
 const authService = createSupabaseAuthService();
 const groupService = createSupabaseGroupService();
 const groupRealtimeManager = createSupabaseGroupRealtimeManager();
@@ -181,9 +190,12 @@ export const useRouteStore = createRouteStore({
     downloadCorridorOffline(polyline, routeId),
 });
 
+export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs);
+
 type Screen =
   | { name: "home" }
   | { name: "settings" }
+  | { name: "vehicle-settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
   | { name: "map"; groupId: string; userMarkerColor: string | null }
@@ -204,8 +216,10 @@ export default function App() {
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
+  const isAnonymous = useAuthStore((s) => s.isAnonymous);
   const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
   const dismissExpiredGroupNotice = useAuthStore((s) => s.dismissExpiredGroupNotice);
+  const activeVehicle = useVehicleStore((s) => s.activeVehicle);
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
@@ -224,12 +238,21 @@ export default function App() {
   const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
   const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const ownProgressSM = useDrivingStore((s) => s.ownProgressSM);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
   const activeTripMembers = activeDrivingGroupId
     ? (membersByGroupId[activeDrivingGroupId] ?? lobbyMembers)
     : lobbyMembers;
-  const selfMemberId =
-    activeTripMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
+  const selfMember =
+    activeTripMembers.find((m) => m.user_id === currentUserId) ?? null;
+  const selfMemberId = selfMember?.id ?? null;
+  const isCopilot = Boolean(selfMember?.is_copilot);
+  const isRegistered = authStatus === "Registered" && !isAnonymous && currentUserId !== null;
+  const canOpenVehicleSettings = canAccessProfileSettings({
+    isDriving,
+    isCopilot,
+  });
 
   const activeLobbyGroupId = screen.name === "lobby" ? screen.groupId : null;
   const activeLobbyGroupStatus = activeLobbyGroupId
@@ -491,9 +514,14 @@ export default function App() {
       : () => undefined;
 
     if (selfMemberId) {
+      const initialEstimatedRangeKm = calculateEstimatedRangeKm(
+        useVehicleStore.getState().activeVehicle,
+        useDrivingStore.getState().ownProgressSM / 1000,
+      );
       void locationService.start({
         memberId: selfMemberId,
         routePolyline: decoded,
+        estimatedRangeKm: initialEstimatedRangeKm,
         callbacks: {
           onLocalFrame: (frame, meta) => {
             telemetryMapController.setSelfMemberId(frame.member_id);
@@ -622,6 +650,29 @@ export default function App() {
     };
   }, []);
 
+  // Load offline vehicle profile & MMKV preferences on startup.
+  useEffect(() => {
+    void useVehicleStore.getState().loadVehicle();
+    useVehicleStore.getState().loadPreferences();
+  }, []);
+
+  // Backfill LocalOnly vehicle owner_id when anonymous/registered identity arrives.
+  useEffect(() => {
+    if (isSessionReady && currentUserId) {
+      void useVehicleStore.getState().backfillOwnerId(currentUserId);
+    }
+  }, [isSessionReady, currentUserId]);
+
+  // Recompute deterministic remaining range and push scalar update to LocationService
+  // without causing MapLibre tree re-renders (FR-007, FR-008, FR-009).
+  useEffect(() => {
+    const estimatedRangeKm = calculateEstimatedRangeKm(
+      activeVehicle,
+      ownProgressSM / 1000,
+    );
+    locationService.setEstimatedRangeKm(estimatedRangeKm);
+  }, [activeVehicle, ownProgressSM]);
+
   // Refresh Home groups when session becomes ready.
   useEffect(() => {
     if (isSessionReady) {
@@ -689,6 +740,24 @@ export default function App() {
       <AccountSettingsScreen
         useAuthStore={useAuthStore}
         onBack={() => setScreen({ name: "home" })}
+        onOpenVehicleSettings={() => {
+          if (canOpenVehicleSettings) {
+            setScreen({ name: "vehicle-settings" });
+          }
+        }}
+        vehicleSettingsLocked={!canOpenVehicleSettings}
+        vehicleSummaryLabel={activeVehicle?.model_name ?? "No configurado"}
+      />
+    );
+  } else if (screen.name === "vehicle-settings") {
+    content = (
+      <ProfileSettingsScreen
+        useVehicleStore={useVehicleStore}
+        ownerId={currentUserId}
+        isRegistered={isRegistered}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={() => setScreen({ name: "settings" })}
       />
     );
   } else if (screen.name === "scanner") {
