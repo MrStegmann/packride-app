@@ -53,7 +53,7 @@ export interface GroupStoreState {
     groupId: string,
     patch: { name?: string; settings?: GroupSettingsDTO; budget_note?: string | null },
   ): Promise<boolean>;
-  addUnclaimedSeat(groupId: string, displayName: string): Promise<boolean>;
+  addUnclaimedSeat(groupId: string, displayName: string, isCopilot?: boolean): Promise<boolean>;
   deleteUnclaimedSeat(groupId: string, memberId: string): Promise<boolean>;
   setPendingInviteGroupId(groupId: string | null): void;
   loadInvitationPreview(groupId: string): Promise<GroupInvitationPreviewDTO | null>;
@@ -63,6 +63,7 @@ export interface GroupStoreState {
     displayName: string;
     claimMemberId?: string | null;
     vehicleId?: string | null;
+    isCopilot?: boolean | null;
   }): Promise<boolean>;
   transferLeader(groupId: string, newLeaderMemberId: string): Promise<boolean>;
   setMemberCopilot(input: {
@@ -368,7 +369,7 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
       }
     },
 
-    async addUnclaimedSeat(groupId: string, displayName: string) {
+    async addUnclaimedSeat(groupId: string, displayName: string, isCopilot = false) {
       set({ lastError: null });
       try {
         const color: MarkerColorHex =
@@ -377,6 +378,7 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
           groupId,
           displayName,
           markerColor: color,
+          isCopilot,
         });
         const lobbyMember: GroupLobbyMemberDTO = {
           ...member,

@@ -112,6 +112,7 @@ export const UnclaimedSeatPreviewSchema = z.object({
   id: UuidV4Schema,
   display_name: z.string().trim().min(1).max(80),
   marker_color: MarkerColorHexSchema,
+  is_copilot: z.boolean().default(false),
 });
 
 export type UnclaimedSeatPreview = z.infer<typeof UnclaimedSeatPreviewSchema>;
@@ -280,6 +281,7 @@ export const JoinGroupRequestSchema = z.object({
   display_name: z.string().trim().min(1).max(80),
   claim_member_id: UuidV4Schema.nullable().optional().default(null),
   vehicle_id: UuidV4Schema.nullable().optional().default(null),
+  is_copilot: z.boolean().nullable().optional().default(null),
 });
 
 export const TransferLeaderRequestSchema = z.object({

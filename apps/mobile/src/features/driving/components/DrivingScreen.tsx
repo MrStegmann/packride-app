@@ -1,6 +1,6 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import Svg, { Circle, Path, Polygon } from "react-native-svg";
 import {
   computeCumulativeDistances,
@@ -825,6 +825,74 @@ export function DrivingScreen({
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
   const isCentered = !isPlanningFallback && cameraMode === "follow";
+  const canShowRouteOptions = Boolean(isLeader && routeOptions && onToggleExclusion);
+  const canShowTop3Filters = Boolean(poisState && top3Result);
+  const canShowOptionsModal = canShowRouteOptions || canShowTop3Filters;
+  const activeRouteExclusionsCount = routeOptions
+    ? Number(routeOptions.avoid_tolls) + Number(routeOptions.avoid_highways)
+    : 0;
+  const hasLocalPoiOverride = Boolean(poisState && poisState.localCategoryOverride !== null);
+
+  const renderOptionsCardContent = () => (
+    <>
+      <View style={styles.optionsCardHeader}>
+        <Text style={styles.optionsCardTitle}>
+          {canShowRouteOptions ? "Preferencias de ruta" : "Paradas más próximas"}
+        </Text>
+        <Pressable
+          style={styles.dismissCardBtn}
+          onPress={() => setShowRouteOptions(false)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Cerrar opciones de ruta"
+        >
+          <Text style={styles.dismissCardText}>✕</Text>
+        </Pressable>
+      </View>
+      {canShowRouteOptions && routeOptions && onToggleExclusion
+        ? (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
+            <View
+              key={key}
+              style={[
+                styles.optionToggleRow,
+                isCalculatingRoute && styles.optionToggleRowDisabled,
+              ]}
+            >
+              <Text style={styles.optionToggleLabel}>
+                {EXCLUSION_LABELS[key]}
+              </Text>
+              <Switch
+                value={routeOptions[key]}
+                onValueChange={() => onToggleExclusion(key)}
+                disabled={isCalculatingRoute}
+                trackColor={{
+                  false: "#475569",
+                  true: "#2563EB",
+                }}
+                thumbColor="#F8FAFC"
+                accessibilityLabel={EXCLUSION_LABELS[key]}
+              />
+            </View>
+          ))
+        : null}
+      {canShowTop3Filters && poisState ? (
+        <>
+          {canShowRouteOptions ? (
+            <>
+              <View style={styles.optionsSectionDivider} />
+              <Text style={styles.optionsCardTitle}>Paradas más próximas</Text>
+            </>
+          ) : null}
+          <PoiCategoryPicker
+            activeCategories={effectivePoiCategories}
+            hasLocalOverride={poisState.localCategoryOverride !== null}
+            onToggleCategory={(cat) => poisState.toggleLocalCategory(cat)}
+            onResetToGroupDefaults={() => poisState.setLocalCategoryOverride(null)}
+          />
+        </>
+      ) : null}
+    </>
+  );
 
   return (
     <View style={styles.container}>
@@ -1144,20 +1212,6 @@ export function DrivingScreen({
               }}
             />
           ) : null}
-          <PoiCategoryPicker
-            activeCategories={effectivePoiCategories}
-            hasLocalOverride={poisState.localCategoryOverride !== null}
-            onToggleCategory={(cat) => poisState.toggleLocalCategory(cat)}
-            onResetToGroupDefaults={() => poisState.setLocalCategoryOverride(null)}
-          />
-          <Top3Widget
-            top3={top3Result}
-            pricesOutOfCoverage={poisState.pricesOutOfCoverage}
-            onToggleLayout={(next) => poisState.setTop3Layout(next)}
-            onSelectCandidate={(poi) => {
-              void onProposePoiStop?.(poi);
-            }}
-          />
           {!isCopilot ? (
             <RefuelPromptModal
               visible={poisState.refuelPromptVisible}
@@ -1173,6 +1227,25 @@ export function DrivingScreen({
               }
             />
           ) : null}
+        </View>
+      ) : null}
+
+      {poisState && top3Result && effectivePoiCategories.length > 0 ? (
+        <View
+          style={[
+            styles.top3Overlay,
+            isLandscape && styles.top3OverlayLandscape,
+          ]}
+          pointerEvents="box-none"
+        >
+          <Top3Widget
+            top3={top3Result}
+            pricesOutOfCoverage={poisState.pricesOutOfCoverage}
+            onToggleLayout={(next) => poisState.setTop3Layout(next)}
+            onSelectCandidate={(poi) => {
+              void onProposePoiStop?.(poi);
+            }}
+          />
         </View>
       ) : null}
 
@@ -1290,61 +1363,9 @@ export function DrivingScreen({
           </View>
         ) : null}
 
-        {!isLandscape && isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+        {!isLandscape && canShowOptionsModal && showRouteOptions ? (
           <View style={styles.optionsCard} accessibilityRole="menu">
-            <View style={styles.optionsCardHeader}>
-              <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
-              <Pressable
-                style={styles.dismissCardBtn}
-                onPress={() => setShowRouteOptions(false)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Cerrar opciones de ruta"
-              >
-                <Text style={styles.dismissCardText}>✕</Text>
-              </Pressable>
-            </View>
-            {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
-              <Pressable
-                key={key}
-                style={[
-                  styles.optionToggleRow,
-                  routeOptions[key] && styles.optionToggleRowActive,
-                  isCalculatingRoute && styles.optionToggleRowDisabled,
-                ]}
-                onPress={() => onToggleExclusion(key)}
-                disabled={isCalculatingRoute}
-                accessibilityRole="switch"
-                accessibilityState={{
-                  checked: routeOptions[key],
-                  disabled: isCalculatingRoute,
-                }}
-                accessibilityLabel={EXCLUSION_LABELS[key]}
-              >
-                <Text style={styles.optionToggleLabel}>
-                  {EXCLUSION_LABELS[key]}
-                </Text>
-                <View
-                  style={[
-                    styles.optionPill,
-                    routeOptions[key]
-                      ? styles.optionPillOn
-                      : styles.optionPillOff,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.optionPillText,
-                      routeOptions[key]
-                        ? styles.optionPillTextOn
-                        : styles.optionPillTextOff,
-                    ]}
-                  >
-                    {routeOptions[key] ? "Evitar" : "Permitir"}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
+            {renderOptionsCardContent()}
           </View>
         ) : null}
 
@@ -1365,7 +1386,7 @@ export function DrivingScreen({
                 <CompassIcon size={24} />
               </View>
             </View>
-            {isLeader && routeOptions && onToggleExclusion ? (
+            {canShowOptionsModal ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Opciones de ruta"
@@ -1373,8 +1394,8 @@ export function DrivingScreen({
                 style={[
                   styles.optionsButton,
                   (showRouteOptions ||
-                    routeOptions.avoid_tolls ||
-                    routeOptions.avoid_highways) &&
+                    activeRouteExclusionsCount > 0 ||
+                    hasLocalPoiOverride) &&
                     styles.optionsButtonActive,
                 ]}
                 onPress={() => setShowRouteOptions((prev) => !prev)}
@@ -1382,20 +1403,17 @@ export function DrivingScreen({
                 <GearIcon
                   color={
                     showRouteOptions ||
-                    routeOptions.avoid_tolls ||
-                    routeOptions.avoid_highways
+                    activeRouteExclusionsCount > 0 ||
+                    hasLocalPoiOverride
                       ? "#DBEAFE"
                       : "#CBD5E1"
                   }
                   size={18}
                 />
-                {Number(routeOptions.avoid_tolls) +
-                  Number(routeOptions.avoid_highways) >
-                0 ? (
+                {activeRouteExclusionsCount > 0 ? (
                   <View style={styles.optionsBadge}>
                     <Text style={styles.optionsBadgeText}>
-                      {Number(routeOptions.avoid_tolls) +
-                        Number(routeOptions.avoid_highways)}
+                      {activeRouteExclusionsCount}
                     </Text>
                   </View>
                 ) : null}
@@ -1495,7 +1513,7 @@ export function DrivingScreen({
       {/* Landscape floating cards anchored below the top bar so they never overflow off-screen */}
       {isLandscape &&
       ((selectedPlace && isLeader) ||
-        (isLeader && routeOptions && onToggleExclusion && showRouteOptions)) ? (
+        (canShowOptionsModal && showRouteOptions)) ? (
         <View style={styles.landscapeCardOverlay} pointerEvents="box-none">
           {selectedPlace && isLeader ? (
             <View style={[styles.placeCard, styles.placeCardLandscape]}>
@@ -1548,64 +1566,12 @@ export function DrivingScreen({
             </View>
           ) : null}
 
-          {isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+          {canShowOptionsModal && showRouteOptions ? (
             <View
               style={[styles.optionsCard, styles.optionsCardLandscape]}
               accessibilityRole="menu"
             >
-              <View style={styles.optionsCardHeader}>
-                <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
-                <Pressable
-                  style={styles.dismissCardBtn}
-                  onPress={() => setShowRouteOptions(false)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cerrar opciones de ruta"
-                >
-                  <Text style={styles.dismissCardText}>✕</Text>
-                </Pressable>
-              </View>
-              {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
-                <Pressable
-                  key={key}
-                  style={[
-                    styles.optionToggleRow,
-                    routeOptions[key] && styles.optionToggleRowActive,
-                    isCalculatingRoute && styles.optionToggleRowDisabled,
-                  ]}
-                  onPress={() => onToggleExclusion(key)}
-                  disabled={isCalculatingRoute}
-                  accessibilityRole="switch"
-                  accessibilityState={{
-                    checked: routeOptions[key],
-                    disabled: isCalculatingRoute,
-                  }}
-                  accessibilityLabel={EXCLUSION_LABELS[key]}
-                >
-                  <Text style={styles.optionToggleLabel}>
-                    {EXCLUSION_LABELS[key]}
-                  </Text>
-                  <View
-                    style={[
-                      styles.optionPill,
-                      routeOptions[key]
-                        ? styles.optionPillOn
-                        : styles.optionPillOff,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.optionPillText,
-                        routeOptions[key]
-                          ? styles.optionPillTextOn
-                          : styles.optionPillTextOff,
-                      ]}
-                    >
-                      {routeOptions[key] ? "Evitar" : "Permitir"}
-                    </Text>
-                  </View>
-                </Pressable>
-              ))}
+              {renderOptionsCardContent()}
             </View>
           ) : null}
         </View>
@@ -1631,6 +1597,15 @@ const styles = StyleSheet.create({
   },
   topOverlayLandscape: {
     top: 16,
+  },
+  top3Overlay: {
+    position: "absolute",
+    top: 98,
+    right: 12,
+    zIndex: 20,
+  },
+  top3OverlayLandscape: {
+    top: 66,
   },
   topRow: {
     flexDirection: "row",
@@ -1860,51 +1835,26 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
     letterSpacing: 0.4,
   },
+  optionsSectionDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(148, 163, 184, 0.3)",
+    marginVertical: 2,
+  },
   optionToggleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    backgroundColor: "rgba(30, 41, 59, 0.85)",
-    borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.22)",
-  },
-  optionToggleRowActive: {
-    backgroundColor: "rgba(30, 64, 175, 0.35)",
-    borderColor: "rgba(96, 165, 250, 0.65)",
+    paddingVertical: 1,
   },
   optionToggleRowDisabled: {
     opacity: 0.6,
   },
   optionToggleLabel: {
     fontSize: 14,
-    fontWeight: "600",
+    fontWeight: "500",
     color: "#F8FAFC",
     flex: 1,
     marginRight: 10,
-  },
-  optionPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  optionPillOn: {
-    backgroundColor: "#2563EB",
-  },
-  optionPillOff: {
-    backgroundColor: "rgba(71, 85, 105, 0.7)",
-  },
-  optionPillText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  optionPillTextOn: {
-    color: "#FFFFFF",
-  },
-  optionPillTextOff: {
-    color: "#CBD5E1",
   },
   orientationButton: {
     borderRadius: 999,

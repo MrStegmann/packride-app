@@ -1,4 +1,4 @@
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import type { PoiCategory } from "@packride/shared-types";
 
 const CATEGORY_LABELS: Record<PoiCategory, string> = {
@@ -38,34 +38,25 @@ export function PoiCategoryPicker({
 
   return (
     <View style={styles.container} accessibilityLabel="Categorías de puntos de interés">
-      <View style={styles.row}>
-        {ALL_CATEGORIES.map((category) => {
-          const isActive = activeSet.has(category);
-          const isFuel = category === "fuel";
-          return (
-            <Pressable
-              key={category}
-              onPress={() => onToggleCategory(category)}
-              style={[
-                styles.chip,
-                isActive && (isFuel ? styles.chipFuelActive : styles.chipActive),
-              ]}
-              accessibilityRole="button"
-              accessibilityState={{ selected: isActive }}
+      {ALL_CATEGORIES.map((category) => {
+        const isActive = activeSet.has(category);
+        const isFuel = category === "fuel";
+        return (
+          <View key={category} style={styles.toggleRow}>
+            <Text style={styles.toggleLabel}>{CATEGORY_LABELS[category]}</Text>
+            <Switch
+              value={isActive}
+              onValueChange={() => onToggleCategory(category)}
+              trackColor={{
+                false: "#475569",
+                true: isFuel ? "#EA580C" : "#2563EB",
+              }}
+              thumbColor="#F8FAFC"
               accessibilityLabel={`${CATEGORY_LABELS[category]} ${isActive ? "activo" : "inactivo"}`}
-            >
-              <Text
-                style={[
-                  styles.chipText,
-                  isActive && styles.chipTextActive,
-                ]}
-              >
-                {CATEGORY_LABELS[category]}
-              </Text>
-            </Pressable>
-          );
-        })}
-      </View>
+            />
+          </View>
+        );
+      })}
       {hasLocalOverride ? (
         <Pressable
           onPress={onResetToGroupDefaults}
@@ -81,45 +72,29 @@ export function PoiCategoryPicker({
 
 const styles = StyleSheet.create({
   container: {
-    gap: 8,
+    gap: 4,
   },
-  row: {
+  toggleRow: {
     flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 6,
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingVertical: 1,
   },
-  chip: {
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 999,
-    backgroundColor: "rgba(15, 23, 42, 0.72)",
-    borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.35)",
-  },
-  chipActive: {
-    backgroundColor: "#2563EB",
-    borderColor: "#60A5FA",
-  },
-  chipFuelActive: {
-    backgroundColor: "#EA580C",
-    borderColor: "#FB923C",
-  },
-  chipText: {
-    color: "#CBD5E1",
-    fontSize: 12,
-    fontWeight: "600",
-  },
-  chipTextActive: {
-    color: "#FFFFFF",
+  toggleLabel: {
+    color: "#F8FAFC",
+    fontSize: 14,
+    fontWeight: "500",
+    flex: 1,
+    marginRight: 10,
   },
   resetButton: {
     alignSelf: "flex-start",
-    paddingVertical: 2,
-    paddingHorizontal: 4,
+    paddingVertical: 4,
+    paddingHorizontal: 2,
   },
   resetText: {
     color: "#93C5FD",
-    fontSize: 11,
+    fontSize: 12,
     fontWeight: "600",
   },
 });

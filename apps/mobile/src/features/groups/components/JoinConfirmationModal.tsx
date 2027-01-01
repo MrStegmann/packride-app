@@ -7,7 +7,11 @@ export interface JoinConfirmationModalProps {
   preview: GroupInvitationPreviewDTO | null;
   defaultDisplayName?: string;
   isSubmitting?: boolean;
-  onAccept: (input: { displayName: string; claimMemberId: string | null }) => void;
+  onAccept: (input: {
+    displayName: string;
+    claimMemberId: string | null;
+    isCopilot: boolean;
+  }) => void;
   onCancel: () => void;
 }
 
@@ -25,10 +29,12 @@ export function JoinConfirmationModal({
 }: JoinConfirmationModalProps) {
   const [selectedSeatId, setSelectedSeatId] = useState<string | null>(null);
   const [displayName, setDisplayName] = useState(defaultDisplayName);
+  const [isCopilot, setIsCopilot] = useState(false);
 
   useEffect(() => {
     setSelectedSeatId(null);
     setDisplayName(defaultDisplayName);
+    setIsCopilot(false);
   }, [preview?.group_id, defaultDisplayName]);
 
   if (!preview) {
@@ -40,7 +46,7 @@ export function JoinConfirmationModal({
   const handleAccept = () => {
     const selectedSeat = preview.unclaimed_seats.find((s) => s.id === selectedSeatId);
     const finalName = displayName.trim() || selectedSeat?.display_name || "Invitado";
-    onAccept({ displayName: finalName, claimMemberId: selectedSeatId });
+    onAccept({ displayName: finalName, claimMemberId: selectedSeatId, isCopilot });
   };
 
   return (
@@ -81,14 +87,59 @@ export function JoinConfirmationModal({
                       onPress={() => {
                         setSelectedSeatId(seat.id);
                         setDisplayName(seat.display_name);
+                        setIsCopilot(seat.is_copilot);
                       }}
                     >
                       <View style={[styles.dot, { backgroundColor: seat.marker_color }]} />
                       <Text style={styles.seatOptionText}>{seat.display_name}</Text>
+                      <Text
+                        style={[
+                          styles.seatRoleBadge,
+                          seat.is_copilot ? styles.copilotSeatBadge : styles.pilotSeatBadge,
+                        ]}
+                      >
+                        {seat.is_copilot ? "Copiloto" : "Piloto"}
+                      </Text>
                     </Pressable>
                   ))}
                 </View>
               ) : null}
+
+              <Text style={styles.label}>¿Cómo entras al grupo?</Text>
+              <View style={styles.roleRow}>
+                <Pressable
+                  style={[styles.roleOption, !isCopilot && styles.roleOptionSelected]}
+                  onPress={() => setIsCopilot(false)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: !isCopilot }}
+                >
+                  <Text
+                    style={[styles.roleOptionText, !isCopilot && styles.roleOptionTextSelected]}
+                  >
+                    Piloto
+                  </Text>
+                </Pressable>
+                <Pressable
+                  style={[styles.roleOption, isCopilot && styles.roleOptionSelectedCopilot]}
+                  onPress={() => setIsCopilot(true)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isCopilot }}
+                >
+                  <Text
+                    style={[
+                      styles.roleOptionText,
+                      isCopilot && styles.roleOptionTextSelectedCopilot,
+                    ]}
+                  >
+                    Copiloto
+                  </Text>
+                </Pressable>
+              </View>
+              <Text style={styles.roleHint}>
+                {isCopilot
+                  ? "Viajas junto a un piloto. No necesitas elegir vehículo y podrás enlazarte a un piloto desde el lobby."
+                  : "Conduces tu propio vehículo. Podrás elegirlo al entrar al grupo."}
+              </Text>
 
               <Text style={styles.label}>Tu alias en el grupo</Text>
               <TextInput
@@ -197,6 +248,62 @@ const styles = StyleSheet.create({
     width: 10,
     height: 10,
     borderRadius: 5,
+  },
+  seatRoleBadge: {
+    marginLeft: "auto",
+    fontSize: 11,
+    fontWeight: "700",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  pilotSeatBadge: {
+    backgroundColor: "#e0f2fe",
+    color: "#0369a1",
+  },
+  copilotSeatBadge: {
+    backgroundColor: "#f3e8ff",
+    color: "#6b21a8",
+  },
+  roleRow: {
+    flexDirection: "row",
+    gap: 8,
+    marginBottom: 6,
+  },
+  roleOption: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    borderRadius: 10,
+    paddingVertical: 10,
+    alignItems: "center",
+    backgroundColor: "#ffffff",
+  },
+  roleOptionSelected: {
+    borderColor: "#0369a1",
+    backgroundColor: "#e0f2fe",
+  },
+  roleOptionSelectedCopilot: {
+    borderColor: "#6b21a8",
+    backgroundColor: "#f3e8ff",
+  },
+  roleOptionText: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#374151",
+  },
+  roleOptionTextSelected: {
+    color: "#0369a1",
+    fontWeight: "700",
+  },
+  roleOptionTextSelectedCopilot: {
+    color: "#6b21a8",
+    fontWeight: "700",
+  },
+  roleHint: {
+    fontSize: 12,
+    color: "#6b7280",
+    marginBottom: 12,
   },
   input: {
     borderWidth: 1,

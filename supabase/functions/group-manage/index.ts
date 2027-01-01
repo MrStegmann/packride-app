@@ -139,6 +139,7 @@ function mapActionToRpc(parsed: GroupManageRequest): {
           p_display_name: parsed.display_name,
           p_claim_member_id: parsed.claim_member_id ?? null,
           p_vehicle_id: parsed.vehicle_id ?? null,
+          p_is_copilot: parsed.is_copilot ?? null,
         },
         successStatus: 200,
       };

@@ -906,6 +906,7 @@ export default function App() {
   const handleConfirmJoin = async (input: {
     displayName: string;
     claimMemberId: string | null;
+    isCopilot: boolean;
   }) => {
     if (!invitationPreview || isJoiningInvite) {
       return;
@@ -915,6 +916,7 @@ export default function App() {
       groupId: invitationPreview.group_id,
       displayName: input.displayName,
       claimMemberId: input.claimMemberId,
+      isCopilot: input.isCopilot,
     });
     setIsJoiningInvite(false);
     if (ok) {

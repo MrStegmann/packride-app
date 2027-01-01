@@ -124,7 +124,7 @@ function createMockDeps() {
         settings: patch.settings ?? makeGroup().settings,
       }),
     ),
-    addUnclaimedSeat: vi.fn(async ({ displayName, markerColor }) => ({
+    addUnclaimedSeat: vi.fn(async ({ displayName, markerColor, isCopilot }) => ({
       id: MEMBER_2,
       group_id: GROUP_ID,
       user_id: null,
@@ -132,7 +132,7 @@ function createMockDeps() {
       display_name: displayName,
       role: "member" as const,
       claim_status: "unclaimed" as const,
-      is_copilot: false,
+      is_copilot: isCopilot ?? false,
       marker_color: markerColor,
       is_hidden_on_map: false,
       joined_at: NOW,
@@ -235,8 +235,10 @@ describe("useGroupStore (FEAT-003)", () => {
     const store = createGroupStore(deps);
     await store.getState().openLobby(GROUP_ID);
 
-    expect(await store.getState().addUnclaimedSeat(GROUP_ID, "Marcos")).toBe(true);
-    expect(store.getState().lobbyMembers.some((m) => m.display_name === "Marcos")).toBe(true);
+    expect(await store.getState().addUnclaimedSeat(GROUP_ID, "Marcos", true)).toBe(true);
+    expect(
+      store.getState().lobbyMembers.some((m) => m.display_name === "Marcos" && m.is_copilot),
+    ).toBe(true);
 
     expect(await store.getState().deleteUnclaimedSeat(GROUP_ID, MEMBER_2)).toBe(true);
     expect(store.getState().lobbyMembers.some((m) => m.id === MEMBER_2)).toBe(false);
