@@ -3,18 +3,8 @@ title = "PackRide Gitleaks Configuration"
 [extend]
 useDefault = true
 
-[[allowlists]]
+[allowlist]
 description = "Exclude generated lockfiles from false-positive entropy matches"
 paths = [
   '''pnpm-lock\.yaml$''',
-]
-
-[[allowlists]]
-description = "Ignore false-positive generic-api-key match on prose in specs/006-vehicle-profile-range/tasks.md"
-condition = "AND"
-paths = [
-  '''^specs/006-vehicle-profile-range/tasks\.md$''',
-]
-regexes = [
-  '''invalid/corrupted''',
 ]

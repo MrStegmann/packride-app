@@ -1,0 +1,3 @@
+# False-positive generic-api-key match on prose ("invalid/corrupted") in tasks.md
+f2903c742974a416ab028a4fea0334c6d8e6495b:specs/006-vehicle-profile-range/tasks.md:generic-api-key:132
+89a7300656b9f6517d878cd9281f0a38955c2941:specs/006-vehicle-profile-range/tasks.md:generic-api-key:132
