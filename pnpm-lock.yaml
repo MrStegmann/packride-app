@@ -38,6 +38,9 @@ importers:
       '@packride/shared-types':
         specifier: workspace:*
         version: link:../../packages/shared-types
+      '@packride/vehicle-catalog':
+        specifier: workspace:*
+        version: link:../../packages/vehicle-catalog
       '@react-native-community/netinfo':
         specifier: ^11.4.1
         version: 11.4.1(react-native@0.79.6(@babel/core@7.29.21)(@types/react@19.0.14)(react@19.0.0))
@@ -111,7 +114,11 @@ importers:
         specifier: ^3.24.0
         version: 3.25.76
 
-  packages/vehicle-catalog: {}
+  packages/vehicle-catalog:
+    dependencies:
+      '@packride/shared-types':
+        specifier: workspace:*
+        version: link:../shared-types
 
   packages/voice-intents: {}
 

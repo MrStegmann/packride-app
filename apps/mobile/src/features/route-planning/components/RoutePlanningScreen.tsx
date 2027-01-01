@@ -126,8 +126,6 @@ export function RoutePlanningScreen({
   }, [initialGpsCenter]);
 
   const status = useRouteStore((s) => s.status);
-  const routeId = useRouteStore((s) => s.routeId);
-  const routeGroupId = useRouteStore((s) => s.groupId);
   const options = useRouteStore((s) => s.options);
   const origin = useRouteStore((s) => s.origin);
   const destination = useRouteStore((s) => s.destination);
@@ -140,7 +138,6 @@ export function RoutePlanningScreen({
   const unappliedExclusions = useRouteStore((s) => s.unappliedExclusions);
   const isCalculating = useRouteStore((s) => s.isCalculating);
   const isStarting = useRouteStore((s) => s.isStarting);
-  const isEnding = useRouteStore((s) => s.isEnding);
   const errorMessage = useRouteStore((s) => s.errorMessage);
 
   const canEdit = isLeader && status !== "completed";

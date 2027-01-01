@@ -235,6 +235,13 @@ export class LocationService {
       });
   }
 
+  public setEstimatedRangeKm(rangeKm: number | null): void {
+    this.estimatedRangeKm =
+      typeof rangeKm === "number" && Number.isFinite(rangeKm) && rangeKm >= 0
+        ? rangeKm
+        : null;
+  }
+
   public updateRoute(points: readonly LatLng[], roadMeta?: LocationSampleMeta) {
     this.routePolyline = points;
     this.cumulativeDistances = computeCumulativeDistances(points);

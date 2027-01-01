@@ -12,13 +12,31 @@ import {
 } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import QRCode from "react-native-qrcode-svg";
+import Svg, { Path } from "react-native-svg";
 import {
   buildGroupInviteUrl,
   type GroupLobbyMemberDTO,
+  type VehicleProfileDTO,
 } from "@packride/shared-types";
 import type { StoreApi, UseBoundStore } from "zustand";
+import { GearIcon } from "../../route-planning/components/RouteOptionsPanel.tsx";
 import type { GroupStoreState } from "../store/use-group-store.ts";
 import { GroupSettingsSheet } from "./GroupSettingsSheet.tsx";
+import { GroupVehicleSelectorModal } from "./GroupVehicleSelectorModal.tsx";
+
+function HomeIcon({ color = "#111827", size = 22 }: { color?: string; size?: number }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5.5v-6.5h-5V21H4a1 1 0 0 1-1-1v-9.5Z"
+        stroke={color}
+        strokeWidth={2}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
 
 export interface GroupLobbyScreenProps {
   groupId: string;
@@ -27,6 +45,18 @@ export interface GroupLobbyScreenProps {
   onBack: () => void;
   onOpenMap: (groupId: string) => void;
   leaderTripNotice?: string | null;
+  vehicles?: VehicleProfileDTO[];
+  activeVehicleId?: string | null;
+  hasPromptedVehicle?: boolean;
+  onMarkVehiclePrompted?: (groupId: string) => void;
+  onSelectGroupVehicle?: (
+    groupId: string,
+    memberId: string,
+    vehicle: VehicleProfileDTO | null,
+  ) => void | Promise<void>;
+  onOpenAddVehicle?: (groupId: string) => void;
+  /** True when the device GPS hysteresis detects active driving movement. */
+  isGpsDriving?: boolean;
 }
 
 /**
@@ -48,9 +78,16 @@ export function GroupLobbyScreen({
   onBack,
   onOpenMap,
   leaderTripNotice = null,
+  vehicles = [],
+  hasPromptedVehicle = true,
+  onMarkVehiclePrompted,
+  onSelectGroupVehicle,
+  onOpenAddVehicle,
+  isGpsDriving = false,
 }: GroupLobbyScreenProps) {
   const activeGroup = useGroupStore((s) => s.activeGroup);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const isLoadingLobby = useGroupStore((s) => s.isLoadingLobby);
   const isMutatingRole = useGroupStore((s) => s.isMutatingRole);
   const lastError = useGroupStore((s) => s.lastError);
 
@@ -66,10 +103,13 @@ export function GroupLobbyScreen({
 
   const [showQrModal, setShowQrModal] = useState(false);
   const [showSettingsSheet, setShowSettingsSheet] = useState(false);
+  const [showAddSeatModal, setShowAddSeatModal] = useState(false);
   const [newSeatName, setNewSeatName] = useState("");
   const [copiedFeedback, setCopiedFeedback] = useState(false);
   const [copilotTargetMember, setCopilotTargetMember] = useState<GroupLobbyMemberDTO | null>(null);
   const [selectedCopilotVehicleId, setSelectedCopilotVehicleId] = useState<string | null>(null);
+  const [showVehicleModal, setShowVehicleModal] = useState(false);
+  const [isFirstEntryVehiclePrompt, setIsFirstEntryVehiclePrompt] = useState(false);
 
   useEffect(() => {
     void openLobby(groupId);
@@ -81,9 +121,45 @@ export function GroupLobbyScreen({
   const group = activeGroup;
   const inviteUrl = buildGroupInviteUrl(groupId);
   const isLeader = Boolean(group && currentUserId && group.leader_id === currentUserId);
-  const isDriving = group?.status === "driving";
+  const isDriving = Boolean(isGpsDriving);
   const isArchived = group?.status === "archived";
   const canMutateRoles = isLeader && !isDriving && !isArchived && !isMutatingRole;
+  const selfMember =
+    lobbyMembers.find((m) => m.user_id === currentUserId) ?? null;
+  const selfVehicle =
+    (selfMember?.vehicle_id
+      ? vehicles.find((v) => v.id === selfMember.vehicle_id)
+      : null) ?? null;
+  const canChangeVehicle = Boolean(selfMember && !isArchived);
+
+  // Prompt the user once on first entry to a group to pick a vehicle for the trip.
+  useEffect(() => {
+    if (
+      isLoadingLobby ||
+      !selfMember ||
+      isArchived ||
+      hasPromptedVehicle ||
+      !onSelectGroupVehicle
+    ) {
+      return;
+    }
+
+    if (selfMember.vehicle_id) {
+      onMarkVehiclePrompted?.(groupId);
+      return;
+    }
+
+    setIsFirstEntryVehiclePrompt(true);
+    setShowVehicleModal(true);
+  }, [
+    isLoadingLobby,
+    selfMember,
+    isArchived,
+    hasPromptedVehicle,
+    groupId,
+    onMarkVehiclePrompted,
+    onSelectGroupVehicle,
+  ]);
 
   const eligibleSuccessors = lobbyMembers.filter(
     (m) =>
@@ -129,6 +205,7 @@ export function GroupLobbyScreen({
     const ok = await addUnclaimedSeat(groupId, clean);
     if (ok) {
       setNewSeatName("");
+      setShowAddSeatModal(false);
     }
   };
 
@@ -232,15 +309,18 @@ export function GroupLobbyScreen({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Pressable onPress={onBack} accessibilityRole="button">
-          <Text style={styles.backText}>← Inicio</Text>
+        <Pressable
+          style={styles.headerIconBtn}
+          onPress={onBack}
+          accessibilityRole="button"
+          accessibilityLabel="Inicio"
+        >
+          <HomeIcon color="#111827" size={22} />
         </Pressable>
         <Text style={styles.headerTitle} numberOfLines={1}>
           {group?.name ?? "Lobby del grupo"}
         </Text>
-        <Pressable onPress={() => setShowSettingsSheet(true)} accessibilityRole="button">
-          <Text style={styles.rulesLink}>Reglas</Text>
-        </Pressable>
+        <View style={styles.headerSpacer} />
       </View>
 
       {leaderTripNotice ? (
@@ -248,7 +328,7 @@ export function GroupLobbyScreen({
           <View style={styles.tripStartedTextWrap}>
             <Text style={styles.tripStartedTitle}>{leaderTripNotice}</Text>
             <Text style={styles.tripStartedSubtitle}>
-              Pulsa Abrir Mapa cuando estés listo
+              Pulsa Mapa cuando estés listo
             </Text>
           </View>
         </View>
@@ -279,24 +359,8 @@ export function GroupLobbyScreen({
         </View>
       ) : null}
 
-      <ScrollView contentContainerStyle={styles.scrollContent}>
-        {group?.budget_note ? (
-          <View style={styles.infoCard}>
-            <Text style={styles.infoLabel}>Presupuesto orientativo (informativo)</Text>
-            <Text style={styles.infoValue}>{group.budget_note}</Text>
-          </View>
-        ) : null}
-
-        {/* Primary Map entry point — only accessible from Lobby (FR-001, FR-011) */}
-        <Pressable
-          style={styles.mapButton}
-          onPress={() => onOpenMap(groupId)}
-          accessibilityRole="button"
-        >
-          <Text style={styles.mapButtonText}>Abrir Mapa</Text>
-        </Pressable>
-
-        {/* Invitations section (FR-009) */}
+      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+        {/* 1. Invitations section (FR-009) */}
         {!isArchived ? (
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>Invitar compañeros</Text>
@@ -328,11 +392,86 @@ export function GroupLobbyScreen({
           </View>
         ) : null}
 
-        {/* Telemetry & Members panel (FR-010, FR-012..FR-015) */}
+        {/* 2. Current user vehicle selector inside the group */}
+        {selfMember && !isArchived && onSelectGroupVehicle ? (
+          <View style={styles.card}>
+            <View style={styles.myVehicleHeader}>
+              <View style={styles.myVehicleInfo}>
+                <Text style={styles.sectionTitle}>Tu vehículo</Text>
+                {selfVehicle ? (
+                  <Text style={styles.myVehicleName}>
+                    {selfVehicle.model_name} · {selfVehicle.tank_capacity_l} L ·{" "}
+                    {selfVehicle.avg_consumption_l_100km} L/100 km
+                  </Text>
+                ) : selfMember.vehicle_model_name ? (
+                  <Text style={styles.myVehicleName}>
+                    {selfMember.vehicle_model_name}
+                    {selfMember.avg_consumption_l_100km !== null
+                      ? ` · ${selfMember.avg_consumption_l_100km} L/100 km`
+                      : ""}
+                  </Text>
+                ) : (
+                  <Text style={styles.myVehicleEmpty}>Sin vehículo seleccionado</Text>
+                )}
+              </View>
+              <Pressable
+                style={[styles.smallBtn, !canChangeVehicle && styles.disabled]}
+                disabled={!canChangeVehicle}
+                onPress={() => {
+                  setIsFirstEntryVehiclePrompt(false);
+                  setShowVehicleModal(true);
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.smallBtnText}>
+                  {selfVehicle || selfMember.vehicle_model_name
+                    ? "Cambiar"
+                    : "Elegir"}
+                </Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : null}
+
+        {/* 3. Primary Map entry point & Group Preferences (rules) (FR-001, FR-011) */}
+        <View style={styles.mapActionsRow}>
+          <Pressable
+            style={styles.mapButton}
+            onPress={() => onOpenMap(groupId)}
+            accessibilityRole="button"
+          >
+            <Text style={styles.mapButtonText}>Mapa</Text>
+          </Pressable>
+          <Pressable
+            style={styles.settingsIconButton}
+            onPress={() => setShowSettingsSheet(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Preferencias del grupo"
+          >
+            <GearIcon color="#111827" size={22} />
+          </Pressable>
+        </View>
+
+        {/* 4. Members panel (FR-010, FR-012..FR-015) */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>
-            Integrantes y telemetría ({lobbyMembers.length})
-          </Text>
+          <View style={styles.membersHeader}>
+            <Text style={[styles.sectionTitle, styles.membersHeaderTitle]}>
+              Integrantes ({lobbyMembers.length})
+            </Text>
+            {isLeader && !isArchived ? (
+              <Pressable
+                style={[styles.addMemberBtn, !canMutateRoles && styles.disabled]}
+                disabled={!canMutateRoles}
+                onPress={() => {
+                  setNewSeatName("");
+                  setShowAddSeatModal(true);
+                }}
+                accessibilityRole="button"
+              >
+                <Text style={styles.addMemberBtnText}>Añadir integrante</Text>
+              </Pressable>
+            ) : null}
+          </View>
 
           {lobbyMembers.map((member) => {
             const isMemberLeader = member.role === "leader";
@@ -412,36 +551,17 @@ export function GroupLobbyScreen({
           })}
         </View>
 
-        {/* Pre-register unclaimed seat (Leader only, stopped only, FR-004) */}
-        {isLeader && !isArchived ? (
-          <View style={styles.card}>
-            <Text style={styles.sectionTitle}>Pre-registrar compañero</Text>
-            <View style={styles.addSeatRow}>
-              <TextInput
-                style={styles.seatInput}
-                value={newSeatName}
-                onChangeText={setNewSeatName}
-                placeholder="Alias del compañero"
-                maxLength={80}
-                editable={canMutateRoles}
-              />
-              <Pressable
-                style={[
-                  styles.addSeatBtn,
-                  (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
-                ]}
-                disabled={!canMutateRoles || newSeatName.trim().length === 0}
-                onPress={() => void handleAddSeat()}
-                accessibilityRole="button"
-              >
-                <Text style={styles.addSeatBtnText}>Añadir</Text>
-              </Pressable>
-            </View>
+        {group?.budget_note ? (
+          <View style={styles.infoCard}>
+            <Text style={styles.infoLabel}>Presupuesto orientativo (informativo)</Text>
+            <Text style={styles.infoValue}>{group.budget_note}</Text>
           </View>
         ) : null}
+      </ScrollView>
 
-        {/* Leave group (FR-016, FR-017) */}
-        {!isArchived ? (
+      {/* 5. Leave group anchored to bottom (FR-016, FR-017) */}
+      {!isArchived ? (
+        <View style={styles.footer}>
           <Pressable
             style={[styles.leaveButton, (isDriving || isMutatingRole) && styles.disabled]}
             disabled={isDriving || isMutatingRole}
@@ -450,8 +570,54 @@ export function GroupLobbyScreen({
           >
             <Text style={styles.leaveButtonText}>Salir del grupo</Text>
           </Pressable>
-        ) : null}
-      </ScrollView>
+        </View>
+      ) : null}
+
+      {/* Add Member (unclaimed seat) Modal (FR-004) */}
+      <Modal
+        visible={showAddSeatModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setShowAddSeatModal(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.qrCard}>
+            <Text style={styles.qrTitle}>Añadir integrante</Text>
+            <Text style={styles.qrSubtitle}>
+              Pre-registra una plaza pendiente para un compañero.
+            </Text>
+            <TextInput
+              style={styles.modalSeatInput}
+              value={newSeatName}
+              onChangeText={setNewSeatName}
+              placeholder="Alias del compañero"
+              maxLength={80}
+              editable={canMutateRoles}
+              autoFocus
+            />
+            <View style={styles.vehicleModalActions}>
+              <Pressable
+                style={styles.smallBtn}
+                onPress={() => setShowAddSeatModal(false)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.smallBtnText}>Cancelar</Text>
+              </Pressable>
+              <Pressable
+                style={[
+                  styles.confirmVehicleBtn,
+                  (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
+                ]}
+                disabled={!canMutateRoles || newSeatName.trim().length === 0}
+                onPress={() => void handleAddSeat()}
+                accessibilityRole="button"
+              >
+                <Text style={styles.closeQrText}>Añadir</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       {/* QR Code Modal (FR-009) */}
       <Modal
@@ -546,6 +712,38 @@ export function GroupLobbyScreen({
           onClose={() => setShowSettingsSheet(false)}
         />
       ) : null}
+
+      {/* Group Vehicle Selector Modal (first entry & anytime change) */}
+      {selfMember && onSelectGroupVehicle ? (
+        <GroupVehicleSelectorModal
+          visible={showVehicleModal}
+          vehicles={vehicles}
+          currentVehicleId={selfMember.vehicle_id ?? null}
+          isFirstEntry={isFirstEntryVehiclePrompt}
+          onSelectVehicle={(vehicle) => {
+            setShowVehicleModal(false);
+            setIsFirstEntryVehiclePrompt(false);
+            onMarkVehiclePrompted?.(groupId);
+            void onSelectGroupVehicle(groupId, selfMember.id, vehicle);
+          }}
+          onAddVehicle={() => {
+            setShowVehicleModal(false);
+            setIsFirstEntryVehiclePrompt(false);
+            onMarkVehiclePrompted?.(groupId);
+            onOpenAddVehicle?.(groupId);
+          }}
+          onSkipOrClear={() => {
+            setShowVehicleModal(false);
+            setIsFirstEntryVehiclePrompt(false);
+            onMarkVehiclePrompted?.(groupId);
+            void onSelectGroupVehicle(groupId, selfMember.id, null);
+          }}
+          onClose={() => {
+            setShowVehicleModal(false);
+            setIsFirstEntryVehiclePrompt(false);
+          }}
+        />
+      ) : null}
     </View>
   );
 }
@@ -563,10 +761,19 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     marginBottom: 12,
   },
-  backText: {
-    color: "#1d4ed8",
-    fontWeight: "600",
-    fontSize: 15,
+  headerIconBtn: {
+    width: 38,
+    height: 38,
+    borderRadius: 10,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  headerSpacer: {
+    width: 38,
+    height: 38,
   },
   headerTitle: {
     flex: 1,
@@ -575,11 +782,6 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#111827",
     marginHorizontal: 8,
-  },
-  rulesLink: {
-    color: "#1d4ed8",
-    fontWeight: "600",
-    fontSize: 15,
   },
   drivingBanner: {
     backgroundColor: "#fef3c7",
@@ -647,8 +849,11 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     fontSize: 12,
   },
+  scroll: {
+    flex: 1,
+  },
   scrollContent: {
-    paddingBottom: 40,
+    paddingBottom: 24,
     gap: 12,
   },
   infoCard: {
@@ -668,16 +873,55 @@ const styles = StyleSheet.create({
     color: "#111827",
     marginTop: 2,
   },
+  mapActionsRow: {
+    flexDirection: "row",
+    alignItems: "stretch",
+    gap: 10,
+  },
   mapButton: {
+    flex: 1,
     backgroundColor: "#1d4ed8",
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: "center",
+    justifyContent: "center",
   },
   mapButtonText: {
     color: "#ffffff",
     fontSize: 16,
     fontWeight: "700",
+  },
+  settingsIconButton: {
+    flex: 1,
+    borderRadius: 12,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#d1d5db",
+    paddingVertical: 14,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  membersHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 10,
+    gap: 8,
+  },
+  membersHeaderTitle: {
+    marginBottom: 0,
+    flex: 1,
+  },
+  addMemberBtn: {
+    backgroundColor: "#111827",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+  },
+  addMemberBtnText: {
+    color: "#ffffff",
+    fontSize: 12,
+    fontWeight: "600",
   },
   card: {
     backgroundColor: "#ffffff",
@@ -691,6 +935,25 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#374151",
     marginBottom: 10,
+  },
+  myVehicleHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 12,
+  },
+  myVehicleInfo: {
+    flex: 1,
+  },
+  myVehicleName: {
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#111827",
+  },
+  myVehicleEmpty: {
+    fontSize: 13,
+    color: "#6b7280",
+    fontStyle: "italic",
   },
   inviteRow: {
     flexDirection: "row",
@@ -789,29 +1052,22 @@ const styles = StyleSheet.create({
     fontWeight: "600",
     color: "#991b1b",
   },
-  addSeatRow: {
-    flexDirection: "row",
-    gap: 8,
-  },
-  seatInput: {
-    flex: 1,
+  modalSeatInput: {
+    width: "100%",
     borderWidth: 1,
     borderColor: "#d1d5db",
     borderRadius: 8,
-    paddingHorizontal: 10,
-    paddingVertical: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     fontSize: 14,
+    marginBottom: 16,
   },
-  addSeatBtn: {
-    backgroundColor: "#111827",
-    borderRadius: 8,
-    paddingHorizontal: 14,
-    justifyContent: "center",
-  },
-  addSeatBtnText: {
-    color: "#ffffff",
-    fontWeight: "600",
-    fontSize: 14,
+  footer: {
+    paddingTop: 10,
+    paddingBottom: 24,
+    borderTopWidth: 1,
+    borderTopColor: "#e5e7eb",
+    backgroundColor: "#f9fafb",
   },
   leaveButton: {
     borderWidth: 1,
@@ -820,7 +1076,6 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     paddingVertical: 14,
     alignItems: "center",
-    marginTop: 8,
   },
   leaveButtonText: {
     color: "#991b1b",

@@ -6,6 +6,7 @@ import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, Text, View } from "react-native";
 import { decodePolyline6, type LatLng } from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
+import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
 import {
@@ -42,6 +43,14 @@ import {
   SyncEngine,
   type SyncTransport,
 } from "./features/sync/engine/sync-engine.ts";
+import { PreferencesSettingsScreen } from "./features/vehicle/components/PreferencesSettingsScreen.tsx";
+import { ProfileSettingsScreen } from "./features/vehicle/components/ProfileSettingsScreen.tsx";
+import {
+  VehicleService,
+  canAccessProfileSettings,
+} from "./features/vehicle/services/vehicle-service.ts";
+import { createVehicleStore } from "./features/vehicle/store/use-vehicle-store.ts";
+import { uiPrefs } from "./shared/mmkv-prefs.ts";
 
 function createSqliteExecutor(): SqliteExecutor {
   const dbPromise = SQLite.openDatabaseAsync("packride.db").then(async (db) => {
@@ -117,6 +126,7 @@ function createSupabaseOutboxTransport(): SyncTransport {
 }
 
 const localRepo = new LocalRepository(createSqliteExecutor());
+const vehicleService = new VehicleService(localRepo);
 const authService = createSupabaseAuthService();
 const groupService = createSupabaseGroupService();
 const groupRealtimeManager = createSupabaseGroupRealtimeManager();
@@ -181,9 +191,21 @@ export const useRouteStore = createRouteStore({
     downloadCorridorOffline(polyline, routeId),
 });
 
+let isNetworkOnline = true;
+
+export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs, {
+  onOutboxEnqueued: () => {
+    if (isNetworkOnline) {
+      void syncEngine.flush();
+    }
+  },
+});
+
 type Screen =
   | { name: "home" }
   | { name: "settings" }
+  | { name: "vehicle-settings"; returnToGroupId?: string }
+  | { name: "preferences-settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
   | { name: "map"; groupId: string; userMarkerColor: string | null }
@@ -204,8 +226,11 @@ export default function App() {
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
+  const isAnonymous = useAuthStore((s) => s.isAnonymous);
   const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
   const dismissExpiredGroupNotice = useAuthStore((s) => s.dismissExpiredGroupNotice);
+  const vehicles = useVehicleStore((s) => s.vehicles);
+  const activeVehicle = useVehicleStore((s) => s.activeVehicle);
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
@@ -224,12 +249,21 @@ export default function App() {
   const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
   const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const ownProgressSM = useDrivingStore((s) => s.ownProgressSM);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
   const activeTripMembers = activeDrivingGroupId
     ? (membersByGroupId[activeDrivingGroupId] ?? lobbyMembers)
     : lobbyMembers;
-  const selfMemberId =
-    activeTripMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
+  const selfMember =
+    activeTripMembers.find((m) => m.user_id === currentUserId) ?? null;
+  const selfMemberId = selfMember?.id ?? null;
+  const isCopilot = Boolean(selfMember?.is_copilot);
+  const isRegistered = authStatus === "Registered" && !isAnonymous && currentUserId !== null;
+  const canOpenVehicleSettings = canAccessProfileSettings({
+    isDriving,
+    isCopilot,
+  });
 
   const activeLobbyGroupId = screen.name === "lobby" ? screen.groupId : null;
   const activeLobbyGroupStatus = activeLobbyGroupId
@@ -491,9 +525,14 @@ export default function App() {
       : () => undefined;
 
     if (selfMemberId) {
+      const initialEstimatedRangeKm = calculateEstimatedRangeKm(
+        useVehicleStore.getState().activeVehicle,
+        useDrivingStore.getState().ownProgressSM / 1000,
+      );
       void locationService.start({
         memberId: selfMemberId,
         routePolyline: decoded,
+        estimatedRangeKm: initialEstimatedRangeKm,
         callbacks: {
           onLocalFrame: (frame, meta) => {
             telemetryMapController.setSelfMemberId(frame.member_id);
@@ -611,6 +650,7 @@ export default function App() {
 
     const unsubscribe = NetInfo.addEventListener((state) => {
       const online = Boolean(state.isConnected && state.isInternetReachable !== false);
+      isNetworkOnline = online;
       setIsOnline(online);
       void useAuthStore.getState().handleConnectivityChange(online);
       void useGroupStore.getState().loadGroups(online);
@@ -621,6 +661,29 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Load offline vehicle profile & MMKV preferences on startup.
+  useEffect(() => {
+    void useVehicleStore.getState().loadVehicle();
+    useVehicleStore.getState().loadPreferences();
+  }, []);
+
+  // Backfill LocalOnly vehicle owner_id when anonymous/registered identity arrives.
+  useEffect(() => {
+    if (isSessionReady && currentUserId) {
+      void useVehicleStore.getState().backfillOwnerId(currentUserId);
+    }
+  }, [isSessionReady, currentUserId]);
+
+  // Recompute deterministic remaining range and push scalar update to LocationService
+  // without causing MapLibre tree re-renders (FR-007, FR-008, FR-009).
+  useEffect(() => {
+    const estimatedRangeKm = calculateEstimatedRangeKm(
+      activeVehicle,
+      ownProgressSM / 1000,
+    );
+    locationService.setEstimatedRangeKm(estimatedRangeKm);
+  }, [activeVehicle, ownProgressSM]);
 
   // Refresh Home groups when session becomes ready.
   useEffect(() => {
@@ -689,6 +752,71 @@ export default function App() {
       <AccountSettingsScreen
         useAuthStore={useAuthStore}
         onBack={() => setScreen({ name: "home" })}
+        onOpenVehicleSettings={() => {
+          if (canOpenVehicleSettings) {
+            setScreen({ name: "vehicle-settings" });
+          }
+        }}
+        onOpenPreferencesSettings={() => {
+          if (canOpenVehicleSettings) {
+            setScreen({ name: "preferences-settings" });
+          }
+        }}
+        vehicleSettingsLocked={!canOpenVehicleSettings}
+        preferencesSettingsLocked={!canOpenVehicleSettings}
+      />
+    );
+  } else if (screen.name === "vehicle-settings") {
+    const returnToGroupId = screen.returnToGroupId;
+    content = (
+      <ProfileSettingsScreen
+        useVehicleStore={useVehicleStore}
+        ownerId={currentUserId}
+        isRegistered={isRegistered}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={() => {
+          if (returnToGroupId) {
+            setScreen({ name: "lobby", groupId: returnToGroupId });
+          } else {
+            setScreen({ name: "settings" });
+          }
+        }}
+        onVehicleAdded={(vehicle) => {
+          if (!returnToGroupId) {
+            return;
+          }
+          const groupState = useGroupStore.getState();
+          const member = (
+            groupState.membersByGroupId[returnToGroupId] ??
+            groupState.lobbyMembers
+          ).find((m) => m.user_id === currentUserId);
+          void useVehicleStore
+            .getState()
+            .setActiveVehicle(vehicle.id, {
+              ownerId: currentUserId,
+              isRegistered,
+            })
+            .then((activated) => {
+              if (member) {
+                void groupState.setMemberVehicle({
+                  groupId: returnToGroupId,
+                  memberId: member.id,
+                  vehicleId: vehicle.id,
+                  vehicle: activated ?? vehicle,
+                });
+              }
+            });
+        }}
+      />
+    );
+  } else if (screen.name === "preferences-settings") {
+    content = (
+      <PreferencesSettingsScreen
+        useVehicleStore={useVehicleStore}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={() => setScreen({ name: "settings" })}
       />
     );
   } else if (screen.name === "scanner") {
@@ -714,6 +842,32 @@ export default function App() {
         leaderTripNotice={
           tripNotice?.groupId === screen.groupId ? tripNotice.message : null
         }
+        vehicles={vehicles}
+        activeVehicleId={activeVehicle?.id ?? null}
+        hasPromptedVehicle={uiPrefs.hasPromptedVehicleForGroup(screen.groupId)}
+        onMarkVehiclePrompted={(gid) => {
+          uiPrefs.markVehiclePromptedForGroup(gid);
+        }}
+        onSelectGroupVehicle={async (gid, memberId, vehicle) => {
+          let activatedVehicle = vehicle;
+          if (vehicle) {
+            activatedVehicle =
+              (await useVehicleStore.getState().setActiveVehicle(vehicle.id, {
+                ownerId: currentUserId,
+                isRegistered,
+              })) ?? vehicle;
+          }
+          await useGroupStore.getState().setMemberVehicle({
+            groupId: gid,
+            memberId,
+            vehicleId: vehicle?.id ?? null,
+            vehicle: activatedVehicle,
+          });
+        }}
+        onOpenAddVehicle={(gid) => {
+          setScreen({ name: "vehicle-settings", returnToGroupId: gid });
+        }}
+        isGpsDriving={isDriving}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
           const drivingStore = useDrivingStore.getState();

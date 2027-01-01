@@ -13,5 +13,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run --root . --config ../../vitest.config.ts",
     "test:coverage": "vitest run --root . --config ../../vitest.config.ts --coverage"
+  },
+  "dependencies": {
+    "@packride/shared-types": "workspace:*"
   }
 }

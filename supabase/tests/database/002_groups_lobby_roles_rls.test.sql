@@ -115,27 +115,28 @@ select throws_like(
   'claimed member cannot be deleted directly'
 );
 
--- 12. Driving lock blocks transfer_leader and set_member_copilot
+-- 12. Role and copilot RPCs work when group status is 'driving' (client gates by GPS motion)
 select set_config('packride.in_group_rpc', '1', true);
 update public.groups set status = 'driving' where id = :'gid';
 select set_config('packride.in_group_rpc', '0', true);
 set local role authenticated;
 select set_config('request.jwt.claims', '{"sub":"11111111-1111-4111-8111-111111111111","role":"authenticated"}', true);
-select throws_like(
-  format($$select public.transfer_leader(%L, %L)$$, :'gid', :'m2'),
-  '%LEADER_CHANGE_BLOCKED_DRIVING%',
-  'transfer_leader blocked while driving'
-);
-select throws_like(
+select lives_ok(
   format($$select public.set_member_copilot(%L, %L, '55555555-5555-4555-8555-555555555555', false)$$, :'gid', :'m3'),
-  '%LEADER_CHANGE_BLOCKED_DRIVING%',
-  'set_member_copilot blocked while driving'
+  'set_member_copilot allowed while group status is driving'
 );
-select throws_like(
-  format($$select public.leave_group(%L)$$, :'gid'),
-  '%LEADER_CHANGE_BLOCKED_DRIVING%',
-  'leave_group blocked while driving'
+select lives_ok(
+  format($$select public.set_member_copilot(%L, %L, '55555555-5555-4555-8555-555555555555', true)$$, :'gid', :'m3'),
+  're-linking copilot allowed while group status is driving'
 );
+select lives_ok(
+  format($$select public.transfer_leader(%L, %L)$$, :'gid', :'m2'),
+  'transfer_leader allowed while group status is driving'
+);
+-- Transfer back to User 1 for leave_group succession & archival tests (US5)
+set local role authenticated;
+select set_config('request.jwt.claims', '{"sub":"22222222-2222-4222-8222-222222222222","role":"authenticated"}', true);
+select public.transfer_leader(:'gid', (select id from public.group_members where group_id = :'gid' and user_id = '11111111-1111-4111-8111-111111111111'));
 
 -- Back to planning for leave_group succession & archival tests (US5)
 reset role;

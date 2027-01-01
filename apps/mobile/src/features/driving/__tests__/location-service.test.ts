@@ -261,4 +261,44 @@ describe("LocationService speed accuracy", () => {
 
     service.stop();
   });
+
+  it("updates emitted telemetry_frame estimated_range_km via setEstimatedRangeKm and accepts null", async () => {
+    const emittedFrames: Array<{ estimated_range_km?: number | null }> = [];
+    const service = new LocationService();
+
+    const started = await service.start({
+      memberId: "m-1",
+      routePolyline: [
+        { lat: BASE_LAT, lng: BASE_LNG },
+        { lat: latOffsetMeters(2000), lng: BASE_LNG },
+      ],
+      estimatedRangeKm: 250,
+      callbacks: {
+        onFrame: (f) => emittedFrames.push({ estimated_range_km: f.estimated_range_km }),
+        onHudUpdate: vi.fn(),
+        onPermissionChange: vi.fn(),
+      },
+    });
+    expect(started).toBe(true);
+
+    const t0 = Date.now();
+    mockLocation.watchCallback?.(
+      makeLocation({ lat: latOffsetMeters(0), lng: BASE_LNG, speedMs: 0, timestamp: t0 }),
+    );
+    expect(emittedFrames.at(-1)?.estimated_range_km).toBe(250);
+
+    service.setEstimatedRangeKm(187.4);
+    mockLocation.watchCallback?.(
+      makeLocation({ lat: latOffsetMeters(10), lng: BASE_LNG, speedMs: 10, timestamp: t0 + 1_000 }),
+    );
+    expect(emittedFrames.at(-1)?.estimated_range_km).toBe(187.4);
+
+    service.setEstimatedRangeKm(null);
+    mockLocation.watchCallback?.(
+      makeLocation({ lat: latOffsetMeters(20), lng: BASE_LNG, speedMs: 10, timestamp: t0 + 2_000 }),
+    );
+    expect(emittedFrames.at(-1)?.estimated_range_km).toBeNull();
+
+    service.stop();
+  });
 });

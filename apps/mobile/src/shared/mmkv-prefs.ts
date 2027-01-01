@@ -1,4 +1,11 @@
 import { createMMKV } from "react-native-mmkv";
+import {
+  DEFAULT_USER_PREFERENCES,
+  SnoozeIntervalMinSchema,
+  Top3LayoutSchema,
+  UserPreferencesSchema,
+  type UserPreferences,
+} from "@packride/shared-types";
 
 /**
  * Non-sensitive UI preference keys allowed in MMKV (CONST-SEC-003).
@@ -8,9 +15,15 @@ import { createMMKV } from "react-native-mmkv";
  */
 export const USER_UI_PREF_KEYS = {
   dismissedSyncWarningIds: "ui.dismissed_sync_warning_ids",
+  promptedVehicleGroupIds: "ui.prompted_vehicle_group_ids",
   preferredTheme: "ui.preferred_theme",
   lastSettingsTab: "ui.last_settings_tab",
   drivingAutoRotate: "ui.driving_auto_rotate",
+  peerMapOpacityPct: "ui.peer_map_opacity_pct",
+  top3Layout: "ui.top3_layout",
+  snoozeIntervalMin: "ui.snooze_interval_min",
+  voiceEnabled: "ui.voice_enabled",
+  ttsFeedback: "ui.tts_feedback",
 } as const;
 
 export const APP_UI_PREF_KEYS = {
@@ -40,6 +53,7 @@ function assertSafePreferenceKey(key: string): asserts key is AllowedMmkvKey {
 export interface MmkvLike {
   getString(key: string): string | undefined;
   getBoolean(key: string): boolean | undefined;
+  getNumber(key: string): number | undefined;
   set(key: string, value: string | boolean | number): void;
   remove(key: string): boolean;
 }
@@ -58,6 +72,11 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
       return storage.getBoolean(key);
     },
 
+    getNumber(key: AllowedMmkvKey): number | undefined {
+      assertSafePreferenceKey(key);
+      return storage.getNumber(key);
+    },
+
     setString(key: AllowedMmkvKey, value: string): void {
       assertSafePreferenceKey(key);
       storage.set(key, value);
@@ -66,6 +85,68 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
     setBoolean(key: AllowedMmkvKey, value: boolean): void {
       assertSafePreferenceKey(key);
       storage.set(key, value);
+    },
+
+    setNumber(key: AllowedMmkvKey, value: number): void {
+      assertSafePreferenceKey(key);
+      storage.set(key, value);
+    },
+
+    getUserPreferences(): UserPreferences {
+      const rawOpacity = storage.getNumber(USER_UI_PREF_KEYS.peerMapOpacityPct);
+      const rawTop3 = storage.getString(USER_UI_PREF_KEYS.top3Layout);
+      const rawSnooze = storage.getNumber(USER_UI_PREF_KEYS.snoozeIntervalMin);
+      const rawVoice = storage.getBoolean(USER_UI_PREF_KEYS.voiceEnabled);
+      const rawTts = storage.getBoolean(USER_UI_PREF_KEYS.ttsFeedback);
+
+      const opacityValid =
+        typeof rawOpacity === "number" &&
+        Number.isInteger(rawOpacity) &&
+        rawOpacity >= 25 &&
+        rawOpacity <= 100;
+      const top3Parsed = Top3LayoutSchema.safeParse(rawTop3);
+      const snoozeParsed = SnoozeIntervalMinSchema.safeParse(rawSnooze);
+
+      return UserPreferencesSchema.parse({
+        peer_map_opacity_pct: opacityValid
+          ? rawOpacity
+          : DEFAULT_USER_PREFERENCES.peer_map_opacity_pct,
+        top3_layout: top3Parsed.success
+          ? top3Parsed.data
+          : DEFAULT_USER_PREFERENCES.top3_layout,
+        snooze_interval_min: snoozeParsed.success
+          ? snoozeParsed.data
+          : DEFAULT_USER_PREFERENCES.snooze_interval_min,
+        voice_enabled:
+          typeof rawVoice === "boolean"
+            ? rawVoice
+            : DEFAULT_USER_PREFERENCES.voice_enabled,
+        tts_feedback:
+          typeof rawTts === "boolean"
+            ? rawTts
+            : DEFAULT_USER_PREFERENCES.tts_feedback,
+      });
+    },
+
+    saveUserPreferences(patch: Partial<UserPreferences>): UserPreferences {
+      const merged = UserPreferencesSchema.parse({
+        ...this.getUserPreferences(),
+        ...patch,
+      });
+
+      this.setNumber(
+        USER_UI_PREF_KEYS.peerMapOpacityPct,
+        merged.peer_map_opacity_pct,
+      );
+      this.setString(USER_UI_PREF_KEYS.top3Layout, merged.top3_layout);
+      this.setNumber(
+        USER_UI_PREF_KEYS.snoozeIntervalMin,
+        merged.snooze_interval_min,
+      );
+      this.setBoolean(USER_UI_PREF_KEYS.voiceEnabled, merged.voice_enabled);
+      this.setBoolean(USER_UI_PREF_KEYS.ttsFeedback, merged.tts_feedback);
+
+      return merged;
     },
 
     remove(key: AllowedMmkvKey): void {
@@ -93,6 +174,34 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
       existing.add(warningId);
       storage.set(
         USER_UI_PREF_KEYS.dismissedSyncWarningIds,
+        JSON.stringify([...existing]),
+      );
+    },
+
+    getPromptedVehicleGroupIds(): string[] {
+      const raw = storage.getString(USER_UI_PREF_KEYS.promptedVehicleGroupIds);
+      if (!raw) {
+        return [];
+      }
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    },
+
+    hasPromptedVehicleForGroup(groupId: string): boolean {
+      return this.getPromptedVehicleGroupIds().includes(groupId);
+    },
+
+    markVehiclePromptedForGroup(groupId: string): void {
+      const existing = new Set(this.getPromptedVehicleGroupIds());
+      existing.add(groupId);
+      storage.set(
+        USER_UI_PREF_KEYS.promptedVehicleGroupIds,
         JSON.stringify([...existing]),
       );
     },

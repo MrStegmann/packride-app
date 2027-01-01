@@ -21,6 +21,8 @@ export {
   MemberRoleSchema,
   ClaimStatusSchema,
   FuelTypeSchema,
+  CombustionFuelTypeSchema,
+  V1_UI_FUEL_TYPES,
   MARKER_COLOR_PALETTE,
   MarkerColorIdSchema,
   MarkerColorHexSchema,
@@ -34,6 +36,7 @@ export {
   type MemberRole,
   type ClaimStatus,
   type FuelType,
+  type CombustionFuelType,
   type MarkerColorId,
   type MarkerColorHex,
   type Top3Layout,
@@ -64,8 +67,17 @@ export {
 export {
   VehicleSourceSchema,
   VehicleProfileDTOSchema,
+  VehicleCatalogCategorySchema,
+  VehicleCatalogEntrySchema,
+  SnoozeIntervalMinSchema,
+  UserPreferencesSchema,
+  DEFAULT_USER_PREFERENCES,
   type VehicleSource,
   type VehicleProfileDTO,
+  type VehicleCatalogCategory,
+  type VehicleCatalogEntry,
+  type SnoozeIntervalMin,
+  type UserPreferences,
 } from "./vehicle.ts";
 
 export {
