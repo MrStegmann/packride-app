@@ -287,8 +287,85 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
   });
 }
 
+function hasComputableDistance(poi: PoiCandidateInput): boolean {
+  const hasRouteDistance =
+    typeof poi.route_distance_m === "number" &&
+    Number.isFinite(poi.route_distance_m) &&
+    poi.route_distance_m >= 0;
+  const hasExit = poi.exit_s_m !== null && Number.isFinite(poi.exit_s_m);
+  return hasRouteDistance || hasExit;
+}
+
+function effectiveDistanceM(
+  poi: PoiCandidateInput,
+  userProgressM: number,
+): number {
+  if (
+    typeof poi.route_distance_m === "number" &&
+    Number.isFinite(poi.route_distance_m) &&
+    poi.route_distance_m >= 0
+  ) {
+    return poi.route_distance_m;
+  }
+  if (poi.exit_s_m !== null && Number.isFinite(poi.exit_s_m)) {
+    return Math.max(0, poi.exit_s_m - userProgressM);
+  }
+  return Infinity;
+}
+
+function selectTopFuelCandidates<T extends PoiCandidateInput>(
+  candidates: readonly T[],
+  userProgressM: number,
+  maxItems: number,
+): T[] {
+  const activeFuelSet = new Set<PoiCategory>(["fuel"]);
+  const strictFuel = candidates
+    .filter(
+      (poi) =>
+        poi.category === "fuel" &&
+        isValidAntiDetourCandidate(poi, userProgressM, activeFuelSet),
+    )
+    .sort(sortByExitThenDetour);
+
+  if (strictFuel.length >= maxItems) {
+    return strictFuel.slice(0, maxItems);
+  }
+
+  const pickedIds = new Set(strictFuel.map((poi) => poi.id));
+  const relaxedFuel = candidates
+    .filter((poi) => {
+      if (poi.category !== "fuel" || pickedIds.has(poi.id)) {
+        return false;
+      }
+      if (poi.oneway_opposite) {
+        return false;
+      }
+      if (
+        poi.exit_s_m !== null &&
+        Number.isFinite(poi.exit_s_m) &&
+        userProgressM > poi.exit_s_m + POI_ANTI_DETOUR_DEFAULTS.exitEvictionGraceM
+      ) {
+        return false;
+      }
+      return hasComputableDistance(poi);
+    })
+    .sort((a, b) => {
+      const distDiff =
+        effectiveDistanceM(a, userProgressM) - effectiveDistanceM(b, userProgressM);
+      if (distDiff !== 0) {
+        return distDiff;
+      }
+      return sortByExitThenDetour(a, b);
+    });
+
+  return [...strictFuel, ...relaxedFuel].slice(0, maxItems);
+}
+
 /**
  * Evaluates valid forward-direction POI candidates for the Top 3 widget.
+ * In `separated` layout, always fills the fuel section with up to 3 forward
+ * fuel stations (prioritizing strict anti-detour candidates and relaxing detour
+ * thresholds or category visibility only when fewer than 3 strict candidates exist).
  */
 export function evaluateTop3Candidates<T extends PoiCandidateInput>(
   candidates: readonly T[],
@@ -310,10 +387,11 @@ export function evaluateTop3Candidates<T extends PoiCandidateInput>(
     };
   }
 
-  const fuel = valid
-    .filter((poi) => poi.category === "fuel")
-    .slice(0, POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection)
-    .map((poi) => toTop3Candidate(poi, userProgressM));
+  const fuel = selectTopFuelCandidates(
+    candidates,
+    userProgressM,
+    POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection,
+  ).map((poi) => toTop3Candidate(poi, userProgressM));
 
   const other = valid
     .filter((poi) => poi.category !== "fuel")

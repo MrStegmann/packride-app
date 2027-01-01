@@ -39,7 +39,13 @@ import { LaggingPill } from "./LaggingPill.tsx";
 import { SpeedLimitBadge } from "./SpeedLimitBadge.tsx";
 import { TripSummaryPanel } from "./TripSummaryPanel.tsx";
 import { PoiCategoryPicker } from "../../pois/components/PoiCategoryPicker.tsx";
-import { PoiMapLayer } from "../../pois/components/PoiMapLayer.tsx";
+import {
+  FUEL_MARKER_ASSET,
+  FUEL_MARKER_IMAGE_NAME,
+  FuelStopHighlightLayer,
+  PoiMapLayer,
+  partitionPoisForMap,
+} from "../../pois/components/PoiMapLayer.tsx";
 import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
 import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
 import { Top3Widget } from "../../pois/components/Top3Widget.tsx";
@@ -68,6 +74,7 @@ export interface DrivingScreenProps {
   onAddWaypoint?: (point: RoutePoint) => void;
   usePoisStore?: UseBoundStore<StoreApi<PoisStoreState>>;
   isCopilot?: boolean;
+  isSoloRider?: boolean;
   onProposePoiStop?: (poi: PoiDTO) => void | Promise<void>;
   currentDistanceKm?: number;
   stopFrequencyKm?: number;
@@ -176,6 +183,7 @@ export function DrivingScreen({
   onAddWaypoint,
   usePoisStore: poisStoreHook,
   isCopilot = false,
+  isSoloRider = false,
   onProposePoiStop,
   currentDistanceKm = 0,
   stopFrequencyKm,
@@ -185,8 +193,22 @@ export function DrivingScreen({
 }: DrivingScreenProps) {
   const poisState = poisStoreHook ? poisStoreHook() : null;
   const visiblePois = poisState ? poisState.getVisiblePois() : [];
+  const acceptedStopPoi = poisState?.acceptedStopPoi ?? null;
   const top3Result = poisState ? poisState.getTop3() : null;
   const effectivePoiCategories = poisState ? poisState.getEffectiveCategories() : [];
+  const {
+    otherPois,
+    regularFuelPois,
+    activeFuelStopPois,
+    matchedWaypointIds,
+  } = useMemo(
+    () => partitionPoisForMap(visiblePois, waypoints, acceptedStopPoi),
+    [visiblePois, waypoints, acceptedStopPoi],
+  );
+  const backgroundPois = useMemo(
+    () => [...otherPois, ...regularFuelPois],
+    [otherPois, regularFuelPois],
+  );
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
   const followCameraPadding = useMemo(
@@ -308,20 +330,22 @@ export function DrivingScreen({
   const waypointsGeoJson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
-      features: waypoints.map((wp) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "Point" as const,
-          coordinates: [wp.lng, wp.lat],
-        },
-        properties: {
-          id: wp.id,
-          order: wp.order,
-          label: wp.label,
-        },
-      })),
+      features: waypoints
+        .filter((wp) => !matchedWaypointIds.has(wp.id))
+        .map((wp) => ({
+          type: "Feature" as const,
+          geometry: {
+            type: "Point" as const,
+            coordinates: [wp.lng, wp.lat],
+          },
+          properties: {
+            id: wp.id,
+            order: wp.order,
+            label: wp.label,
+          },
+        })),
     }),
-    [waypoints],
+    [waypoints, matchedWaypointIds],
   );
 
   const selectedPlaceGeoJson = useMemo(() => {
@@ -982,8 +1006,23 @@ export function DrivingScreen({
               source: MOTO_MARKER_ASSET,
               sdf: true,
             },
+            [FUEL_MARKER_IMAGE_NAME]: {
+              source: FUEL_MARKER_ASSET,
+              sdf: true,
+            },
           }}
         />
+
+        {/* Background (non-stop) POIs stay below route and tracking layers */}
+        {poisState ? (
+          <PoiMapLayer
+            pois={backgroundPois}
+            hasActiveFuelStop={activeFuelStopPois.length > 0}
+            onSelectPoi={(poi) => {
+              void onProposePoiStop?.(poi);
+            }}
+          />
+        ) : null}
 
         {/* Active route polyline */}
         <MapLibreGL.ShapeSource id="driving-route-source" shape={routeGeoJson}>
@@ -1035,6 +1074,16 @@ export function DrivingScreen({
             }}
           />
         </MapLibreGL.ShapeSource>
+
+        {/* Highlighted fuel station(s) added as a route stop (below tracking layers) */}
+        {poisState ? (
+          <FuelStopHighlightLayer
+            fuelStops={activeFuelStopPois}
+            onSelectPoi={(poi) => {
+              void onProposePoiStop?.(poi);
+            }}
+          />
+        ) : null}
 
         {/* Layer 1 (Bottom): Remote peers with configurable opacity and Dead Reckoning labels */}
         <MapLibreGL.ShapeSource
@@ -1167,14 +1216,6 @@ export function DrivingScreen({
             }}
           />
         </MapLibreGL.ShapeSource>
-        {poisState ? (
-          <PoiMapLayer
-            pois={visiblePois}
-            onSelectPoi={(poi) => {
-              void onProposePoiStop?.(poi);
-            }}
-          />
-        ) : null}
       </MapLibreGL.MapView>
       </View>
 
@@ -1194,6 +1235,7 @@ export function DrivingScreen({
             <ReminderBanner
               reminder={poisState.reminder}
               noCandidateNotice={poisState.noCandidateNotice}
+              isSolo={isSoloRider}
               onYes={() => {
                 void poisState.handleReminderYes(currentDistanceKm, stopFrequencyKm);
               }}
@@ -1230,7 +1272,7 @@ export function DrivingScreen({
         </View>
       ) : null}
 
-      {poisState && top3Result && effectivePoiCategories.length > 0 ? (
+      {poisState && top3Result ? (
         <View
           style={[
             styles.top3Overlay,
@@ -1505,6 +1547,7 @@ export function DrivingScreen({
           remainingDistanceM={remainingDistanceM}
           totalDistanceM={effectiveTotalDistanceM}
           remainingEtaSec={remainingEtaSec}
+          stopCount={waypoints.length}
           onCancelTrip={isLeader && onEndTrip ? onEndTrip : undefined}
           compact={isLandscape}
         />

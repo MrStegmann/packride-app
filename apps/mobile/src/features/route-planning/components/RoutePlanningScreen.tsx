@@ -1,6 +1,7 @@
 import { type ComponentRef, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Alert, Pressable, StyleSheet, Text, View } from "react-native";
+import Svg, { Path } from "react-native-svg";
 import { decodePolyline6, haversineDistanceMeters } from "@packride/geo-core";
 import {
   MARKER_COLOR_PALETTE,
@@ -33,6 +34,9 @@ export interface RoutePlanningScreenProps {
 }
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213]; // Málaga
+const PLACE_FOCUS_ZOOM = 14;
+const ROUTE_FIT_PADDING: [number, number, number, number] = [120, 48, 220, 48];
+const ROUTE_FIT_MIN_SPAN_DEG = 0.0005;
 const DRAG_MOVE_THRESHOLD_PX = 12;
 const DRAG_MOVE_THRESHOLD_M = 15;
 const LONG_PRESS_WAYPOINT_RADIUS_PX = 28;
@@ -45,6 +49,20 @@ interface ActiveWaypointDrag {
   startScreenX: number | null;
   startScreenY: number | null;
   moved: boolean;
+}
+
+function BackIcon({ size = 20, color = "#F8FAFC" }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M15 18L9 12L15 6"
+        stroke={color}
+        strokeWidth={2.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
 }
 
 function getFallbackStyleUrl(): string | null {
@@ -80,12 +98,17 @@ export function RoutePlanningScreen({
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [isPickingOrigin, setIsPickingOrigin] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
+  const [isRecentering, setIsRecentering] = useState(false);
+  const [isCenteredOnGps, setIsCenteredOnGps] = useState(false);
   const [locationError, setLocationError] = useState<string | null>(null);
   const [userLocation, setUserLocation] = useState<RoutePoint | null>(null);
   const [initialGpsCenter, setInitialGpsCenter] = useState<[number, number] | null>(null);
   const fallbackAttemptedRef = useRef(false);
   const isMountedRef = useRef(true);
   const hasCenteredOnGpsRef = useRef(false);
+  const ignoreRegionChangeUntilRef = useRef(0);
+  const pendingFitRouteRef = useRef(false);
+  const lastFittedPolylineRef = useRef<string | null>(null);
   const mapRef = useRef<ComponentRef<typeof MapLibreGL.MapView>>(null);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
   const activeWaypointDragRef = useRef<ActiveWaypointDrag | null>(null);
@@ -117,9 +140,11 @@ export function RoutePlanningScreen({
       return;
     }
     hasCenteredOnGpsRef.current = true;
+    ignoreRegionChangeUntilRef.current = Date.now() + 700;
+    setIsCenteredOnGps(true);
     cameraRef.current.setCamera({
       centerCoordinate: initialGpsCenter,
-      zoomLevel: 14,
+      zoomLevel: PLACE_FOCUS_ZOOM,
       animationMode: "flyTo",
       animationDuration: 400,
     });
@@ -185,6 +210,32 @@ export function RoutePlanningScreen({
     };
   }, [userLocation]);
 
+  const isSelectedPlaceSameAsDestination = useMemo(() => {
+    if (!selectedPlace || !destination) {
+      return false;
+    }
+    return (
+      Math.abs(selectedPlace.lat - destination.lat) < 1e-6 &&
+      Math.abs(selectedPlace.lng - destination.lng) < 1e-6
+    );
+  }, [selectedPlace, destination]);
+
+  const showSearchedPlacePin = Boolean(selectedPlace && !isSelectedPlaceSameAsDestination);
+
+  const selectedPlaceGeoJson = useMemo(() => {
+    if (!selectedPlace || isSelectedPlaceSameAsDestination) {
+      return null;
+    }
+    return {
+      type: "Feature" as const,
+      properties: {},
+      geometry: {
+        type: "Point" as const,
+        coordinates: [selectedPlace.lng, selectedPlace.lat],
+      },
+    };
+  }, [selectedPlace, isSelectedPlaceSameAsDestination]);
+
   const routeGeoJson = useMemo(() => {
     if (!polyline) {
       return null;
@@ -231,6 +282,150 @@ export function RoutePlanningScreen({
       setStyleURL(fallbackUrl);
     })();
   };
+
+  const focusCameraOnPoint = (
+    point: RoutePoint,
+    zoomLevel = PLACE_FOCUS_ZOOM,
+    centeredOnGps = false,
+  ) => {
+    hasCenteredOnGpsRef.current = true;
+    ignoreRegionChangeUntilRef.current = Date.now() + 700;
+    setIsCenteredOnGps(centeredOnGps);
+    cameraRef.current?.setCamera({
+      centerCoordinate: [point.lng, point.lat],
+      zoomLevel,
+      animationMode: "flyTo",
+      animationDuration: 400,
+    });
+  };
+
+  const handleRecenterOnGps = () => {
+    if (isRecentering) {
+      return;
+    }
+    if (userLocation) {
+      focusCameraOnPoint(userLocation, PLACE_FOCUS_ZOOM, true);
+      return;
+    }
+    setIsRecentering(true);
+    void getCurrentGpsPoint()
+      .then((point) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setUserLocation(point);
+        focusCameraOnPoint(point, PLACE_FOCUS_ZOOM, true);
+      })
+      .catch((err) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        Alert.alert(
+          "Ubicación no disponible",
+          err instanceof CurrentLocationError
+            ? err.message
+            : "No se pudo obtener tu ubicación actual.",
+        );
+      })
+      .finally(() => {
+        if (isMountedRef.current) {
+          setIsRecentering(false);
+        }
+      });
+  };
+
+  const handleRegionWillChange = (feature: GeoJSON.Feature) => {
+    if (Date.now() < ignoreRegionChangeUntilRef.current) {
+      return;
+    }
+    const isUserInteraction = (
+      feature.properties as { isUserInteraction?: unknown } | null | undefined
+    )?.isUserInteraction;
+    if (isUserInteraction && isCenteredOnGps) {
+      setIsCenteredOnGps(false);
+    }
+  };
+
+  const fitCameraToCoordinates = (coords: ReadonlyArray<readonly number[]>) => {
+    if (coords.length === 0 || !cameraRef.current) {
+      return;
+    }
+    let minLng = Infinity;
+    let maxLng = -Infinity;
+    let minLat = Infinity;
+    let maxLat = -Infinity;
+    let validCount = 0;
+
+    for (const coord of coords) {
+      const lng = coord[0];
+      const lat = coord[1];
+      if (typeof lng !== "number" || typeof lat !== "number") {
+        continue;
+      }
+      if (lng < minLng) minLng = lng;
+      if (lng > maxLng) maxLng = lng;
+      if (lat < minLat) minLat = lat;
+      if (lat > maxLat) maxLat = lat;
+      validCount += 1;
+    }
+
+    if (validCount === 0) {
+      return;
+    }
+
+    hasCenteredOnGpsRef.current = true;
+    ignoreRegionChangeUntilRef.current = Date.now() + 900;
+    setIsCenteredOnGps(false);
+    if (
+      validCount === 1 ||
+      (Math.abs(maxLng - minLng) < ROUTE_FIT_MIN_SPAN_DEG &&
+        Math.abs(maxLat - minLat) < ROUTE_FIT_MIN_SPAN_DEG)
+    ) {
+      cameraRef.current.setCamera({
+        centerCoordinate: [(minLng + maxLng) / 2, (minLat + maxLat) / 2],
+        zoomLevel: PLACE_FOCUS_ZOOM,
+        animationMode: "flyTo",
+        animationDuration: 400,
+      });
+      return;
+    }
+
+    cameraRef.current.fitBounds(
+      [maxLng, maxLat],
+      [minLng, minLat],
+      ROUTE_FIT_PADDING,
+      600,
+    );
+  };
+
+  const fitCameraToCurrentEndpoints = (fallbackOrigin?: RoutePoint | null, fallbackDestination?: RoutePoint | null) => {
+    const state = useRouteStore.getState();
+    const coords: Array<[number, number]> = [];
+    const orig = fallbackOrigin ?? state.origin;
+    const dest = fallbackDestination ?? state.destination;
+    if (orig) coords.push([orig.lng, orig.lat]);
+    if (dest) coords.push([dest.lng, dest.lat]);
+    for (const wp of state.waypoints) {
+      coords.push([wp.lng, wp.lat]);
+    }
+    fitCameraToCoordinates(coords);
+  };
+
+  // Once a route calculation triggered by selecting directions completes, refit to the full polyline.
+  useEffect(() => {
+    if (!pendingFitRouteRef.current) {
+      return;
+    }
+    if (routeGeoJson && polyline && polyline !== lastFittedPolylineRef.current) {
+      lastFittedPolylineRef.current = polyline;
+      pendingFitRouteRef.current = false;
+      fitCameraToCoordinates(routeGeoJson.geometry.coordinates);
+      return;
+    }
+    if (!isCalculating && errorMessage) {
+      pendingFitRouteRef.current = false;
+    }
+  }, [routeGeoJson, polyline, isCalculating, errorMessage]);
 
   const triggerRecalculate = () => {
     const state = useRouteStore.getState();
@@ -460,19 +655,18 @@ export function RoutePlanningScreen({
     setSelectedPlace(place);
     setLocationError(null);
     setIsPickingOrigin(true);
-    cameraRef.current?.setCamera({
-      centerCoordinate: [place.lng, place.lat],
-      zoomLevel: 12,
-      animationMode: "flyTo",
-      animationDuration: 400,
-    });
+    focusCameraOnPoint(place, 12);
   };
 
   const handleApplyOrigin = (originPoint: RoutePoint) => {
-    useRouteStore.getState().setOrigin(originPoint);
+    const state = useRouteStore.getState();
+    state.setOrigin(originPoint);
     setIsPickingOrigin(false);
     setSelectedPlace(null);
     setLocationError(null);
+    pendingFitRouteRef.current = true;
+    lastFittedPolylineRef.current = state.polyline;
+    fitCameraToCurrentEndpoints(originPoint, state.destination);
     triggerRecalculate();
   };
 
@@ -515,6 +709,7 @@ export function RoutePlanningScreen({
         mapStyle={styleURL}
         onDidFailLoadingMap={handleMapLoadError}
         onLongPress={handleMapLongPress}
+        onRegionWillChange={handleRegionWillChange}
       >
         <MapLibreGL.Camera
           ref={cameraRef}
@@ -611,6 +806,49 @@ export function RoutePlanningScreen({
             <View style={[styles.pin, styles.waypointPin]} />
           </MapLibreGL.PointAnnotation>
         ))}
+
+        {selectedPlaceGeoJson ? (
+          <MapLibreGL.ShapeSource
+            id="searched-place-source"
+            shape={selectedPlaceGeoJson}
+          >
+            <MapLibreGL.CircleLayer
+              id="searched-place-halo"
+              style={{
+                circleRadius: 16,
+                circleColor: "#dc2626",
+                circleOpacity: 0.22,
+                circlePitchAlignment: "map",
+              }}
+            />
+            <MapLibreGL.CircleLayer
+              id="searched-place-dot"
+              style={{
+                circleRadius: 5,
+                circleColor: "#dc2626",
+                circleStrokeWidth: 2,
+                circleStrokeColor: "#ffffff",
+                circlePitchAlignment: "map",
+              }}
+            />
+          </MapLibreGL.ShapeSource>
+        ) : null}
+
+        {showSearchedPlacePin && selectedPlace ? (
+          <MapLibreGL.PointAnnotation
+            key={`searched-place-pin-${selectedPlace.lat.toFixed(6)}-${selectedPlace.lng.toFixed(6)}`}
+            id="searched-place-pin"
+            coordinate={[selectedPlace.lng, selectedPlace.lat]}
+            anchor={{ x: 0.5, y: 1 }}
+          >
+            <View style={styles.searchedPinWrapper} collapsable={false}>
+              <View style={styles.searchedPinHead}>
+                <View style={styles.searchedPinInnerDot} />
+              </View>
+              <View style={styles.searchedPinTip} />
+            </View>
+          </MapLibreGL.PointAnnotation>
+        ) : null}
       </MapLibreGL.MapView>
 
       <View style={styles.topOverlay}>
@@ -664,11 +902,13 @@ export function RoutePlanningScreen({
         ) : (
           <>
             <Pressable
-              style={styles.backBtn}
-              onPress={onBack}
               accessibilityRole="button"
+              accessibilityLabel="Volver al Lobby"
+              hitSlop={8}
+              style={styles.backButton}
+              onPress={onBack}
             >
-              <Text style={styles.backBtnText}>← Lobby</Text>
+              <BackIcon size={20} />
             </Pressable>
 
             <View style={styles.searchWrapper}>
@@ -686,6 +926,7 @@ export function RoutePlanningScreen({
                   setSelectedPlace(point);
                   setLocationError(null);
                   setIsPickingOrigin(false);
+                  focusCameraOnPoint(point);
                 }}
               />
             </View>
@@ -693,7 +934,53 @@ export function RoutePlanningScreen({
         )}
       </View>
 
-      <View style={styles.bottomOverlay}>
+      <View style={styles.bottomOverlay} pointerEvents="box-none">
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={
+            isRecentering
+              ? "Obteniendo ubicación GPS"
+              : isCenteredOnGps
+                ? "Cámara centrada en GPS"
+                : "Centrar en ubicación actual"
+          }
+          accessibilityState={{
+            disabled: isRecentering,
+            selected: isCenteredOnGps,
+          }}
+          disabled={isRecentering}
+          style={[
+            styles.recenterButton,
+            isCenteredOnGps
+              ? styles.recenterButtonFollowing
+              : styles.recenterButtonFree,
+          ]}
+          onPress={handleRecenterOnGps}
+        >
+          <View
+            style={[
+              styles.recenterDot,
+              isCenteredOnGps
+                ? styles.recenterDotFollowing
+                : styles.recenterDotFree,
+            ]}
+          />
+          <Text
+            style={[
+              styles.recenterButtonText,
+              isCenteredOnGps
+                ? styles.recenterButtonTextFollowing
+                : styles.recenterButtonTextFree,
+            ]}
+          >
+            {isRecentering
+              ? "Ubicando..."
+              : isCenteredOnGps
+                ? "Centrado"
+                : "Recentrar"}
+          </Text>
+        </Pressable>
+
         {selectedPlace && canEdit && !isPickingOrigin ? (
           <View style={styles.placeCard}>
             <View style={styles.placeCardHeader}>
@@ -725,14 +1012,16 @@ export function RoutePlanningScreen({
                 onPress={() => {
                   const store = useRouteStore.getState();
                   if (status === "driving") {
-                    if (!store.origin && userLocation) {
-                      store.setOrigin(userLocation);
-                    } else if (userLocation) {
+                    const resolvedOrigin = userLocation ?? store.origin;
+                    if (userLocation) {
                       store.setOrigin(userLocation);
                     }
                     store.setDestination(selectedPlace);
                     setSelectedPlace(null);
                     setLocationError(null);
+                    pendingFitRouteRef.current = true;
+                    lastFittedPolylineRef.current = store.polyline;
+                    fitCameraToCurrentEndpoints(resolvedOrigin, selectedPlace);
                     triggerRecalculate();
                   } else {
                     handleOpenDirections(selectedPlace);
@@ -859,16 +1148,15 @@ const styles = StyleSheet.create({
     alignItems: "flex-start",
     gap: 8,
   },
-  backBtn: {
-    backgroundColor: "#111827",
-    borderRadius: 10,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  backBtnText: {
-    color: "#ffffff",
-    fontWeight: "600",
-    fontSize: 13,
+  backButton: {
+    backgroundColor: "rgba(15, 23, 42, 0.88)",
+    borderRadius: 12,
+    width: 42,
+    height: 42,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+    borderColor: "rgba(148, 163, 184, 0.35)",
   },
   searchWrapper: {
     flex: 1,
@@ -938,6 +1226,52 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
+  },
+  recenterButton: {
+    alignSelf: "flex-end",
+    marginRight: 12,
+    marginBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    borderRadius: 999,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderWidth: 1,
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  recenterButtonFollowing: {
+    backgroundColor: "rgba(20, 83, 45, 0.92)",
+    borderColor: "#22C55E",
+  },
+  recenterButtonFree: {
+    backgroundColor: "rgba(30, 41, 59, 0.85)",
+    borderColor: "rgba(148, 163, 184, 0.45)",
+  },
+  recenterDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+  },
+  recenterDotFollowing: {
+    backgroundColor: "#4ADE80",
+  },
+  recenterDotFree: {
+    backgroundColor: "#64748B",
+  },
+  recenterButtonText: {
+    fontSize: 13,
+    fontWeight: "700",
+  },
+  recenterButtonTextFollowing: {
+    color: "#DCFCE7",
+  },
+  recenterButtonTextFree: {
+    color: "#CBD5E1",
   },
   placeCard: {
     marginHorizontal: 12,
@@ -1046,5 +1380,38 @@ const styles = StyleSheet.create({
   },
   waypointPin: {
     backgroundColor: "#2563eb",
+  },
+  searchedPinWrapper: {
+    width: 32,
+    height: 36,
+    alignItems: "center",
+    justifyContent: "flex-end",
+  },
+  searchedPinHead: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: "#dc2626",
+    borderWidth: 2.5,
+    borderColor: "#ffffff",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  searchedPinInnerDot: {
+    width: 10,
+    height: 10,
+    borderRadius: 5,
+    backgroundColor: "#ffffff",
+  },
+  searchedPinTip: {
+    width: 0,
+    height: 0,
+    borderLeftWidth: 7,
+    borderRightWidth: 7,
+    borderTopWidth: 10,
+    borderLeftColor: "transparent",
+    borderRightColor: "transparent",
+    borderTopColor: "#dc2626",
+    marginTop: -3,
   },
 });

@@ -5,6 +5,7 @@ export interface TripSummaryPanelProps {
   remainingDistanceM: number | null;
   totalDistanceM: number | null;
   remainingEtaSec: number | null;
+  stopCount?: number;
   onCancelTrip?: () => void;
   compact?: boolean;
 }
@@ -49,9 +50,20 @@ export function formatArrivalTime(
   return `${hours}:${mins}`;
 }
 
+export function formatStopsCount(stopCount: number | undefined): string | null {
+  if (stopCount === undefined || !Number.isFinite(stopCount)) {
+    return null;
+  }
+  const safeCount = Math.floor(stopCount);
+  if (safeCount <= 0) {
+    return null;
+  }
+  return safeCount === 1 ? "1 parada" : `${safeCount} paradas`;
+}
+
 /**
  * Compact, non-invasive Google Maps-inspired bottom bar for driving mode.
- * Displays estimated remaining time/arrival, remaining and total distance,
+ * Displays estimated remaining time/arrival, stop count, remaining and total distance,
  * destination label, and the cancel trip (X) action.
  */
 export function TripSummaryPanel({
@@ -59,29 +71,37 @@ export function TripSummaryPanel({
   remainingDistanceM,
   totalDistanceM,
   remainingEtaSec,
+  stopCount = 0,
   onCancelTrip,
   compact = false,
 }: TripSummaryPanelProps) {
   const etaText = formatRemainingEta(remainingEtaSec);
   const arrivalTime = formatArrivalTime(remainingEtaSec);
+  const stopsText = formatStopsCount(stopCount);
   const remainingText = formatTripDistance(remainingDistanceM);
   const totalText = formatTripDistance(totalDistanceM);
   const destText = destinationLabel?.trim() || "Destino";
+  const arrivalSummary = [
+    arrivalTime ? `Llegada ${arrivalTime}` : null,
+    stopsText,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <View
       style={[styles.panel, compact && styles.panelCompact]}
       accessibilityRole="summary"
-      accessibilityLabel={`Destino ${destText}, tiempo restante ${etaText}, ${remainingText} restantes de ${totalText}`}
+      accessibilityLabel={`Destino ${destText}, tiempo restante ${etaText}${arrivalTime ? `, llegada ${arrivalTime}` : ""}${stopsText ? `, ${stopsText}` : ""}, ${remainingText} restantes de ${totalText}`}
     >
       <View style={styles.infoColumn}>
         <View style={styles.etaRow}>
           <Text style={styles.etaText} numberOfLines={1}>
             {etaText}
           </Text>
-          {arrivalTime ? (
-            <Text style={styles.arrivalText} numberOfLines={1}>
-              · Llegada {arrivalTime}
+          {arrivalSummary ? (
+            <Text style={styles.arrivalText} numberOfLines={compact ? 2 : 1}>
+              · {arrivalSummary}
             </Text>
           ) : null}
         </View>
@@ -145,7 +165,9 @@ const styles = StyleSheet.create({
   etaRow: {
     flexDirection: "row",
     alignItems: "baseline",
-    gap: 6,
+    flexWrap: "wrap",
+    columnGap: 6,
+    rowGap: 0,
   },
   etaText: {
     color: "#4ADE80",
@@ -158,6 +180,7 @@ const styles = StyleSheet.create({
     fontSize: 12,
     fontWeight: "600",
     fontVariant: ["tabular-nums"],
+    flexShrink: 1,
   },
   distanceRow: {
     flexDirection: "row",

@@ -11,27 +11,37 @@ export interface ReminderBannerProps {
   onSnooze: () => void;
   onVoiceCommand?: (utterance: string) => void;
   noCandidateNotice?: boolean;
+  isSolo?: boolean;
 }
 
-function getReminderCopy(reason: ReminderState["reason"]): {
+function getReminderCopy(
+  reason: ReminderState["reason"],
+  isSolo: boolean,
+): {
   title: string;
   subtitle: string;
 } {
   if (reason === "fuel_limit") {
     return {
       title: "Combustible bajo",
-      subtitle: "¿Proponer la gasolinera más cercana al grupo?",
+      subtitle: isSolo
+        ? "¿Añadir la gasolinera más cercana?"
+        : "¿Proponer la gasolinera más cercana al grupo?",
     };
   }
   if (reason === "consolidated") {
     return {
       title: "Parada y combustible bajo",
-      subtitle: "¿Proponer la próxima gasolinera al grupo?",
+      subtitle: isSolo
+        ? "¿Añadir la próxima gasolinera?"
+        : "¿Proponer la próxima gasolinera al grupo?",
     };
   }
   return {
     title: "Hora de descansar",
-    subtitle: "¿Proponer la próxima parada al grupo?",
+    subtitle: isSolo
+      ? "¿Añadir la próxima parada?"
+      : "¿Proponer la próxima parada al grupo?",
   };
 }
 
@@ -46,6 +56,7 @@ export function ReminderBanner({
   onSnooze,
   onVoiceCommand,
   noCandidateNotice = false,
+  isSolo = false,
 }: ReminderBannerProps) {
   if (noCandidateNotice) {
     return (
@@ -61,7 +72,7 @@ export function ReminderBanner({
     return null;
   }
 
-  const copy = getReminderCopy(reminder.reason);
+  const copy = getReminderCopy(reminder.reason, isSolo);
   const canSnooze = reminder.snoozes < REMINDER_DEFAULTS.maxSnoozes;
   const snoozeLabel =
     reminder.snooze_unit === "min" ? "Posponer (+15 min)" : "Posponer (+15 km)";

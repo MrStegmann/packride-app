@@ -5,12 +5,19 @@ import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
 import { Alert, StyleSheet, Text, View } from "react-native";
 import {
+  computeCumulativeDistances,
   decodePolyline6,
+  evaluatePassedWaypoints,
   getOsmCellKey,
   haversineDistanceMeters,
   type LatLng,
 } from "@packride/geo-core";
-import { parseGroupInviteUrl, type OutboxEventDTO, type PoiDTO } from "@packride/shared-types";
+import {
+  parseGroupInviteUrl,
+  type OutboxEventDTO,
+  type PoiDTO,
+  type RoutePoint,
+} from "@packride/shared-types";
 import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
@@ -22,7 +29,10 @@ import {
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
 import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
 import { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
-import { LocationService } from "./features/driving/services/location-service.ts";
+import {
+  LocationService,
+  type LocationSampleMeta,
+} from "./features/driving/services/location-service.ts";
 import { SpeedLimitService } from "./features/driving/services/speed-limit-service.ts";
 import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
 import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
@@ -161,6 +171,30 @@ const reminderSpeaker = createReminderSpeaker({
   isEnabled: () => useVehicleStore.getState().preferences.tts_feedback,
 });
 
+function addWaypointAndRecalculate(point: RoutePoint): void {
+  void getCurrentGpsPoint()
+    .then((gpsPoint) => {
+      useRouteStore.getState().setOrigin(gpsPoint);
+    })
+    .catch(() => {
+      // Keep existing origin if GPS lookup fails transiently.
+    })
+    .finally(() => {
+      const latest = useRouteStore.getState();
+      latest.addWaypoint(point);
+      if (latest.origin && latest.destination) {
+        void latest.recalculateRoute().then(() => {
+          const updated = useRouteStore.getState();
+          if (!updated.errorCode && updated.distanceM !== null) {
+            useDrivingStore
+              .getState()
+              .setTripTotalDistanceM(updated.distanceM);
+          }
+        });
+      }
+    });
+}
+
 function submitPoiStopProposal(poi: PoiDTO): void {
   const groupState = useGroupStore.getState();
   const drivingGroupId = useDrivingStore.getState().activeGroupId;
@@ -169,15 +203,54 @@ function submitPoiStopProposal(poi: PoiDTO): void {
     ? (groupState.membersByGroupId[drivingGroupId] ?? groupState.lobbyMembers)
     : [];
   const self = members.find((m) => m.user_id === currentUid);
-  // Copilots (`is_copilot = true`) CAN send stop proposals from Top 3 / map taps (FR-015).
-  // Never mutate `group_routes` unilaterally (`CONST-CTR-004`).
-  // Personal dwell/refuel detection only applies to non-copilot riders.
-  if (!self?.is_copilot) {
-    usePoisStore.getState().setAcceptedStopPoi(poi);
+  const isSoloRider = members.length <= 1;
+
+  // Always ask for explicit confirmation to avoid accidental taps (both solo & group).
+  if (isSoloRider) {
+    Alert.alert(
+      "Añadir parada",
+      `¿Quieres añadir ${poi.name} como parada en tu ruta?`,
+      [
+        { text: "Cancelar", style: "cancel" },
+        {
+          text: "Añadir",
+          onPress: () => {
+            if (!self?.is_copilot) {
+              usePoisStore.getState().setAcceptedStopPoi(poi);
+            }
+            addWaypointAndRecalculate({
+              lat: poi.lat,
+              lng: poi.lng,
+              label: poi.name,
+            });
+          },
+        },
+      ],
+    );
+    return;
   }
+
+  // Group mode (> 1 member): never mutate `group_routes` unilaterally (`CONST-CTR-004`).
+  // Copilots (`is_copilot = true`) CAN send stop proposals from Top 3 / map taps (FR-015).
+  // Personal dwell/refuel detection only applies to non-copilot riders.
   Alert.alert(
-    "Parada propuesta",
-    `Se ha enviado la propuesta de parada en ${poi.name} al grupo.`,
+    "Proponer parada",
+    `¿Quieres proponer ${poi.name} como parada al grupo?`,
+    [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Proponer",
+        onPress: () => {
+          if (!self?.is_copilot) {
+            usePoisStore.getState().setAcceptedStopPoi(poi);
+          }
+          Alert.alert(
+            "Parada propuesta",
+            `Se ha enviado la propuesta de parada en ${poi.name} al grupo.`,
+          );
+        },
+      },
+    ],
   );
 }
 const groupRouteService = createSupabaseGroupRouteService();
@@ -190,8 +263,12 @@ const liveRouteRerouter = new LiveRouteRerouter({
       headingDeg: meta?.headingDeg,
     }),
 });
+let latestRoadMeta: LocationSampleMeta | null = null;
+let latestDecodedRoutePolyline: LatLng[] = [];
+let latestCumulativeRouteDistances: number[] = [];
 const speedLimitService = new SpeedLimitService({
   onRoadMetaChange: (roadMeta) => {
+    latestRoadMeta = roadMeta;
     locationService.updateRoadMeta(roadMeta);
   },
 });
@@ -446,6 +523,8 @@ export default function App() {
     const decoded: LatLng[] = activeRoutePolyline
       ? decodePolyline6(activeRoutePolyline)
       : [];
+    latestDecodedRoutePolyline = decoded;
+    latestCumulativeRouteDistances = computeCumulativeDistances(decoded);
     telemetryMapController.setRoutePolyline(decoded, {
       distanceM: activeRouteDistanceM,
       etaSec: activeRouteEtaSec,
@@ -604,6 +683,7 @@ export default function App() {
       telemetryMapController.clear();
       liveRouteRerouter.reset();
       speedLimitService.reset();
+      latestRoadMeta = null;
       lastPoiCellKeyRef.current = null;
       lastPoiAttemptAtRef.current = 0;
       return;
@@ -737,6 +817,47 @@ export default function App() {
               currentDistanceKm: frame.progress_s_m / 1000,
               stopFrequencyKm: stopFreqKm,
             });
+            const routeState = useRouteStore.getState();
+            const groupState = useGroupStore.getState();
+            const tripMembers =
+              groupState.membersByGroupId[activeDrivingGroupId] ??
+              groupState.lobbyMembers;
+            const isSoloOrLeader =
+              tripMembers.length <= 1 ||
+              tripMembers.some(
+                (m) => m.user_id === currentUserId && m.role === "leader",
+              );
+            if (
+              isSoloOrLeader &&
+              routeState.waypoints.length > 0 &&
+              latestDecodedRoutePolyline.length >= 2
+            ) {
+              const { passedWaypointIds } = evaluatePassedWaypoints({
+                waypoints: routeState.waypoints,
+                userPoint: { lat: frame.lat, lng: frame.lng },
+                polyline: latestDecodedRoutePolyline,
+                cumulativeDistances: latestCumulativeRouteDistances,
+                roadClass: latestRoadMeta?.roadClass,
+                speedLimitKmh: latestRoadMeta?.maxspeedKmh,
+              });
+              if (passedWaypointIds.length > 0) {
+                const passedSet = new Set(passedWaypointIds);
+                const acceptedPoi = usePoisStore.getState().acceptedStopPoi;
+                for (const wp of routeState.waypoints) {
+                  if (!passedSet.has(wp.id)) continue;
+                  routeState.removeWaypoint(wp.id);
+                  if (
+                    acceptedPoi &&
+                    haversineDistanceMeters(
+                      { lat: wp.lat, lng: wp.lng },
+                      { lat: acceptedPoi.lat, lng: acceptedPoi.lng },
+                    ) < 50
+                  ) {
+                    usePoisStore.getState().setAcceptedStopPoi(null);
+                  }
+                }
+              }
+            }
           },
           onFrame: (frame) => {
             void telemetryChannel.sendFrame(frame);
@@ -1227,6 +1348,9 @@ export default function App() {
     );
   } else if (screen.name === "driving") {
     const drivingGroup = groups.find((g) => g.id === screen.groupId);
+    const drivingMembers =
+      membersByGroupId[screen.groupId] ?? lobbyMembers;
+    const isSoloRider = drivingMembers.length <= 1;
     const isLeader = Boolean(
       drivingGroup?.leader_id && currentUserId && drivingGroup.leader_id === currentUserId,
     );
@@ -1260,6 +1384,7 @@ export default function App() {
         useDrivingStore={useDrivingStore}
         usePoisStore={usePoisStore}
         isCopilot={isCopilot}
+        isSoloRider={isSoloRider}
         currentDistanceKm={ownProgressSM / 1000}
         stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
         vehicleId={activeVehicle?.id ?? null}
@@ -1329,27 +1454,7 @@ export default function App() {
             });
         }}
         onAddWaypoint={(point) => {
-          void getCurrentGpsPoint()
-            .then((gpsPoint) => {
-              useRouteStore.getState().setOrigin(gpsPoint);
-            })
-            .catch(() => {
-              // Keep existing origin if GPS lookup fails transiently.
-            })
-            .finally(() => {
-              const latest = useRouteStore.getState();
-              latest.addWaypoint(point);
-              if (latest.origin && latest.destination) {
-                void latest.recalculateRoute().then(() => {
-                  const updated = useRouteStore.getState();
-                  if (!updated.errorCode && updated.distanceM !== null) {
-                    useDrivingStore
-                      .getState()
-                      .setTripTotalDistanceM(updated.distanceM);
-                  }
-                });
-              }
-            });
+          addWaypointAndRecalculate(point);
         }}
         onBackToLobby={() => {
           // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.

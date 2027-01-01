@@ -344,7 +344,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
       // Select up to 25 forward active candidates (fuel prioritized) for road-route calculation.
       const eligible = pois
         .filter((poi) => {
-          if (!activeSet.has(poi.category)) {
+          if (poi.category !== "fuel" && !activeSet.has(poi.category)) {
             return false;
           }
           if (poi.oneway_opposite) {

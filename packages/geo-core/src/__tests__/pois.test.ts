@@ -230,4 +230,30 @@ describe("evaluateTop3Candidates", () => {
       expect(result.items[1]?.formatted_distance).toBe("3.4 km");
     }
   });
+
+  it("fills up to 3 forward fuel stations in separated layout when fewer than 3 pass strict detour limits or fuel is hidden", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({ id: "opp", category: "fuel", oneway_opposite: true, exit_s_m: 100 }),
+      makePoi({ id: "passed", category: "fuel", exit_s_m: 50 }),
+      makePoi({ id: "strict-1", category: "fuel", exit_s_m: 500, detour_distance_m: 300, detour_duration_sec: 30 }),
+      makePoi({ id: "far-detour", category: "fuel", exit_s_m: 900, detour_distance_m: 2200, detour_duration_sec: 120 }),
+      makePoi({ id: "route-only", category: "fuel", exit_s_m: null, detour_distance_m: null, detour_duration_sec: null, route_distance_m: 1800 }),
+      makePoi({ id: "slow-detour", category: "fuel", exit_s_m: 3000, detour_distance_m: 900, detour_duration_sec: 260 }),
+      makePoi({ id: "rest-1", category: "rest_area", exit_s_m: 600 }),
+    ];
+
+    // Even with only "rest_area" active, separated layout fills 3 fuel slots
+    const result = evaluateTop3Candidates(candidates, 100, ["rest_area"], "separated");
+    expect(result.layout).toBe("separated");
+    if (result.layout === "separated") {
+      expect(result.fuel.map((i) => i.poi.id)).toEqual([
+        "strict-1",
+        "far-detour",
+        "route-only",
+      ]);
+      expect(result.fuel).toHaveLength(3);
+      expect(result.fuel[2]?.formatted_distance).toBe("1.8 km");
+      expect(result.other.map((i) => i.poi.id)).toEqual(["rest-1"]);
+    }
+  });
 });

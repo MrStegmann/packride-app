@@ -66,4 +66,30 @@ describe("Top 3 anti-detour store integration", () => {
       expect(uni.items.map((c) => c.poi.id)).toEqual(["r1", "f2", "f3"]);
     }
   });
+
+  it("keeps 3 forward fuel stations in separated layout when fuel is deselected and relaxes detour limits", () => {
+    const store = createPoisStore({
+      prefs: {
+        getPoiCategoryOverride: () => null,
+        setPoiCategoryOverride: () => undefined,
+      },
+    });
+    store
+      .getState()
+      .initializeForGroup("g2", ["rest_area"], "separated");
+    store.getState().setPois([
+      makePoi({ id: "f-strict", category: "fuel", exit_s_m: 500, detour_distance_m: 200, detour_duration_sec: 20 }),
+      makePoi({ id: "f-far", category: "fuel", exit_s_m: 1500, detour_distance_m: 2200, detour_duration_sec: 180 }),
+      makePoi({ id: "f-slow", category: "fuel", exit_s_m: 2500, detour_distance_m: 800, detour_duration_sec: 300 }),
+      makePoi({ id: "r1", category: "rest_area", exit_s_m: 900 }),
+    ]);
+    store.getState().setUserProgressM(0);
+
+    const sep = store.getState().getTop3();
+    expect(sep.layout).toBe("separated");
+    if (sep.layout === "separated") {
+      expect(sep.fuel.map((c) => c.poi.id)).toEqual(["f-strict", "f-far", "f-slow"]);
+      expect(sep.other.map((c) => c.poi.id)).toEqual(["r1"]);
+    }
+  });
 });

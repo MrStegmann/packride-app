@@ -31,14 +31,14 @@ const restPoi: PoiDTO = {
 };
 
 describe("refuel-detector", () => {
-  it("triggers stop_completed and refuel_prompt after 15 s dwell within 100 m at < 10 km/h", () => {
+  it("triggers stop_completed and refuel_prompt after 15 s dwell within 25 m at < 10 km/h for an accepted fuel stop", () => {
     const state = createInitialDwellDetectorState();
     const s1 = evaluateDwellSample(state, {
       lat: 40.4168,
       lng: -3.7038,
       speedKmh: 5,
       nowMs: 1_000,
-      acceptedStopPoi: restPoi,
+      acceptedStopPoi: fuelPoi,
       knownPois: [restPoi, fuelPoi],
       isCopilot: false,
     });
@@ -50,13 +50,62 @@ describe("refuel-detector", () => {
       lng: -3.7038,
       speedKmh: 0,
       nowMs: 16_000,
-      acceptedStopPoi: restPoi,
+      acceptedStopPoi: fuelPoi,
       knownPois: [restPoi, fuelPoi],
       isCopilot: false,
     });
     expect(s2.emitStopCompleted).toBe(true);
     expect(s2.emitRefuelPrompt).toBe(true);
     expect(s2.station?.id).toBe(fuelPoi.id);
+  });
+
+  it("never emits refuel_prompt for a fuel station not added as the accepted stop", () => {
+    const s1 = evaluateDwellSample(createInitialDwellDetectorState(), {
+      lat: 40.4168,
+      lng: -3.7038,
+      speedKmh: 0,
+      nowMs: 1_000,
+      acceptedStopPoi: restPoi,
+      knownPois: [restPoi, fuelPoi],
+      isCopilot: false,
+    });
+    const s2 = evaluateDwellSample(s1.state, {
+      lat: 40.4168,
+      lng: -3.7038,
+      speedKmh: 0,
+      nowMs: 20_000,
+      acceptedStopPoi: restPoi,
+      knownPois: [restPoi, fuelPoi],
+      isCopilot: false,
+    });
+    expect(s2.emitStopCompleted).toBe(true);
+    expect(s2.emitRefuelPrompt).toBe(false);
+    expect(s2.station).toBeNull();
+  });
+
+  it("does not emit refuel_prompt when more than 25 m away from the accepted fuel stop", () => {
+    // ~55 m north of 40.4168
+    const s1 = evaluateDwellSample(createInitialDwellDetectorState(), {
+      lat: 40.4173,
+      lng: -3.7038,
+      speedKmh: 0,
+      nowMs: 1_000,
+      acceptedStopPoi: fuelPoi,
+      knownPois: [fuelPoi],
+      isCopilot: false,
+    });
+    const s2 = evaluateDwellSample(s1.state, {
+      lat: 40.4173,
+      lng: -3.7038,
+      speedKmh: 0,
+      nowMs: 20_000,
+      acceptedStopPoi: fuelPoi,
+      knownPois: [fuelPoi],
+      isCopilot: false,
+    });
+    expect(s2.emitStopCompleted).toBe(false);
+    expect(s2.emitRefuelPrompt).toBe(false);
+    expect(s2.station).toBeNull();
   });
 
   it("never emits refuel_prompt for copilots", () => {

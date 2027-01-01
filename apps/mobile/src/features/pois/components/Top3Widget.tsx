@@ -174,35 +174,36 @@ function EmptyRow() {
   );
 }
 
+const REQUIRED_FUEL_SLOTS = 3;
+
 /**
  * Ultra-compact headerless Top 3 anti-detour widget anchored top-right.
  * Displays exclusively the category icon and remaining distance per stop.
+ * In `separated` layout, always renders 3 gas station rows (using placeholder
+ * rows when fewer than 3 candidates are currently available).
  */
 export function Top3Widget({
   top3,
   onSelectCandidate,
 }: Top3WidgetProps) {
   if (top3.layout === "separated") {
-    const hasFuel = top3.fuel.length > 0;
+    const fuelItems = top3.fuel.slice(0, REQUIRED_FUEL_SLOTS);
+    const missingFuelSlots = Math.max(0, REQUIRED_FUEL_SLOTS - fuelItems.length);
     const hasOther = top3.other.length > 0;
-    if (!hasFuel && !hasOther) {
-      return (
-        <View style={styles.container}>
-          <EmptyRow />
-        </View>
-      );
-    }
 
     return (
       <View style={styles.container}>
-        {top3.fuel.map((c) => (
+        {fuelItems.map((c) => (
           <CandidateRow
             key={c.poi.id}
             candidate={c}
             onPress={() => onSelectCandidate(c.poi)}
           />
         ))}
-        {hasFuel && hasOther ? <View style={styles.divider} /> : null}
+        {Array.from({ length: missingFuelSlots }, (_, index) => (
+          <EmptyRow key={`fuel-placeholder-${index}`} />
+        ))}
+        {hasOther ? <View style={styles.divider} /> : null}
         {top3.other.map((c) => (
           <CandidateRow
             key={c.poi.id}
