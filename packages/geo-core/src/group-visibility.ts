@@ -23,6 +23,7 @@ export interface LaggingInput {
   members: readonly LaggingCandidate[];
   thresholdKm: number;
   thresholdMin: number;
+  selfMemberId?: string | null;
 }
 
 export interface LaggingAlertResult {
@@ -64,7 +65,12 @@ export function filterVisiblePeers<T extends PeerVisibilityInput>(
  * - Prioritizes `stopped` over `distance` when different members match; returns `both` when same.
  */
 export function computeLaggingAlert(input: LaggingInput): LaggingAlertResult | null {
-  const eligible = input.members.filter((m) => !m.isCopilot && !m.isHiddenOnMap);
+  const eligible = input.members.filter(
+    (m) =>
+      !m.isCopilot &&
+      !m.isHiddenOnMap &&
+      (!input.selfMemberId || m.memberId !== input.selfMemberId),
+  );
   if (eligible.length === 0) {
     return null;
   }

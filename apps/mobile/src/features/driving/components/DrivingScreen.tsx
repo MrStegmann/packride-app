@@ -1,7 +1,7 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import Svg, { Circle, Polygon } from "react-native-svg";
+import Svg, { Circle, Path, Polygon } from "react-native-svg";
 import {
   computeCumulativeDistances,
   haversineDistanceMeters,
@@ -79,6 +79,20 @@ const HIGH_SPEED_ZOOM = Number((BASE_DRIVING_ZOOM * 0.99).toFixed(2));
 function computeAutoZoomForSpeed(speedKmh: number): number {
   if (speedKmh > 100) return HIGH_SPEED_ZOOM;
   return BASE_DRIVING_ZOOM;
+}
+
+function BackIcon({ size = 20, color = "#F8FAFC" }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M15 18L9 12L15 6"
+        stroke={color}
+        strokeWidth={2.5}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
 }
 
 function CompassIcon({ size = 24 }: { size?: number }) {
@@ -1070,23 +1084,32 @@ export function DrivingScreen({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Volver al Lobby"
+            hitSlop={8}
             style={styles.backButton}
             onPress={onBackToLobby}
           >
-            <Text style={styles.backButtonText}>← Lobby</Text>
+            <BackIcon size={20} />
           </Pressable>
 
           {proxyClient && isLeader ? (
-            <View style={styles.searchWrapper}>
-              <PlaceSearchBar
-                proxyClient={proxyClient}
-                placeholder="Buscar destino o parada..."
-                biasCoords={biasCoords}
-                onSelectPlace={(point) => {
-                  setSelectedPlace(point);
-                }}
-              />
-            </View>
+            <>
+              <View
+                style={[
+                  styles.searchWrapper,
+                  isLandscape && styles.searchWrapperLandscape,
+                ]}
+              >
+                <PlaceSearchBar
+                  proxyClient={proxyClient}
+                  placeholder="Buscar destino o parada..."
+                  biasCoords={biasCoords}
+                  onSelectPlace={(point) => {
+                    setSelectedPlace(point);
+                  }}
+                />
+              </View>
+              {isLandscape && <View style={styles.spacer} />}
+            </>
           ) : (
             <View style={styles.spacer} />
           )}
@@ -1107,7 +1130,7 @@ export function DrivingScreen({
             <Text style={styles.reroutingPillText}>Recalculando ruta...</Text>
           </View>
         )}
-        {laggingAlert && <LaggingPill alert={laggingAlert} />}
+        {laggingAlert && <LaggingPill alert={laggingAlert} compact={isLandscape} />}
       </View>
 
       {/* Bottom HUD */}
@@ -1115,7 +1138,7 @@ export function DrivingScreen({
         style={[styles.bottomOverlay, isLandscape && styles.bottomOverlayLandscape]}
         pointerEvents="box-none"
       >
-        {selectedPlace && isLeader ? (
+        {!isLandscape && selectedPlace && isLeader ? (
           <View style={styles.placeCard}>
             <View style={styles.placeCardHeader}>
               <View style={styles.placeCardText}>
@@ -1166,7 +1189,7 @@ export function DrivingScreen({
           </View>
         ) : null}
 
-        {isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+        {!isLandscape && isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
           <View style={styles.optionsCard} accessibilityRole="menu">
             <View style={styles.optionsCardHeader}>
               <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
@@ -1367,6 +1390,125 @@ export function DrivingScreen({
           compact={isLandscape}
         />
       </View>
+
+      {/* Landscape floating cards anchored below the top bar so they never overflow off-screen */}
+      {isLandscape &&
+      ((selectedPlace && isLeader) ||
+        (isLeader && routeOptions && onToggleExclusion && showRouteOptions)) ? (
+        <View style={styles.landscapeCardOverlay} pointerEvents="box-none">
+          {selectedPlace && isLeader ? (
+            <View style={[styles.placeCard, styles.placeCardLandscape]}>
+              <View style={styles.placeCardHeader}>
+                <View style={styles.placeCardText}>
+                  <Text style={styles.placeTitle} numberOfLines={2}>
+                    {selectedPlace.label}
+                  </Text>
+                  <Text style={styles.placeCoords}>
+                    {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
+                  </Text>
+                </View>
+                <Pressable
+                  style={styles.dismissCardBtn}
+                  onPress={() => setSelectedPlace(null)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar lugar"
+                >
+                  <Text style={styles.dismissCardText}>✕</Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.placeActionsRow}>
+                {onChangeDestination ? (
+                  <Pressable
+                    style={styles.changeDestBtn}
+                    onPress={() => {
+                      onChangeDestination(selectedPlace);
+                      setSelectedPlace(null);
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
+                  </Pressable>
+                ) : null}
+                {onAddWaypoint ? (
+                  <Pressable
+                    style={styles.addStopBtn}
+                    onPress={() => {
+                      onAddWaypoint(selectedPlace);
+                      setSelectedPlace(null);
+                    }}
+                    accessibilityRole="button"
+                  >
+                    <Text style={styles.addStopBtnText}>Añadir parada</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+            </View>
+          ) : null}
+
+          {isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+            <View
+              style={[styles.optionsCard, styles.optionsCardLandscape]}
+              accessibilityRole="menu"
+            >
+              <View style={styles.optionsCardHeader}>
+                <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
+                <Pressable
+                  style={styles.dismissCardBtn}
+                  onPress={() => setShowRouteOptions(false)}
+                  hitSlop={8}
+                  accessibilityRole="button"
+                  accessibilityLabel="Cerrar opciones de ruta"
+                >
+                  <Text style={styles.dismissCardText}>✕</Text>
+                </Pressable>
+              </View>
+              {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
+                <Pressable
+                  key={key}
+                  style={[
+                    styles.optionToggleRow,
+                    routeOptions[key] && styles.optionToggleRowActive,
+                    isCalculatingRoute && styles.optionToggleRowDisabled,
+                  ]}
+                  onPress={() => onToggleExclusion(key)}
+                  disabled={isCalculatingRoute}
+                  accessibilityRole="switch"
+                  accessibilityState={{
+                    checked: routeOptions[key],
+                    disabled: isCalculatingRoute,
+                  }}
+                  accessibilityLabel={EXCLUSION_LABELS[key]}
+                >
+                  <Text style={styles.optionToggleLabel}>
+                    {EXCLUSION_LABELS[key]}
+                  </Text>
+                  <View
+                    style={[
+                      styles.optionPill,
+                      routeOptions[key]
+                        ? styles.optionPillOn
+                        : styles.optionPillOff,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.optionPillText,
+                        routeOptions[key]
+                          ? styles.optionPillTextOn
+                          : styles.optionPillTextOff,
+                      ]}
+                    >
+                      {routeOptions[key] ? "Evitar" : "Permitir"}
+                    </Text>
+                  </View>
+                </Pressable>
+              ))}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -1397,6 +1539,10 @@ const styles = StyleSheet.create({
   searchWrapper: {
     flex: 1,
   },
+  searchWrapperLandscape: {
+    flex: 0,
+    width: "33.33%",
+  },
   spacer: {
     flex: 1,
   },
@@ -1408,15 +1554,12 @@ const styles = StyleSheet.create({
   backButton: {
     backgroundColor: "rgba(15, 23, 42, 0.88)",
     borderRadius: 12,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
+    width: 42,
+    height: 42,
+    alignItems: "center",
+    justifyContent: "center",
     borderWidth: 1,
     borderColor: "rgba(148, 163, 184, 0.35)",
-  },
-  backButtonText: {
-    color: "#F8FAFC",
-    fontSize: 13,
-    fontWeight: "700",
   },
   connectionDot: {
     width: 10,
@@ -1440,6 +1583,27 @@ const styles = StyleSheet.create({
   },
   bottomOverlayLandscape: {
     bottom: 12,
+  },
+  landscapeCardOverlay: {
+    position: "absolute",
+    top: 64,
+    left: 12,
+    right: 12,
+    alignItems: "center",
+    gap: 8,
+    zIndex: 30,
+  },
+  placeCardLandscape: {
+    width: "100%",
+    maxWidth: 420,
+    padding: 10,
+    gap: 8,
+  },
+  optionsCardLandscape: {
+    width: "100%",
+    maxWidth: 380,
+    padding: 10,
+    gap: 6,
   },
   bottomHudRow: {
     flexDirection: "row",

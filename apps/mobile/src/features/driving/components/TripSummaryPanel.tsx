@@ -132,8 +132,11 @@ const styles = StyleSheet.create({
     elevation: 8,
   },
   panelCompact: {
-    maxWidth: 420,
+    width: "33.33%",
+    alignSelf: "flex-start",
+    paddingHorizontal: 10,
     paddingVertical: 8,
+    gap: 8,
   },
   infoColumn: {
     flex: 1,

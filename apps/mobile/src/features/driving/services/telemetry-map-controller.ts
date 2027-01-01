@@ -543,6 +543,7 @@ export class TelemetryMapController {
       })),
       thresholdKm: this.laggingThresholdKm,
       thresholdMin: this.laggingThresholdMin,
+      selfMemberId: this.selfMemberId,
     });
     this.onLaggingAlertChange?.(lagging);
 

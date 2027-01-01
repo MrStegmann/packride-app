@@ -26,6 +26,7 @@ export interface GroupLobbyScreenProps {
   useGroupStore: UseBoundStore<StoreApi<GroupStoreState>>;
   onBack: () => void;
   onOpenMap: (groupId: string) => void;
+  leaderTripNotice?: string | null;
 }
 
 /**
@@ -46,6 +47,7 @@ export function GroupLobbyScreen({
   useGroupStore,
   onBack,
   onOpenMap,
+  leaderTripNotice = null,
 }: GroupLobbyScreenProps) {
   const activeGroup = useGroupStore((s) => s.activeGroup);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
@@ -240,6 +242,17 @@ export function GroupLobbyScreen({
           <Text style={styles.rulesLink}>Reglas</Text>
         </Pressable>
       </View>
+
+      {leaderTripNotice ? (
+        <View style={styles.tripStartedBanner} accessibilityRole="alert">
+          <View style={styles.tripStartedTextWrap}>
+            <Text style={styles.tripStartedTitle}>{leaderTripNotice}</Text>
+            <Text style={styles.tripStartedSubtitle}>
+              Pulsa Abrir Mapa cuando estés listo
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       {isDriving ? (
         <View style={styles.drivingBanner}>
@@ -573,6 +586,31 @@ const styles = StyleSheet.create({
     padding: 10,
     borderRadius: 8,
     marginBottom: 10,
+  },
+  tripStartedBanner: {
+    backgroundColor: "#dbeafe",
+    borderWidth: 1,
+    borderColor: "#93c5fd",
+    padding: 12,
+    borderRadius: 10,
+    marginBottom: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  tripStartedTextWrap: {
+    flex: 1,
+  },
+  tripStartedTitle: {
+    color: "#1e3a8a",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  tripStartedSubtitle: {
+    color: "#1d4ed8",
+    fontSize: 12,
+    marginTop: 2,
   },
   drivingBannerText: {
     color: "#92400e",

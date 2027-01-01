@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
-import { Alert, StyleSheet, View } from "react-native";
+import { Alert, StyleSheet, Text, View } from "react-native";
 import { decodePolyline6, type LatLng } from "@packride/geo-core";
 import { parseGroupInviteUrl, type OutboxEventDTO } from "@packride/shared-types";
 import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
@@ -189,10 +189,18 @@ type Screen =
   | { name: "map"; groupId: string; userMarkerColor: string | null }
   | { name: "driving"; groupId: string };
 
+const TRIP_NOTICE_DURATION_MS = 6000;
+
 export default function App() {
   const [screen, setScreen] = useState<Screen>({ name: "home" });
   const [isOnline, setIsOnline] = useState(true);
   const [isJoiningInvite, setIsJoiningInvite] = useState(false);
+  const [tripNotice, setTripNotice] = useState<{
+    groupId: string;
+    message: string;
+  } | null>(null);
+  const notifiedTripGroupIdsRef = useRef<Set<string>>(new Set());
+  const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const authStatus = useAuthStore((s) => s.status);
   const currentUserId = useAuthStore((s) => s.userId);
@@ -201,7 +209,9 @@ export default function App() {
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
   const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const activeGroup = useGroupStore((s) => s.activeGroup);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const membersByGroupId = useGroupStore((s) => s.membersByGroupId);
   const groups = useGroupStore((s) => s.groups);
   const activeRoutePolyline = useRouteStore((s) => s.polyline);
   const activeRouteOrigin = useRouteStore((s) => s.origin);
@@ -215,8 +225,23 @@ export default function App() {
   const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const activeTripMembers = activeDrivingGroupId
+    ? (membersByGroupId[activeDrivingGroupId] ?? lobbyMembers)
+    : lobbyMembers;
   const selfMemberId =
-    lobbyMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
+    activeTripMembers.find((m) => m.user_id === currentUserId)?.id ?? null;
+
+  const activeLobbyGroupId = screen.name === "lobby" ? screen.groupId : null;
+  const activeLobbyGroupStatus = activeLobbyGroupId
+    ? activeGroup?.id === activeLobbyGroupId
+      ? activeGroup.status
+      : (groups.find((g) => g.id === activeLobbyGroupId)?.status ?? null)
+    : null;
+  const activeLobbyGroupLeaderId = activeLobbyGroupId
+    ? activeGroup?.id === activeLobbyGroupId
+      ? activeGroup.leader_id
+      : (groups.find((g) => g.id === activeLobbyGroupId)?.leader_id ?? null)
+    : null;
 
   const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
   const activeMapGroupLeaderId = useGroupStore((s) =>
@@ -225,6 +250,71 @@ export default function App() {
       : null,
   );
   const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
+
+  const clearTripNoticeTimer = useCallback(() => {
+    if (tripNoticeTimerRef.current) {
+      clearTimeout(tripNoticeTimerRef.current);
+      tripNoticeTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissTripNotice = useCallback(() => {
+    clearTripNoticeTimer();
+    setTripNotice(null);
+  }, [clearTripNoticeTimer]);
+
+  const showTripNoticeOnce = useCallback(
+    (groupId: string, leaderId: string | null) => {
+      // Only show to non-leader group members, once per active trip, never auto-opening the map.
+      if (!leaderId || !currentUserId || leaderId === currentUserId) {
+        return;
+      }
+      if (notifiedTripGroupIdsRef.current.has(groupId)) {
+        return;
+      }
+      notifiedTripGroupIdsRef.current.add(groupId);
+      setTripNotice({
+        groupId,
+        message: "El líder ha iniciado el viaje",
+      });
+      clearTripNoticeTimer();
+      tripNoticeTimerRef.current = setTimeout(() => {
+        tripNoticeTimerRef.current = null;
+        setTripNotice((prev) => (prev?.groupId === groupId ? null : prev));
+      }, TRIP_NOTICE_DURATION_MS);
+    },
+    [currentUserId, clearTripNoticeTimer],
+  );
+
+  useEffect(() => {
+    return () => {
+      clearTripNoticeTimer();
+    };
+  }, [clearTripNoticeTimer]);
+
+  const enterDrivingMode = useCallback(
+    (groupId: string, routeId?: string | null) => {
+      notifiedTripGroupIdsRef.current.add(groupId);
+      dismissTripNotice();
+      const routeStore = useRouteStore.getState();
+      const drivingStore = useDrivingStore.getState();
+      const resolvedRouteId =
+        routeId ??
+        (routeStore.groupId === groupId ? routeStore.routeId : null);
+
+      if (!drivingStore.isTripActive || drivingStore.activeGroupId !== groupId) {
+        drivingStore.startTrip({
+          groupId,
+          routeId: resolvedRouteId,
+          totalDistanceM:
+            routeStore.groupId === groupId ? routeStore.distanceM : null,
+        });
+      }
+      void useGroupStore.getState().loadGroupMembers(groupId);
+      setScreen({ name: "driving", groupId });
+    },
+    [dismissTripNotice],
+  );
 
   // Keep member directory & route polyline synchronized with the imperative telemetry controller
   // and dynamic GPS route rerouter.
@@ -254,14 +344,14 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    const selfMember = lobbyMembers.find((m) => m.user_id === currentUserId);
+    const selfMember = activeTripMembers.find((m) => m.user_id === currentUserId);
     if (selfMember?.id) {
       telemetryMapController.setSelfMemberId(selfMember.id);
     } else if (!isTripActive) {
       telemetryMapController.setSelfMemberId(null);
     }
     telemetryMapController.setMemberDirectory(
-      lobbyMembers.map((m) => ({
+      activeTripMembers.map((m) => ({
         memberId: m.id,
         displayName: m.display_name,
         role: m.role,
@@ -270,15 +360,96 @@ export default function App() {
         markerColor: m.marker_color,
       })),
     );
-    const activeGroup = groups.find((g) => g.id === activeDrivingGroupId);
-    if (activeGroup?.settings) {
+    const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
+    if (activeGroupRow?.settings) {
       telemetryMapController.setGroupSettings({
-        peerOpacity: activeGroup.settings.peer_marker_opacity,
-        laggingThresholdKm: activeGroup.settings.lagging_threshold_km,
-        laggingThresholdMin: activeGroup.settings.lagging_threshold_min,
+        peerOpacity: activeGroupRow.settings.peer_marker_opacity,
+        laggingThresholdKm: activeGroupRow.settings.lagging_threshold_km,
+        laggingThresholdMin: activeGroupRow.settings.lagging_threshold_min,
       });
     }
-  }, [lobbyMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
+  }, [activeTripMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
+
+  // Keep member directory hydrated while driving (even after leaving Lobby or on cold start).
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      return;
+    }
+    void useGroupStore.getState().loadGroupMembers(activeDrivingGroupId);
+  }, [isTripActive, activeDrivingGroupId]);
+
+  // Notify non-leader members once when the leader starts the trip while viewing the planning map.
+  // NEVER auto-open the driving map; users stay on their current screen until they choose to enter.
+  useEffect(() => {
+    if (!activeMapGroupId || !isSessionReady || !isSupabaseConfigured()) {
+      return;
+    }
+    const sub = groupRealtimeManager.subscribe(activeMapGroupId, {
+      onGroupChange: () => {
+        void useGroupStore
+          .getState()
+          .loadGroups(isOnline)
+          .then(() => {
+            const updatedGroup = useGroupStore
+              .getState()
+              .groups.find((g) => g.id === activeMapGroupId);
+            if (updatedGroup?.status === "driving") {
+              const routeStore = useRouteStore.getState();
+              routeStore.setContext(activeMapGroupId, currentUserId);
+              void routeStore.loadActiveRoute(activeMapGroupId);
+              showTripNoticeOnce(activeMapGroupId, updatedGroup.leader_id);
+            } else {
+              notifiedTripGroupIdsRef.current.delete(activeMapGroupId);
+              setTripNotice((prev) =>
+                prev?.groupId === activeMapGroupId ? null : prev,
+              );
+            }
+          });
+      },
+      onMemberChange: () => {
+        void useGroupStore.getState().loadGroupMembers(activeMapGroupId);
+      },
+    });
+
+    return () => {
+      sub.unsubscribe();
+    };
+  }, [activeMapGroupId, isSessionReady, isOnline, currentUserId, showTripNoticeOnce]);
+
+  // Show a one-time temporary notice in the Lobby when the leader starts the trip.
+  // Only shown to non-leader devices; NEVER auto-opens the map or driving mode.
+  useEffect(() => {
+    if (!activeLobbyGroupId) {
+      return;
+    }
+
+    if (activeLobbyGroupStatus !== "driving") {
+      notifiedTripGroupIdsRef.current.delete(activeLobbyGroupId);
+      setTripNotice((prev) => {
+        if (prev?.groupId === activeLobbyGroupId) {
+          clearTripNoticeTimer();
+          return null;
+        }
+        return prev;
+      });
+      return;
+    }
+
+    const drivingStore = useDrivingStore.getState();
+    if (drivingStore.isTripActive && drivingStore.activeGroupId === activeLobbyGroupId) {
+      // User already entered driving mode and returned to Lobby (FR-015): do not notify again.
+      notifiedTripGroupIdsRef.current.add(activeLobbyGroupId);
+      return;
+    }
+
+    showTripNoticeOnce(activeLobbyGroupId, activeLobbyGroupLeaderId);
+  }, [
+    activeLobbyGroupId,
+    activeLobbyGroupStatus,
+    activeLobbyGroupLeaderId,
+    clearTripNoticeTimer,
+    showTripNoticeOnce,
+  ]);
 
   // Hydrate active route & subscribe to updates when entering driving mode directly (e.g. after restart).
   useEffect(() => {
@@ -540,6 +711,9 @@ export default function App() {
         groupId={screen.groupId}
         currentUserId={currentUserId}
         useGroupStore={useGroupStore}
+        leaderTripNotice={
+          tripNotice?.groupId === screen.groupId ? tripNotice.message : null
+        }
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
           const drivingStore = useDrivingStore.getState();
@@ -552,21 +726,14 @@ export default function App() {
               !routeStore.isEnding);
 
           if (isGroupDriving) {
-            if (!drivingStore.isTripActive || drivingStore.activeGroupId !== groupId) {
-              drivingStore.startTrip({
-                groupId,
-                routeId: routeStore.groupId === groupId ? routeStore.routeId : null,
-                totalDistanceM:
-                  routeStore.groupId === groupId ? routeStore.distanceM : null,
-              });
-            }
-            setScreen({ name: "driving", groupId });
+            enterDrivingMode(groupId);
             return;
           }
 
-          const member = useGroupStore
-            .getState()
-            .lobbyMembers.find((m) => m.user_id === currentUserId);
+          const groupState = useGroupStore.getState();
+          const member = (
+            groupState.membersByGroupId[groupId] ?? groupState.lobbyMembers
+          ).find((m) => m.user_id === currentUserId);
           setScreen({
             name: "map",
             groupId,
@@ -589,14 +756,11 @@ export default function App() {
         proxyClient={routeProxyClient}
         onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
         onTripStarted={(routeId) => {
-          useDrivingStore.getState().startTrip({
-            groupId: screen.groupId,
-            routeId: routeId ?? activeRouteId,
-            totalDistanceM: useRouteStore.getState().distanceM,
-          });
-          setScreen({ name: "driving", groupId: screen.groupId });
+          enterDrivingMode(screen.groupId, routeId ?? activeRouteId);
         }}
         onEndTrip={() => {
+          notifiedTripGroupIdsRef.current.delete(screen.groupId);
+          dismissTripNotice();
           void useRouteStore.getState().endTrip().finally(() => {
             void useGroupStore.getState().loadGroups(isOnline);
           });
@@ -706,9 +870,13 @@ export default function App() {
           setScreen({ name: "lobby", groupId: screen.groupId });
         }}
         onEndTrip={() => {
-          const member = useGroupStore
-            .getState()
-            .lobbyMembers.find((m) => m.user_id === currentUserId);
+          notifiedTripGroupIdsRef.current.delete(screen.groupId);
+          dismissTripNotice();
+          const groupState = useGroupStore.getState();
+          const member = (
+            groupState.membersByGroupId[screen.groupId] ??
+            groupState.lobbyMembers
+          ).find((m) => m.user_id === currentUserId);
           void useRouteStore.getState().endTrip().finally(() => {
             void useGroupStore.getState().loadGroups(isOnline);
           });
@@ -726,6 +894,17 @@ export default function App() {
   return (
     <View style={styles.root}>
       {content}
+
+      {screen.name === "map" && tripNotice?.groupId === screen.groupId ? (
+        <View style={styles.floatingTripNotice} accessibilityRole="alert">
+          <View style={styles.floatingTripNoticeTextWrap}>
+            <Text style={styles.floatingTripNoticeTitle}>{tripNotice.message}</Text>
+            <Text style={styles.floatingTripNoticeSubtitle}>
+              Pulsa Abrir Mapa cuando estés listo
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       <JoinConfirmationModal
         visible={Boolean(invitationPreview)}
@@ -747,5 +926,35 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  floatingTripNotice: {
+    position: "absolute",
+    top: 56,
+    left: 16,
+    right: 16,
+    backgroundColor: "#dbeafe",
+    borderWidth: 1,
+    borderColor: "#93c5fd",
+    padding: 12,
+    borderRadius: 10,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+    zIndex: 50,
+    elevation: 6,
+  },
+  floatingTripNoticeTextWrap: {
+    flex: 1,
+  },
+  floatingTripNoticeTitle: {
+    color: "#1e3a8a",
+    fontSize: 14,
+    fontWeight: "700",
+  },
+  floatingTripNoticeSubtitle: {
+    color: "#1d4ed8",
+    fontSize: 12,
+    marginTop: 2,
   },
 });

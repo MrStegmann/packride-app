@@ -1,4 +1,5 @@
 import { GroupRouteDTOSchema, type GroupRouteDTO } from "@packride/shared-types";
+import { safeLogger } from "../../../shared/safe-logger.ts";
 import { getSupabaseClient } from "../../auth/services/supabase-client.ts";
 
 export interface GroupRouteRealtimeSubscription {
@@ -9,6 +10,7 @@ export interface GroupRouteRealtimeManager {
   subscribe(
     groupId: string,
     onRouteChange: (route: GroupRouteDTO) => void,
+    onNeedsRefresh?: () => void,
   ): GroupRouteRealtimeSubscription;
 }
 
@@ -18,7 +20,7 @@ export interface GroupRouteRealtimeManager {
  */
 export function createSupabaseGroupRouteRealtimeManager(): GroupRouteRealtimeManager {
   return {
-    subscribe(groupId, onRouteChange) {
+    subscribe(groupId, onRouteChange, onNeedsRefresh) {
       const client = getSupabaseClient();
       const channelName = `group:${groupId}:routes`;
 
@@ -34,15 +36,25 @@ export function createSupabaseGroupRouteRealtimeManager(): GroupRouteRealtimeMan
           },
           (payload) => {
             if (!payload.new || typeof payload.new !== "object") {
+              onNeedsRefresh?.();
               return;
             }
             const parsed = GroupRouteDTOSchema.safeParse(payload.new);
             if (parsed.success) {
               onRouteChange(parsed.data);
+            } else {
+              safeLogger.warn("group_route_realtime_invalid_payload", {
+                group_id: groupId,
+              });
+              onNeedsRefresh?.();
             }
           },
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED") {
+            onNeedsRefresh?.();
+          }
+        });
 
       return {
         unsubscribe() {

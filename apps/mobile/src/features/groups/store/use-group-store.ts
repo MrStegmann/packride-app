@@ -29,6 +29,7 @@ export interface GroupStoreState {
   activeGroupId: string | null;
   activeGroup: GroupDTO | null;
   lobbyMembers: GroupLobbyMemberDTO[];
+  membersByGroupId: Record<string, GroupLobbyMemberDTO[]>;
   isLoadingLobby: boolean;
   isMutatingRole: boolean;
   invitationPreview: GroupInvitationPreviewDTO | null;
@@ -37,6 +38,7 @@ export interface GroupStoreState {
   lastError: NormalizedGroupError | null;
 
   loadGroups(isOnline: boolean): Promise<void>;
+  loadGroupMembers(groupId: string): Promise<GroupLobbyMemberDTO[]>;
   createGroup(input: {
     name: string;
     leaderDisplayName: string;
@@ -116,6 +118,7 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
     activeGroupId: null,
     activeGroup: null,
     lobbyMembers: [],
+    membersByGroupId: {},
     isLoadingLobby: false,
     isMutatingRole: false,
     invitationPreview: null,
@@ -187,13 +190,17 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
           ...get().groups.filter((g) => g.id !== groupWithDefaults.id),
         ];
 
-        set({
+        set((state) => ({
           groups: nextGroups,
           activeGroupId: groupWithDefaults.id,
           activeGroup: groupWithDefaults,
           lobbyMembers: [memberLobby],
+          membersByGroupId: {
+            ...state.membersByGroupId,
+            [groupWithDefaults.id]: [memberLobby],
+          },
           isCreatingGroup: false,
-        });
+        }));
 
         return groupWithDefaults;
       } catch (error) {
@@ -202,6 +209,45 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
           lastError: toNormalizedError(error),
         });
         return null;
+      }
+    },
+
+    async loadGroupMembers(groupId: string) {
+      let fallbackMembers = get().membersByGroupId[groupId] ?? [];
+      if (fallbackMembers.length === 0) {
+        try {
+          const cachedMembers = await deps.localRepo.listCachedLobbyMembers(groupId);
+          if (cachedMembers.length > 0) {
+            fallbackMembers = cachedMembers;
+            set((state) => ({
+              membersByGroupId: {
+                ...state.membersByGroupId,
+                [groupId]: cachedMembers,
+              },
+            }));
+          }
+        } catch {
+          // Ignore cache read errors and continue with remote fetch.
+        }
+      }
+
+      try {
+        const members = await deps.groupService.getLobbyMembers(groupId);
+        const currentGroup = get().groups.find((g) => g.id === groupId) ?? null;
+        if (currentGroup) {
+          await deps.localRepo.replaceGroupSnapshot(currentGroup, members);
+        }
+        set((state) => ({
+          membersByGroupId: {
+            ...state.membersByGroupId,
+            [groupId]: members,
+          },
+          lobbyMembers:
+            state.activeGroupId === groupId ? members : state.lobbyMembers,
+        }));
+        return members;
+      } catch {
+        return fallbackMembers;
       }
     },
 
@@ -220,7 +266,13 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
       try {
         const cachedMembers = await deps.localRepo.listCachedLobbyMembers(groupId);
         if (cachedMembers.length > 0) {
-          set({ lobbyMembers: cachedMembers });
+          set((state) => ({
+            lobbyMembers: cachedMembers,
+            membersByGroupId: {
+              ...state.membersByGroupId,
+              [groupId]: cachedMembers,
+            },
+          }));
         }
       } catch {
         // Ignore cache read error and continue with network refresh.
@@ -264,15 +316,26 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
         }
 
         if (get().activeGroupId === groupId) {
-          set({
+          set((state) => ({
             groups,
             activeGroup: currentGroup,
             lobbyMembers: members,
+            membersByGroupId: {
+              ...state.membersByGroupId,
+              [groupId]: members,
+            },
             isLoadingLobby: false,
             isOffline: false,
-          });
+          }));
         } else {
-          set({ groups, isOffline: false });
+          set((state) => ({
+            groups,
+            membersByGroupId: {
+              ...state.membersByGroupId,
+              [groupId]: members,
+            },
+            isOffline: false,
+          }));
         }
       } catch (error) {
         set({
@@ -316,9 +379,19 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
           initial_fuel_pct: null,
         };
         await deps.localRepo.upsertCachedLobbyMember(lobbyMember);
-        set((state) => ({
-          lobbyMembers: [...state.lobbyMembers, lobbyMember],
-        }));
+        set((state) => {
+          const nextMembers = [...state.lobbyMembers, lobbyMember];
+          return {
+            lobbyMembers: nextMembers,
+            membersByGroupId: {
+              ...state.membersByGroupId,
+              [groupId]: [
+                ...(state.membersByGroupId[groupId] ?? state.lobbyMembers),
+                lobbyMember,
+              ],
+            },
+          };
+        });
         return true;
       } catch (error) {
         set({ lastError: toNormalizedError(error) });
@@ -336,6 +409,14 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
             state.activeGroupId === groupId
               ? state.lobbyMembers.filter((m) => m.id !== memberId)
               : state.lobbyMembers,
+          membersByGroupId: state.membersByGroupId[groupId]
+            ? {
+                ...state.membersByGroupId,
+                [groupId]: state.membersByGroupId[groupId]!.filter(
+                  (m) => m.id !== memberId,
+                ),
+              }
+            : state.membersByGroupId,
         }));
         return true;
       } catch (error) {
@@ -446,13 +527,18 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
         const res = await deps.groupService.leaveGroup(groupId);
         unsubscribeActive();
         await deps.localRepo.removeCachedGroup(groupId);
-        set((state) => ({
-          groups: state.groups.filter((g) => g.id !== groupId),
-          activeGroupId: state.activeGroupId === groupId ? null : state.activeGroupId,
-          activeGroup: state.activeGroupId === groupId ? null : state.activeGroup,
-          lobbyMembers: state.activeGroupId === groupId ? [] : state.lobbyMembers,
-          isMutatingRole: false,
-        }));
+        set((state) => {
+          const nextMembersByGroup = { ...state.membersByGroupId };
+          delete nextMembersByGroup[groupId];
+          return {
+            groups: state.groups.filter((g) => g.id !== groupId),
+            activeGroupId: state.activeGroupId === groupId ? null : state.activeGroupId,
+            activeGroup: state.activeGroupId === groupId ? null : state.activeGroup,
+            lobbyMembers: state.activeGroupId === groupId ? [] : state.lobbyMembers,
+            membersByGroupId: nextMembersByGroup,
+            isMutatingRole: false,
+          };
+        });
         return { archived: res.archived, left: true };
       } catch (error) {
         set({ isMutatingRole: false, lastError: toNormalizedError(error) });

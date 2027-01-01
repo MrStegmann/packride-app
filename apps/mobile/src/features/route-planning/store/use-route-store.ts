@@ -171,9 +171,15 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
       if (!deps.realtimeManager) {
         return () => undefined;
       }
-      const sub = deps.realtimeManager.subscribe(groupId, (route) => {
-        get().applySyncedRoute(route);
-      });
+      const sub = deps.realtimeManager.subscribe(
+        groupId,
+        (route) => {
+          get().applySyncedRoute(route);
+        },
+        () => {
+          void get().loadActiveRoute(groupId);
+        },
+      );
       return () => sub.unsubscribe();
     },
 

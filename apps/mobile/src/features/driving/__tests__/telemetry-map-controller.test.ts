@@ -196,4 +196,51 @@ describe("TelemetryMapController", () => {
     expect(done.self.features[0]!.geometry.coordinates[1]).toBeCloseTo(36.5055, 6);
     expect(controller.getTrack(SELF_ID)?.recoveryTransition).toBeNull();
   });
+
+  it("excludes selfMemberId from stopped lagging alerts", () => {
+    let lastAlert: unknown = undefined;
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      laggingThresholdMin: 1,
+      routePolyline: route,
+      onLaggingAlertChange: (alert) => {
+        lastAlert = alert;
+      },
+      scheduleFrame: (cb) => cb(),
+    });
+
+    controller.setMemberDirectory([
+      {
+        memberId: SELF_ID,
+        displayName: "Fran",
+        role: "member",
+        isCopilot: false,
+        isHiddenOnMap: false,
+        markerColor: "#1E88E5",
+      },
+      {
+        memberId: PEER_ID,
+        displayName: "Ana",
+        role: "member",
+        isCopilot: false,
+        isHiddenOnMap: false,
+        markerColor: "#43A047",
+      },
+    ]);
+
+    // Fran (self) stopped for 2 minutes
+    controller.ingestFrame(makeFrame({ member_id: SELF_ID, seq: 1, speed_kmh: 0 }), 0);
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 1, speed_kmh: 60 }), 0);
+    controller.tick(120_000);
+    expect(lastAlert).toBeNull();
+
+    // Ana (peer) stopped for 2 minutes -> Fran sees Ana's alert
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 2, speed_kmh: 0 }), 120_000);
+    controller.tick(240_000);
+    expect(lastAlert).toMatchObject({
+      memberId: PEER_ID,
+      displayName: "Ana",
+      reason: "stopped",
+    });
+  });
 });
