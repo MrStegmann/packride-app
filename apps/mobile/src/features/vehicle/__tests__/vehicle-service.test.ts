@@ -41,6 +41,14 @@ function createFakeRepo() {
     async replaceVehicles(next: VehicleProfileDTO[]) {
       vehicles = [...next];
     },
+    async upsertVehicle(vehicle: VehicleProfileDTO) {
+      const idx = vehicles.findIndex((v) => v.id === vehicle.id);
+      if (idx >= 0) {
+        vehicles[idx] = vehicle;
+      } else {
+        vehicles.push(vehicle);
+      }
+    },
     async deleteVehicle(id: string) {
       vehicles = vehicles.filter((v) => v.id !== id);
     },
@@ -278,5 +286,74 @@ describe("VehicleService", () => {
       operation: "delete",
       updated_at: "2027-01-01T12:00:00.000Z",
     });
+  });
+
+  it("supports adding, updating, activating, and deleting multiple saved vehicles without initial_fuel_pct", async () => {
+    const fake = createFakeRepo();
+    const service = makeService(fake.repo);
+
+    const first = await service.addVehicle(
+      {
+        model_name: "Yamaha MT-07",
+        fuel_type: "gasolina_95",
+        tank_capacity_l: 14,
+        avg_consumption_l_100km: 4.2,
+      },
+      {
+        ownerId: OWNER_ID,
+        isRegistered: true,
+        selectedCatalogEntry: CATALOG_ENTRY,
+      },
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+    expect(first.vehicle.is_active).toBe(true);
+    expect(first.vehicle.initial_fuel_pct).toBe(100);
+    expect(first.vehicle.source).toBe("catalog");
+
+    const second = await service.addVehicle(
+      {
+        model_name: "Honda CB500X",
+        fuel_type: "gasolina_95",
+        tank_capacity_l: 17.7,
+        avg_consumption_l_100km: 3.6,
+      },
+      { ownerId: OWNER_ID, isRegistered: true, selectedCatalogEntry: null },
+    );
+    expect(second.ok).toBe(true);
+    if (!second.ok) return;
+    expect(second.vehicle.is_active).toBe(false);
+    expect(second.vehicle.source).toBe("manual");
+    expect(fake.getVehicles()).toHaveLength(2);
+
+    const updated = await service.updateVehicle(
+      second.vehicle.id,
+      {
+        model_name: "Honda NX500",
+        fuel_type: "gasolina_95",
+        tank_capacity_l: 17.5,
+        avg_consumption_l_100km: 3.5,
+      },
+      { ownerId: OWNER_ID, isRegistered: true, selectedCatalogEntry: null },
+    );
+    expect(updated.ok).toBe(true);
+    if (!updated.ok) return;
+    expect(updated.vehicle.model_name).toBe("Honda NX500");
+    expect(updated.vehicle.is_active).toBe(false);
+
+    const activated = await service.setActiveVehicle(second.vehicle.id, {
+      ownerId: OWNER_ID,
+      isRegistered: true,
+    });
+    expect(activated?.id).toBe(second.vehicle.id);
+    expect(activated?.is_active).toBe(true);
+    expect(fake.getVehicles().filter((v) => v.is_active)).toHaveLength(1);
+
+    await service.deleteVehicle(first.vehicle.id, {
+      ownerId: OWNER_ID,
+      isRegistered: true,
+    });
+    expect(fake.getVehicles()).toHaveLength(1);
+    expect(fake.getVehicles()[0]?.id).toBe(second.vehicle.id);
   });
 });

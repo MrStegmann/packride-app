@@ -26,8 +26,9 @@ export interface AccountSettingsScreenProps {
   useAuthStore: UseBoundStore<StoreApi<AuthStoreState>>;
   onBack?: () => void;
   onOpenVehicleSettings?: () => void;
+  onOpenPreferencesSettings?: () => void;
   vehicleSettingsLocked?: boolean;
-  vehicleSummaryLabel?: string;
+  preferencesSettingsLocked?: boolean;
 }
 
 /**
@@ -42,8 +43,9 @@ export function AccountSettingsScreen({
   useAuthStore,
   onBack,
   onOpenVehicleSettings,
+  onOpenPreferencesSettings,
   vehicleSettingsLocked = false,
-  vehicleSummaryLabel = "No configurado",
+  preferencesSettingsLocked = vehicleSettingsLocked,
 }: AccountSettingsScreenProps) {
   const status = useAuthStore((s) => s.status);
   const isAnonymous = useAuthStore((s) => s.isAnonymous);
@@ -149,31 +151,11 @@ export function AccountSettingsScreen({
         </Pressable>
       ) : null}
 
-      <Text style={styles.title}>Cuenta y ajustes</Text>
+      <Text style={styles.title}>Perfil</Text>
       <Text style={styles.meta}>
         Estado: {status}
         {!isAnonymous && emailInState ? ` · ${emailInState}` : ""}
       </Text>
-
-      {onOpenVehicleSettings ? (
-        <Pressable
-          onPress={onOpenVehicleSettings}
-          disabled={vehicleSettingsLocked}
-          accessibilityRole="button"
-          accessibilityState={{ disabled: vehicleSettingsLocked }}
-          style={[
-            styles.button,
-            styles.secondary,
-            vehicleSettingsLocked && { opacity: 0.5 },
-          ]}
-        >
-          <Text style={styles.secondaryText}>
-            {vehicleSettingsLocked
-              ? "Vehículo y preferencias (bloqueado en marcha)"
-              : `Vehículo y preferencias · ${vehicleSummaryLabel}`}
-          </Text>
-        </Pressable>
-      ) : null}
 
       {isSyncPaused ? (
         <View style={styles.warningBanner}>
@@ -198,9 +180,12 @@ export function AccountSettingsScreen({
         </View>
       ) : null}
 
+      <View style={styles.divider} />
+
+      {/* 1. Iniciar sesión / registrarse */}
       {isAnonymous ? (
         <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Respaldo opcional en la nube</Text>
+          <Text style={styles.sectionTitle}>Iniciar sesión / Registrarse</Text>
           <TextInput
             style={styles.input}
             placeholder="Correo electrónico"
@@ -234,6 +219,10 @@ export function AccountSettingsScreen({
         </View>
       ) : (
         <View style={styles.section}>
+          <Text style={styles.sectionTitle}>Iniciar sesión / Registrarse</Text>
+          <Text style={styles.meta}>
+            Sesión iniciada{emailInState ? ` como ${emailInState}` : ""}.
+          </Text>
           <Pressable
             style={[styles.button, styles.secondary]}
             onPress={() => void signOut()}
@@ -243,6 +232,63 @@ export function AccountSettingsScreen({
         </View>
       )}
 
+      {/* 2. Vehículos */}
+      {onOpenVehicleSettings ? (
+        <>
+          <View style={styles.divider} />
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Vehículos</Text>
+            <Pressable
+              onPress={onOpenVehicleSettings}
+              disabled={vehicleSettingsLocked}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: vehicleSettingsLocked }}
+              style={[
+                styles.button,
+                styles.secondary,
+                vehicleSettingsLocked && { opacity: 0.5 },
+              ]}
+            >
+              <Text style={styles.secondaryText}>
+                {vehicleSettingsLocked
+                  ? "Vehículos (bloqueado en marcha)"
+                  : "Gestionar vehículos"}
+              </Text>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+
+      {/* 3. Preferencias */}
+      {onOpenPreferencesSettings ? (
+        <>
+          <View style={styles.divider} />
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>Preferencias</Text>
+            <Pressable
+              onPress={onOpenPreferencesSettings}
+              disabled={preferencesSettingsLocked}
+              accessibilityRole="button"
+              accessibilityState={{ disabled: preferencesSettingsLocked }}
+              style={[
+                styles.button,
+                styles.secondary,
+                preferencesSettingsLocked && { opacity: 0.5 },
+              ]}
+            >
+              <Text style={styles.secondaryText}>
+                {preferencesSettingsLocked
+                  ? "Preferencias (bloqueado en marcha)"
+                  : "Preferencias personales"}
+              </Text>
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+
+      <View style={styles.divider} />
+
+      {/* 4. Privacidad y datos */}
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Privacidad y datos</Text>
         {!deleteDialogOpen ? (
@@ -254,7 +300,7 @@ export function AccountSettingsScreen({
               setDeleteDialogOpen(true);
             }}
           >
-            <Text style={styles.dangerText}>Eliminar mi cuenta y datos</Text>
+            <Text style={styles.dangerText}>Eliminar datos</Text>
           </Pressable>
         ) : (
           <View style={styles.confirmBox}>
@@ -362,11 +408,15 @@ const styles = StyleSheet.create({
   },
   section: {
     gap: 10,
-    marginTop: 8,
+  },
+  divider: {
+    height: 1,
+    backgroundColor: "#e5e7eb",
+    marginVertical: 4,
   },
   sectionTitle: {
     fontSize: 16,
-    fontWeight: "600",
+    fontWeight: "700",
     color: "#111827",
   },
   input: {

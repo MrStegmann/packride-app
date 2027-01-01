@@ -27,12 +27,30 @@ export interface VehicleStoreOptions {
 }
 
 export interface VehicleStoreState {
+  vehicles: VehicleProfileDTO[];
   activeVehicle: VehicleProfileDTO | null;
   preferences: UserPreferences;
   isLoading: boolean;
   lastError: string | null;
 
   loadVehicle(): Promise<void>;
+  addVehicle(
+    draft: VehicleDraftInput,
+    context: VehicleWriteContext,
+  ): Promise<SaveVehicleResult>;
+  updateVehicle(
+    id: string,
+    draft: VehicleDraftInput,
+    context: VehicleWriteContext,
+  ): Promise<SaveVehicleResult>;
+  setActiveVehicle(
+    id: string,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+  ): Promise<VehicleProfileDTO | null>;
+  deleteVehicle(
+    id: string,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+  ): Promise<void>;
   saveVehicle(
     draft: VehicleDraftInput,
     context: VehicleWriteContext,
@@ -66,6 +84,7 @@ export function createVehicleStore(
   };
 
   return create<VehicleStoreState>((set, get) => ({
+    vehicles: [],
     activeVehicle: null,
     preferences: { ...DEFAULT_USER_PREFERENCES },
     isLoading: false,
@@ -74,8 +93,9 @@ export function createVehicleStore(
     async loadVehicle() {
       set({ isLoading: true, lastError: null });
       try {
-        const activeVehicle = await service.getActiveVehicle();
-        set({ activeVehicle, isLoading: false });
+        const vehicles = await service.listVehicles();
+        const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+        set({ vehicles, activeVehicle, isLoading: false });
       } catch (error) {
         safeLogger.warn("vehicle_load_failed");
         set({
@@ -88,12 +108,121 @@ export function createVehicleStore(
       }
     },
 
+    async addVehicle(draft, context) {
+      set({ isLoading: true, lastError: null });
+      try {
+        const result = await service.addVehicle(draft, context);
+        if (result.ok) {
+          const vehicles = await service.listVehicles();
+          const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+          set({ vehicles, activeVehicle, isLoading: false });
+          if (context.isRegistered && context.ownerId !== null) {
+            triggerOutboxFlush();
+          }
+        } else {
+          set({ isLoading: false });
+        }
+        return result;
+      } catch (error) {
+        safeLogger.warn("vehicle_add_failed");
+        const message =
+          error instanceof Error
+            ? error.message
+            : "No se pudo añadir el vehículo.";
+        set({ isLoading: false, lastError: message });
+        return { ok: false, fieldErrors: {} };
+      }
+    },
+
+    async updateVehicle(id, draft, context) {
+      set({ isLoading: true, lastError: null });
+      try {
+        const result = await service.updateVehicle(id, draft, context);
+        if (result.ok) {
+          const vehicles = await service.listVehicles();
+          const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+          set({ vehicles, activeVehicle, isLoading: false });
+          if (context.isRegistered && context.ownerId !== null) {
+            triggerOutboxFlush();
+          }
+        } else {
+          set({ isLoading: false });
+        }
+        return result;
+      } catch (error) {
+        safeLogger.warn("vehicle_update_failed");
+        const message =
+          error instanceof Error
+            ? error.message
+            : "No se pudo actualizar el vehículo.";
+        set({ isLoading: false, lastError: message });
+        return { ok: false, fieldErrors: {} };
+      }
+    },
+
+    async setActiveVehicle(id, context) {
+      set({ isLoading: true, lastError: null });
+      try {
+        const previousActiveId = get().activeVehicle?.id ?? null;
+        const activated = await service.setActiveVehicle(id, context);
+        const vehicles = await service.listVehicles();
+        const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+        set({ vehicles, activeVehicle, isLoading: false });
+        if (
+          activated &&
+          activated.id !== previousActiveId &&
+          context.isRegistered &&
+          context.ownerId !== null
+        ) {
+          triggerOutboxFlush();
+        }
+        return activated;
+      } catch (error) {
+        safeLogger.warn("vehicle_set_active_failed");
+        set({
+          isLoading: false,
+          lastError:
+            error instanceof Error
+              ? error.message
+              : "No se pudo seleccionar el vehículo.",
+        });
+        return null;
+      }
+    },
+
+    async deleteVehicle(id, context) {
+      set({ isLoading: true, lastError: null });
+      try {
+        const existed = get().vehicles.some((v) => v.id === id);
+        await service.deleteVehicle(id, context);
+        const vehicles = await service.listVehicles();
+        const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+        set({ vehicles, activeVehicle, isLoading: false });
+        if (existed && context.isRegistered && context.ownerId !== null) {
+          triggerOutboxFlush();
+        }
+      } catch (error) {
+        safeLogger.warn("vehicle_delete_failed");
+        set({
+          isLoading: false,
+          lastError:
+            error instanceof Error
+              ? error.message
+              : "No se pudo eliminar el vehículo.",
+        });
+      }
+    },
+
     async saveVehicle(draft, context) {
       set({ isLoading: true, lastError: null });
       try {
         const result = await service.saveVehicle(draft, context);
         if (result.ok) {
-          set({ activeVehicle: result.vehicle, isLoading: false });
+          set({
+            vehicles: [result.vehicle],
+            activeVehicle: result.vehicle,
+            isLoading: false,
+          });
           if (context.isRegistered && context.ownerId !== null) {
             triggerOutboxFlush();
           }
@@ -117,7 +246,8 @@ export function createVehicleStore(
       try {
         const hadActiveVehicle = get().activeVehicle !== null;
         await service.deleteActiveVehicle(context);
-        set({ activeVehicle: null, isLoading: false });
+        const vehicles = await service.listVehicles();
+        set({ vehicles, activeVehicle: null, isLoading: false });
         if (
           hadActiveVehicle &&
           context.isRegistered &&
@@ -140,8 +270,9 @@ export function createVehicleStore(
     async backfillOwnerId(uid) {
       try {
         await service.backfillOwnerId(uid);
-        const activeVehicle = await service.getActiveVehicle();
-        set({ activeVehicle });
+        const vehicles = await service.listVehicles();
+        const activeVehicle = vehicles.find((v) => v.is_active) ?? null;
+        set({ vehicles, activeVehicle });
       } catch {
         safeLogger.warn("vehicle_backfill_owner_failed");
       }

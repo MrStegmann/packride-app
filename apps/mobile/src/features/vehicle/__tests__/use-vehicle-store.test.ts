@@ -24,6 +24,14 @@ function createTestHarness(onOutboxEnqueued?: () => void | Promise<void>) {
     async replaceVehicles(next: VehicleProfileDTO[]) {
       vehicles = [...next];
     },
+    async upsertVehicle(vehicle: VehicleProfileDTO) {
+      const idx = vehicles.findIndex((v) => v.id === vehicle.id);
+      if (idx >= 0) {
+        vehicles[idx] = vehicle;
+      } else {
+        vehicles.push(vehicle);
+      }
+    },
     async deleteVehicle(id: string) {
       vehicles = vehicles.filter((v) => v.id !== id);
     },

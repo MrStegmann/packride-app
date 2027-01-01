@@ -43,6 +43,7 @@ import {
   SyncEngine,
   type SyncTransport,
 } from "./features/sync/engine/sync-engine.ts";
+import { PreferencesSettingsScreen } from "./features/vehicle/components/PreferencesSettingsScreen.tsx";
 import { ProfileSettingsScreen } from "./features/vehicle/components/ProfileSettingsScreen.tsx";
 import {
   VehicleService,
@@ -203,7 +204,8 @@ export const useVehicleStore = createVehicleStore(vehicleService, uiPrefs, {
 type Screen =
   | { name: "home" }
   | { name: "settings" }
-  | { name: "vehicle-settings" }
+  | { name: "vehicle-settings"; returnToGroupId?: string }
+  | { name: "preferences-settings" }
   | { name: "scanner" }
   | { name: "lobby"; groupId: string }
   | { name: "map"; groupId: string; userMarkerColor: string | null }
@@ -227,6 +229,7 @@ export default function App() {
   const isAnonymous = useAuthStore((s) => s.isAnonymous);
   const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
   const dismissExpiredGroupNotice = useAuthStore((s) => s.dismissExpiredGroupNotice);
+  const vehicles = useVehicleStore((s) => s.vehicles);
   const activeVehicle = useVehicleStore((s) => s.activeVehicle);
 
   const invitationPreview = useGroupStore((s) => s.invitationPreview);
@@ -754,16 +757,63 @@ export default function App() {
             setScreen({ name: "vehicle-settings" });
           }
         }}
+        onOpenPreferencesSettings={() => {
+          if (canOpenVehicleSettings) {
+            setScreen({ name: "preferences-settings" });
+          }
+        }}
         vehicleSettingsLocked={!canOpenVehicleSettings}
-        vehicleSummaryLabel={activeVehicle?.model_name ?? "No configurado"}
+        preferencesSettingsLocked={!canOpenVehicleSettings}
       />
     );
   } else if (screen.name === "vehicle-settings") {
+    const returnToGroupId = screen.returnToGroupId;
     content = (
       <ProfileSettingsScreen
         useVehicleStore={useVehicleStore}
         ownerId={currentUserId}
         isRegistered={isRegistered}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={() => {
+          if (returnToGroupId) {
+            setScreen({ name: "lobby", groupId: returnToGroupId });
+          } else {
+            setScreen({ name: "settings" });
+          }
+        }}
+        onVehicleAdded={(vehicle) => {
+          if (!returnToGroupId) {
+            return;
+          }
+          const groupState = useGroupStore.getState();
+          const member = (
+            groupState.membersByGroupId[returnToGroupId] ??
+            groupState.lobbyMembers
+          ).find((m) => m.user_id === currentUserId);
+          void useVehicleStore
+            .getState()
+            .setActiveVehicle(vehicle.id, {
+              ownerId: currentUserId,
+              isRegistered,
+            })
+            .then((activated) => {
+              if (member) {
+                void groupState.setMemberVehicle({
+                  groupId: returnToGroupId,
+                  memberId: member.id,
+                  vehicleId: vehicle.id,
+                  vehicle: activated ?? vehicle,
+                });
+              }
+            });
+        }}
+      />
+    );
+  } else if (screen.name === "preferences-settings") {
+    content = (
+      <PreferencesSettingsScreen
+        useVehicleStore={useVehicleStore}
         isDriving={isDriving}
         isCopilot={isCopilot}
         onBack={() => setScreen({ name: "settings" })}
@@ -792,6 +842,32 @@ export default function App() {
         leaderTripNotice={
           tripNotice?.groupId === screen.groupId ? tripNotice.message : null
         }
+        vehicles={vehicles}
+        activeVehicleId={activeVehicle?.id ?? null}
+        hasPromptedVehicle={uiPrefs.hasPromptedVehicleForGroup(screen.groupId)}
+        onMarkVehiclePrompted={(gid) => {
+          uiPrefs.markVehiclePromptedForGroup(gid);
+        }}
+        onSelectGroupVehicle={async (gid, memberId, vehicle) => {
+          let activatedVehicle = vehicle;
+          if (vehicle) {
+            activatedVehicle =
+              (await useVehicleStore.getState().setActiveVehicle(vehicle.id, {
+                ownerId: currentUserId,
+                isRegistered,
+              })) ?? vehicle;
+          }
+          await useGroupStore.getState().setMemberVehicle({
+            groupId: gid,
+            memberId,
+            vehicleId: vehicle?.id ?? null,
+            vehicle: activatedVehicle,
+          });
+        }}
+        onOpenAddVehicle={(gid) => {
+          setScreen({ name: "vehicle-settings", returnToGroupId: gid });
+        }}
+        isGpsDriving={isDriving}
         onBack={() => setScreen({ name: "home" })}
         onOpenMap={(groupId) => {
           const drivingStore = useDrivingStore.getState();

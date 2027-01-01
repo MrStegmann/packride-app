@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import {
   Alert,
+  Modal,
+  Platform,
   Pressable,
   ScrollView,
+  StatusBar,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
@@ -12,14 +14,11 @@ import {
 import {
   V1_UI_FUEL_TYPES,
   type CombustionFuelType,
-  type SnoozeIntervalMin,
-  type Top3Layout,
+  type VehicleCatalogCategory,
   type VehicleCatalogEntry,
+  type VehicleProfileDTO,
 } from "@packride/shared-types";
-import {
-  calculateInitialRangeKm,
-  searchVehicleCatalog,
-} from "@packride/vehicle-catalog";
+import { searchVehicleCatalog } from "@packride/vehicle-catalog";
 import type { StoreApi, UseBoundStore } from "zustand";
 import {
   canAccessProfileSettings,
@@ -33,9 +32,22 @@ const FUEL_LABELS: Record<CombustionFuelType, string> = {
   diesel: "Diésel",
 };
 
-const OPACITY_PRESETS = [25, 50, 75, 100] as const;
-const SNOOZE_PRESETS: readonly SnoozeIntervalMin[] = [5, 10, 15];
+const CATEGORY_LABELS: Record<VehicleCatalogCategory, string> = {
+  naked: "Naked",
+  trail: "Trail",
+  touring: "Touring",
+  scooter: "Scooter",
+  sport: "Sport",
+};
+
 const INITIAL_CATALOG_PREVIEW_COUNT = 6;
+
+function normalizeFuelType(raw: string): CombustionFuelType {
+  if (raw === "gasolina_98" || raw === "diesel") {
+    return raw;
+  }
+  return "gasolina_95";
+}
 
 function parseNumericInput(raw: string): number {
   const normalized = raw.trim().replace(",", ".");
@@ -52,6 +64,7 @@ export interface ProfileSettingsScreenProps {
   isDriving: boolean;
   isCopilot: boolean;
   onBack: () => void;
+  onVehicleAdded?: (vehicle: VehicleProfileDTO) => void;
 }
 
 export function ProfileSettingsScreen({
@@ -61,47 +74,34 @@ export function ProfileSettingsScreen({
   isDriving,
   isCopilot,
   onBack,
+  onVehicleAdded,
 }: ProfileSettingsScreenProps) {
-  const activeVehicle = useVehicleStore((s) => s.activeVehicle);
-  const preferences = useVehicleStore((s) => s.preferences);
+  const vehicles = useVehicleStore((s) => s.vehicles);
   const isLoading = useVehicleStore((s) => s.isLoading);
   const lastError = useVehicleStore((s) => s.lastError);
-  const saveVehicle = useVehicleStore((s) => s.saveVehicle);
-  const deleteActiveVehicle = useVehicleStore((s) => s.deleteActiveVehicle);
-  const updatePreferences = useVehicleStore((s) => s.updatePreferences);
+  const addVehicle = useVehicleStore((s) => s.addVehicle);
+  const updateVehicle = useVehicleStore((s) => s.updateVehicle);
+  const deleteVehicle = useVehicleStore((s) => s.deleteVehicle);
 
   const canEdit = canAccessProfileSettings({ isDriving, isCopilot });
 
+  // Section 2: Catalog picker state
   const [catalogQuery, setCatalogQuery] = useState("");
   const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [selectedCatalogEntry, setSelectedCatalogEntry] =
     useState<VehicleCatalogEntry | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
-  const [modelName, setModelName] = useState(activeVehicle?.model_name ?? "");
-  const [fuelType, setFuelType] = useState<CombustionFuelType>(() => {
-    const current = activeVehicle?.fuel_type;
-    if (
-      current === "gasolina_95" ||
-      current === "gasolina_98" ||
-      current === "diesel"
-    ) {
-      return current;
-    }
-    return "gasolina_95";
-  });
-  const [tankCapacityText, setTankCapacityText] = useState(
-    activeVehicle ? String(activeVehicle.tank_capacity_l) : "",
-  );
-  const [consumptionText, setConsumptionText] = useState(
-    activeVehicle ? String(activeVehicle.avg_consumption_l_100km) : "",
-  );
-  const [initialFuelPctText, setInitialFuelPctText] = useState(
-    activeVehicle ? String(activeVehicle.initial_fuel_pct) : "100",
-  );
+  // Section 3 / Edit modal state (no tank fuel level field)
+  const [formModalVisible, setFormModalVisible] = useState(false);
+  const [editingVehicleId, setEditingVehicleId] = useState<string | null>(null);
+  const [modelName, setModelName] = useState("");
+  const [fuelType, setFuelType] = useState<CombustionFuelType>("gasolina_95");
+  const [tankCapacityText, setTankCapacityText] = useState("");
+  const [consumptionText, setConsumptionText] = useState("");
   const [fieldErrors, setFieldErrors] = useState<
     Partial<Record<VehicleField, string>>
   >({});
-  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
   const filteredCatalog = useMemo(
     () => searchVehicleCatalog(catalogQuery),
@@ -113,29 +113,45 @@ export function ProfileSettingsScreen({
   const hasMoreCatalogEntries =
     filteredCatalog.length > INITIAL_CATALOG_PREVIEW_COUNT;
 
-  const handleSelectCatalog = (entry: VehicleCatalogEntry) => {
-    setSelectedCatalogEntry(entry);
-    setModelName(entry.model_name);
-    setFuelType(entry.fuel_type);
-    setTankCapacityText(String(entry.tank_capacity_l));
-    setConsumptionText(String(entry.avg_consumption_l_100km));
+  const openManualCreateForm = () => {
+    setEditingVehicleId(null);
+    setModelName("");
+    setFuelType("gasolina_95");
+    setTankCapacityText("");
+    setConsumptionText("");
     setFieldErrors({});
-    setSaveSuccessMsg(null);
+    setFeedbackMsg(null);
+    setFormModalVisible(true);
   };
 
-  const handleSave = async () => {
-    setSaveSuccessMsg(null);
-    const tank = parseNumericInput(tankCapacityText);
-    const consumption = parseNumericInput(consumptionText);
-    const initialFuelPct = parseNumericInput(initialFuelPctText);
+  const openEditForm = (vehicle: VehicleProfileDTO) => {
+    setEditingVehicleId(vehicle.id);
+    setModelName(vehicle.model_name);
+    setFuelType(normalizeFuelType(vehicle.fuel_type));
+    setTankCapacityText(String(vehicle.tank_capacity_l));
+    setConsumptionText(String(vehicle.avg_consumption_l_100km));
+    setFieldErrors({});
+    setFeedbackMsg(null);
+    setFormModalVisible(true);
+  };
 
-    const result = await saveVehicle(
+  const closeFormModal = () => {
+    setFormModalVisible(false);
+    setEditingVehicleId(null);
+    setFieldErrors({});
+  };
+
+  const handleAddFromCatalog = async () => {
+    if (!selectedCatalogEntry) {
+      return;
+    }
+    setFeedbackMsg(null);
+    const result = await addVehicle(
       {
-        model_name: modelName,
-        fuel_type: fuelType,
-        tank_capacity_l: tank,
-        avg_consumption_l_100km: consumption,
-        initial_fuel_pct: initialFuelPct,
+        model_name: selectedCatalogEntry.model_name,
+        fuel_type: selectedCatalogEntry.fuel_type,
+        tank_capacity_l: selectedCatalogEntry.tank_capacity_l,
+        avg_consumption_l_100km: selectedCatalogEntry.avg_consumption_l_100km,
       },
       {
         ownerId,
@@ -145,35 +161,67 @@ export function ProfileSettingsScreen({
     );
 
     if (result.ok) {
-      setFieldErrors({});
-      const estRange = calculateInitialRangeKm(result.vehicle);
-      setSaveSuccessMsg(
-        `Guardado (${result.vehicle.source === "catalog" ? "Catálogo" : "Manual"}) · Autonomía inicial: ${estRange} km`,
+      setFeedbackMsg(
+        `Añadido «${result.vehicle.model_name}» desde el catálogo.`,
       );
+      setSelectedCatalogEntry(null);
+      onVehicleAdded?.(result.vehicle);
+    }
+  };
+
+  const handleSaveForm = async () => {
+    setFeedbackMsg(null);
+    const draft = {
+      model_name: modelName,
+      fuel_type: fuelType,
+      tank_capacity_l: parseNumericInput(tankCapacityText),
+      avg_consumption_l_100km: parseNumericInput(consumptionText),
+    };
+
+    const result = editingVehicleId
+      ? await updateVehicle(editingVehicleId, draft, {
+          ownerId,
+          isRegistered,
+          selectedCatalogEntry: null,
+        })
+      : await addVehicle(draft, {
+          ownerId,
+          isRegistered,
+          selectedCatalogEntry: null,
+        });
+
+    if (result.ok) {
+      setFieldErrors({});
+      setFormModalVisible(false);
+      setEditingVehicleId(null);
+      setFeedbackMsg(
+        editingVehicleId
+          ? `Vehículo «${result.vehicle.model_name}» actualizado.`
+          : `Vehículo «${result.vehicle.model_name}» añadido manualmente.`,
+      );
+      if (!editingVehicleId) {
+        onVehicleAdded?.(result.vehicle);
+      }
     } else {
       setFieldErrors(result.fieldErrors);
     }
   };
 
-  const handleConfirmDelete = () => {
+  const handleConfirmDelete = (vehicle: VehicleProfileDTO) => {
     Alert.alert(
       "Eliminar vehículo",
-      "¿Eliminar la configuración del vehículo activo? Pasarás a estado «No configurado».",
+      `¿Eliminar «${vehicle.model_name}» de tus vehículos guardados?`,
       [
         { text: "Cancelar", style: "cancel" },
         {
-          text: "Eliminar vehículo",
+          text: "Eliminar",
           style: "destructive",
           onPress: () => {
-            void deleteActiveVehicle({ ownerId, isRegistered }).then(() => {
-              setSelectedCatalogEntry(null);
-              setModelName("");
-              setTankCapacityText("");
-              setConsumptionText("");
-              setInitialFuelPctText("100");
-              setFieldErrors({});
-              setSaveSuccessMsg("Vehículo eliminado (No configurado).");
-            });
+            void deleteVehicle(vehicle.id, { ownerId, isRegistered }).then(
+              () => {
+                setFeedbackMsg(`Vehículo «${vehicle.model_name}» eliminado.`);
+              },
+            );
           },
         },
       ],
@@ -184,18 +232,23 @@ export function ProfileSettingsScreen({
     return (
       <View style={styles.container}>
         <View style={styles.header}>
-          <Pressable onPress={onBack} accessibilityRole="button">
+          <Pressable
+            onPress={onBack}
+            hitSlop={10}
+            accessibilityRole="button"
+            accessibilityLabel="Volver"
+          >
             <Text style={styles.backText}>← Volver</Text>
           </Pressable>
-          <Text style={styles.headerTitle}>Perfil y Configuración</Text>
+          <Text style={styles.headerTitle}>Vehículos</Text>
           <View style={styles.headerSpacer} />
         </View>
         <View style={styles.lockCard} accessibilityRole="alert">
           <Text style={styles.lockTitle}>Edición bloqueada en marcha</Text>
           <Text style={styles.lockBody}>
             Por seguridad vial, el conductor no puede modificar el perfil del
-            vehículo ni las preferencias mientras circula. Detente o cede la
-            configuración al Copiloto.
+            vehículo mientras circula. Detente o cede la configuración al
+            Copiloto.
           </Text>
         </View>
       </View>
@@ -205,35 +258,83 @@ export function ProfileSettingsScreen({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Pressable onPress={onBack} accessibilityRole="button">
+        <Pressable
+          onPress={onBack}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel="Volver"
+        >
           <Text style={styles.backText}>← Volver</Text>
         </Pressable>
-        <Text style={styles.headerTitle}>Perfil y Configuración</Text>
+        <Text style={styles.headerTitle}>Vehículos</Text>
         <View style={styles.headerSpacer} />
       </View>
 
       <ScrollView contentContainerStyle={styles.scrollContent}>
-        {/* Status badge */}
+        {feedbackMsg ? (
+          <Text style={styles.successBanner}>{feedbackMsg}</Text>
+        ) : null}
+        {lastError ? (
+          <Text style={styles.errorBanner}>{lastError}</Text>
+        ) : null}
+
+        {/* 1. Primera sección: Vehículos guardados (ficha técnica) */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Vehículo activo</Text>
-          {activeVehicle ? (
-            <View style={styles.statusRow}>
-              <Text style={styles.statusValue}>{activeVehicle.model_name}</Text>
-              <Text style={styles.statusMeta}>
-                {FUEL_LABELS[
-                  (activeVehicle.fuel_type === "gasolina_98" ||
-                  activeVehicle.fuel_type === "diesel"
-                    ? activeVehicle.fuel_type
-                    : "gasolina_95")
-                ]}{" "}
-                · {activeVehicle.tank_capacity_l} L ·{" "}
-                {activeVehicle.avg_consumption_l_100km} L/100 km ·{" "}
-                {activeVehicle.source === "catalog" ? "Catálogo" : "Manual"}
-              </Text>
-            </View>
+          <Text style={styles.sectionTitle}>
+            Vehículos guardados ({vehicles.length})
+          </Text>
+
+          {vehicles.length === 0 ? (
+            <Text style={styles.emptyText}>
+              No tienes vehículos guardados todavía. Añade uno desde el catálogo
+              o manualmente.
+            </Text>
           ) : (
-            <Text style={styles.unconfiguredText}>No configurado</Text>
+            <View style={styles.savedList}>
+              {vehicles.map((vehicle) => (
+                <View key={vehicle.id} style={styles.savedItem}>
+                  <View style={styles.savedHeader}>
+                    <Text style={styles.savedTitle}>{vehicle.model_name}</Text>
+                  </View>
+
+                  <View style={styles.specsGrid}>
+                    <Text style={styles.specText}>
+                      Combustible: {FUEL_LABELS[normalizeFuelType(vehicle.fuel_type)]}
+                    </Text>
+                    <Text style={styles.specText}>
+                      Depósito: {vehicle.tank_capacity_l} L
+                    </Text>
+                    <Text style={styles.specText}>
+                      Consumo medio: {vehicle.avg_consumption_l_100km} L/100 km
+                    </Text>
+                    <Text style={styles.specText}>
+                      Origen: {vehicle.source === "catalog" ? "Catálogo" : "Manual"}
+                    </Text>
+                  </View>
+
+                  <View style={styles.savedActions}>
+                    <Pressable
+                      style={styles.actionButton}
+                      onPress={() => openEditForm(vehicle)}
+                      disabled={isLoading}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.actionButtonText}>Editar</Text>
+                    </Pressable>
+                    <Pressable
+                      style={styles.deleteChipButton}
+                      onPress={() => handleConfirmDelete(vehicle)}
+                      disabled={isLoading}
+                      accessibilityRole="button"
+                    >
+                      <Text style={styles.deleteChipText}>Eliminar</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              ))}
+            </View>
           )}
+
           <Text style={styles.syncHint}>
             {isRegistered
               ? "Respaldo en la nube activado para tu cuenta registrada."
@@ -241,20 +342,23 @@ export function ProfileSettingsScreen({
           </Text>
         </View>
 
-        {/* Offline Catalog Picker */}
+        {/* 2. Segunda sección: Catálogo de vehículos predefinidos */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Catálogo offline (combustión)</Text>
+          <Text style={styles.sectionTitle}>
+            Catálogo de vehículos predefinidos
+          </Text>
           <TextInput
             style={styles.input}
             placeholder="Buscar marca, modelo o tipo..."
             value={catalogQuery}
             onChangeText={setCatalogQuery}
-            accessibilityLabel="Buscar en catálogo de motos"
+            accessibilityLabel="Buscar en catálogo de vehículos"
           />
           <Text style={styles.catalogCountText}>
             {filteredCatalog.length}{" "}
             {filteredCatalog.length === 1 ? "modelo" : "modelos"}
           </Text>
+
           <View style={styles.catalogList}>
             {visibleCatalog.map((entry) => {
               const isSelected = selectedCatalogEntry?.id === entry.id;
@@ -265,17 +369,52 @@ export function ProfileSettingsScreen({
                     styles.catalogItem,
                     isSelected && styles.catalogItemSelected,
                   ]}
-                  onPress={() => handleSelectCatalog(entry)}
+                  onPress={() => {
+                    setSelectedCatalogEntry(isSelected ? null : entry);
+                    setFeedbackMsg(null);
+                  }}
                   accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
                 >
-                  <Text style={styles.catalogItemTitle}>{entry.model_name}</Text>
-                  <Text style={styles.catalogItemMeta}>
-                    {entry.tank_capacity_l} L · {entry.avg_consumption_l_100km}{" "}
-                    L/100 km · {FUEL_LABELS[entry.fuel_type]}
+                  <Text style={styles.catalogItemTitle}>
+                    {entry.model_name}
                   </Text>
+                  <Text style={styles.catalogItemMeta}>
+                    {entry.brand} · {CATEGORY_LABELS[entry.category]}
+                  </Text>
+
+                  {isSelected ? (
+                    <View style={styles.catalogDetailBox}>
+                      <Text style={styles.catalogDetailTitle}>
+                        Información técnica
+                      </Text>
+                      <Text style={styles.specText}>
+                        Combustible: {FUEL_LABELS[entry.fuel_type]}
+                      </Text>
+                      <Text style={styles.specText}>
+                        Capacidad del depósito: {entry.tank_capacity_l} L
+                      </Text>
+                      <Text style={styles.specText}>
+                        Consumo medio: {entry.avg_consumption_l_100km} L/100 km
+                      </Text>
+                      <Pressable
+                        style={[
+                          styles.primaryButton,
+                          styles.catalogAddButton,
+                          isLoading && styles.disabledButton,
+                        ]}
+                        onPress={() => void handleAddFromCatalog()}
+                        disabled={isLoading}
+                        accessibilityRole="button"
+                      >
+                        <Text style={styles.primaryButtonText}>Añadir</Text>
+                      </Pressable>
+                    </View>
+                  ) : null}
                 </Pressable>
               );
             })}
+
             {hasMoreCatalogEntries ? (
               <Pressable
                 style={styles.catalogToggleButton}
@@ -289,249 +428,137 @@ export function ProfileSettingsScreen({
                 </Text>
               </Pressable>
             ) : null}
+
             {filteredCatalog.length === 0 ? (
               <Text style={styles.emptyCatalogText}>
-                Sin coincidencias en el catálogo. Puedes introducir los datos
-                manualmente abajo.
+                Sin coincidencias en el catálogo.
               </Text>
             ) : null}
           </View>
         </View>
 
-        {/* Editable Form */}
+        {/* 3. Última sección: ¿No encuentras tu modelo? Añádelo manualmente */}
         <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Datos técnicos</Text>
-
-          <Text style={styles.label}>Modelo</Text>
-          <TextInput
-            style={styles.input}
-            value={modelName}
-            onChangeText={(text) => {
-              setModelName(text);
-              setSaveSuccessMsg(null);
-            }}
-            placeholder="Ej. Yamaha MT-07"
-          />
-          {fieldErrors.model_name ? (
-            <Text style={styles.errorText}>{fieldErrors.model_name}</Text>
-          ) : null}
-
-          <Text style={styles.label}>Combustible (v1)</Text>
-          <View style={styles.segmentRow}>
-            {V1_UI_FUEL_TYPES.map((ft) => (
-              <Pressable
-                key={ft}
-                style={[
-                  styles.segmentButton,
-                  fuelType === ft && styles.segmentButtonActive,
-                ]}
-                onPress={() => {
-                  setFuelType(ft);
-                  setSaveSuccessMsg(null);
-                }}
-                accessibilityRole="button"
-              >
-                <Text
-                  style={[
-                    styles.segmentButtonText,
-                    fuelType === ft && styles.segmentButtonTextActive,
-                  ]}
-                >
-                  {FUEL_LABELS[ft]}
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-          {fieldErrors.fuel_type ? (
-            <Text style={styles.errorText}>{fieldErrors.fuel_type}</Text>
-          ) : null}
-
-          <Text style={styles.label}>Capacidad del depósito (L)</Text>
-          <TextInput
-            style={styles.input}
-            value={tankCapacityText}
-            onChangeText={(text) => {
-              setTankCapacityText(text);
-              setSaveSuccessMsg(null);
-            }}
-            keyboardType="decimal-pad"
-            placeholder="Ej. 14"
-          />
-          {fieldErrors.tank_capacity_l ? (
-            <Text style={styles.errorText}>{fieldErrors.tank_capacity_l}</Text>
-          ) : null}
-
-          <Text style={styles.label}>Consumo medio (L/100 km)</Text>
-          <TextInput
-            style={styles.input}
-            value={consumptionText}
-            onChangeText={(text) => {
-              setConsumptionText(text);
-              setSaveSuccessMsg(null);
-            }}
-            keyboardType="decimal-pad"
-            placeholder="Ej. 4.2"
-          />
-          {fieldErrors.avg_consumption_l_100km ? (
-            <Text style={styles.errorText}>
-              {fieldErrors.avg_consumption_l_100km}
-            </Text>
-          ) : null}
-
-          <Text style={styles.label}>Nivel inicial del depósito (%)</Text>
-          <TextInput
-            style={styles.input}
-            value={initialFuelPctText}
-            onChangeText={(text) => {
-              setInitialFuelPctText(text);
-              setSaveSuccessMsg(null);
-            }}
-            keyboardType="decimal-pad"
-            placeholder="0 - 100"
-          />
-          {fieldErrors.initial_fuel_pct ? (
-            <Text style={styles.errorText}>{fieldErrors.initial_fuel_pct}</Text>
-          ) : null}
-
-          {saveSuccessMsg ? (
-            <Text style={styles.successText}>{saveSuccessMsg}</Text>
-          ) : null}
-          {lastError ? (
-            <Text style={styles.errorText}>{lastError}</Text>
-          ) : null}
-
+          <Text style={styles.sectionTitle}>¿No encuentras tu modelo?</Text>
+          <Text style={styles.manualHint}>
+            Introduce los datos técnicos de tu vehículo manualmente para
+            guardarlo en tu lista.
+          </Text>
           <Pressable
-            style={[styles.primaryButton, isLoading && styles.disabledButton]}
-            onPress={() => void handleSave()}
+            style={styles.primaryButton}
+            onPress={openManualCreateForm}
             disabled={isLoading}
             accessibilityRole="button"
           >
-            <Text style={styles.primaryButtonText}>Guardar vehículo</Text>
+            <Text style={styles.primaryButtonText}>Añádelo manualmente</Text>
           </Pressable>
-
-          {activeVehicle ? (
-            <Pressable
-              style={styles.deleteButton}
-              onPress={handleConfirmDelete}
-              disabled={isLoading}
-              accessibilityRole="button"
-            >
-              <Text style={styles.deleteButtonText}>Eliminar vehículo</Text>
-            </Pressable>
-          ) : null}
-        </View>
-
-        {/* Personal Preferences (MMKV) */}
-        <View style={styles.card}>
-          <Text style={styles.sectionTitle}>Preferencias personales</Text>
-
-          <Text style={styles.label}>
-            Opacidad de compañeros en mapa: {preferences.peer_map_opacity_pct}%
-          </Text>
-          <View style={styles.segmentRow}>
-            {OPACITY_PRESETS.map((pct) => (
-              <Pressable
-                key={pct}
-                style={[
-                  styles.segmentButton,
-                  preferences.peer_map_opacity_pct === pct &&
-                    styles.segmentButtonActive,
-                ]}
-                onPress={() =>
-                  updatePreferences({ peer_map_opacity_pct: pct })
-                }
-                accessibilityRole="button"
-              >
-                <Text
-                  style={[
-                    styles.segmentButtonText,
-                    preferences.peer_map_opacity_pct === pct &&
-                      styles.segmentButtonTextActive,
-                  ]}
-                >
-                  {pct}%
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <Text style={styles.label}>Diseño de panel Top 3</Text>
-          <View style={styles.segmentRow}>
-            {(["separated", "unified"] as const satisfies readonly Top3Layout[]).map(
-              (layout) => (
-                <Pressable
-                  key={layout}
-                  style={[
-                    styles.segmentButton,
-                    preferences.top3_layout === layout &&
-                      styles.segmentButtonActive,
-                  ]}
-                  onPress={() => updatePreferences({ top3_layout: layout })}
-                  accessibilityRole="button"
-                >
-                  <Text
-                    style={[
-                      styles.segmentButtonText,
-                      preferences.top3_layout === layout &&
-                        styles.segmentButtonTextActive,
-                    ]}
-                  >
-                    {layout === "separated" ? "Separado" : "Unificado"}
-                  </Text>
-                </Pressable>
-              ),
-            )}
-          </View>
-
-          <Text style={styles.label}>Intervalo de posponer alerta (min)</Text>
-          <View style={styles.segmentRow}>
-            {SNOOZE_PRESETS.map((min) => (
-              <Pressable
-                key={min}
-                style={[
-                  styles.segmentButton,
-                  preferences.snooze_interval_min === min &&
-                    styles.segmentButtonActive,
-                ]}
-                onPress={() =>
-                  updatePreferences({ snooze_interval_min: min })
-                }
-                accessibilityRole="button"
-              >
-                <Text
-                  style={[
-                    styles.segmentButtonText,
-                    preferences.snooze_interval_min === min &&
-                      styles.segmentButtonTextActive,
-                  ]}
-                >
-                  {min} min
-                </Text>
-              </Pressable>
-            ))}
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Comandos de voz</Text>
-            <Switch
-              value={preferences.voice_enabled}
-              onValueChange={(value) => {
-                updatePreferences({ voice_enabled: value });
-              }}
-            />
-          </View>
-
-          <View style={styles.switchRow}>
-            <Text style={styles.switchLabel}>Feedback por voz (TTS)</Text>
-            <Switch
-              value={preferences.tts_feedback}
-              onValueChange={(value) => {
-                updatePreferences({ tts_feedback: value });
-              }}
-            />
-          </View>
         </View>
       </ScrollView>
+
+      {/* Manual Create / Edit Modal (sin nivel de depósito) */}
+      <Modal
+        visible={formModalVisible}
+        transparent
+        animationType="slide"
+        onRequestClose={closeFormModal}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalCard}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>
+                {editingVehicleId
+                  ? "Editar ficha técnica"
+                  : "Añadir vehículo manualmente"}
+              </Text>
+              <Pressable onPress={closeFormModal} accessibilityRole="button">
+                <Text style={styles.backText}>Cancelar</Text>
+              </Pressable>
+            </View>
+
+            <ScrollView keyboardShouldPersistTaps="handled">
+              <Text style={styles.label}>Modelo</Text>
+              <TextInput
+                style={styles.input}
+                value={modelName}
+                onChangeText={setModelName}
+                placeholder="Ej. Yamaha MT-07"
+              />
+              {fieldErrors.model_name ? (
+                <Text style={styles.errorText}>{fieldErrors.model_name}</Text>
+              ) : null}
+
+              <Text style={styles.label}>Combustible (v1)</Text>
+              <View style={styles.segmentRow}>
+                {V1_UI_FUEL_TYPES.map((ft) => (
+                  <Pressable
+                    key={ft}
+                    style={[
+                      styles.segmentButton,
+                      fuelType === ft && styles.segmentButtonActive,
+                    ]}
+                    onPress={() => setFuelType(ft)}
+                    accessibilityRole="button"
+                  >
+                    <Text
+                      style={[
+                        styles.segmentButtonText,
+                        fuelType === ft && styles.segmentButtonTextActive,
+                      ]}
+                    >
+                      {FUEL_LABELS[ft]}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {fieldErrors.fuel_type ? (
+                <Text style={styles.errorText}>{fieldErrors.fuel_type}</Text>
+              ) : null}
+
+              <Text style={styles.label}>Capacidad del depósito (L)</Text>
+              <TextInput
+                style={styles.input}
+                value={tankCapacityText}
+                onChangeText={setTankCapacityText}
+                keyboardType="decimal-pad"
+                placeholder="Ej. 14"
+              />
+              {fieldErrors.tank_capacity_l ? (
+                <Text style={styles.errorText}>
+                  {fieldErrors.tank_capacity_l}
+                </Text>
+              ) : null}
+
+              <Text style={styles.label}>Consumo medio (L/100 km)</Text>
+              <TextInput
+                style={styles.input}
+                value={consumptionText}
+                onChangeText={setConsumptionText}
+                keyboardType="decimal-pad"
+                placeholder="Ej. 4.2"
+              />
+              {fieldErrors.avg_consumption_l_100km ? (
+                <Text style={styles.errorText}>
+                  {fieldErrors.avg_consumption_l_100km}
+                </Text>
+              ) : null}
+
+              <Pressable
+                style={[
+                  styles.primaryButton,
+                  isLoading && styles.disabledButton,
+                ]}
+                onPress={() => void handleSaveForm()}
+                disabled={isLoading}
+                accessibilityRole="button"
+              >
+                <Text style={styles.primaryButtonText}>
+                  {editingVehicleId ? "Guardar cambios" : "Guardar vehículo"}
+                </Text>
+              </Pressable>
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
     </View>
   );
 }
@@ -546,7 +573,11 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingTop:
+      Platform.OS === "android"
+        ? Math.max(52, (StatusBar.currentHeight ?? 24) + 16)
+        : 52,
+    paddingBottom: 14,
     backgroundColor: "#ffffff",
     borderBottomWidth: 1,
     borderBottomColor: "#e2e8f0",
@@ -566,6 +597,7 @@ const styles = StyleSheet.create({
   },
   scrollContent: {
     padding: 16,
+    paddingBottom: 40,
     gap: 16,
   },
   card: {
@@ -594,31 +626,97 @@ const styles = StyleSheet.create({
     lineHeight: 22,
     color: "#78350f",
   },
+  successBanner: {
+    backgroundColor: "#dcfce7",
+    color: "#166534",
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 13,
+    fontWeight: "600",
+  },
+  errorBanner: {
+    backgroundColor: "#fee2e2",
+    color: "#991b1b",
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 13,
+    fontWeight: "600",
+  },
   sectionTitle: {
     fontSize: 16,
     fontWeight: "700",
     color: "#0f172a",
     marginBottom: 10,
   },
-  statusRow: {
-    gap: 4,
+  emptyText: {
+    fontSize: 14,
+    color: "#64748b",
+    lineHeight: 20,
   },
-  statusValue: {
-    fontSize: 16,
+  savedList: {
+    gap: 10,
+  },
+  savedItem: {
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    borderRadius: 10,
+    padding: 12,
+    backgroundColor: "#f8fafc",
+  },
+  savedHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+  },
+  savedTitle: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#0f172a",
+    flex: 1,
+  },
+  specsGrid: {
+    marginTop: 8,
+    gap: 3,
+  },
+  specText: {
+    fontSize: 13,
+    color: "#334155",
+  },
+  savedActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    gap: 8,
+    marginTop: 10,
+  },
+  actionButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+    backgroundColor: "#ffffff",
+  },
+  actionButtonText: {
+    fontSize: 12,
     fontWeight: "600",
     color: "#0f172a",
   },
-  statusMeta: {
-    fontSize: 13,
-    color: "#475569",
+  deleteChipButton: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#fca5a5",
+    backgroundColor: "#fef2f2",
   },
-  unconfiguredText: {
-    fontSize: 15,
+  deleteChipText: {
+    fontSize: 12,
     fontWeight: "600",
-    color: "#64748b",
+    color: "#b91c1c",
   },
   syncHint: {
-    marginTop: 8,
+    marginTop: 10,
     fontSize: 12,
     color: "#64748b",
   },
@@ -626,7 +724,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "600",
     color: "#334155",
-    marginTop: 10,
+    marginTop: 12,
     marginBottom: 6,
   },
   input: {
@@ -639,31 +737,18 @@ const styles = StyleSheet.create({
     backgroundColor: "#ffffff",
     color: "#0f172a",
   },
-  catalogList: {
-    marginTop: 8,
-    gap: 8,
-  },
   catalogCountText: {
     marginTop: 8,
     fontSize: 12,
     fontWeight: "600",
     color: "#64748b",
   },
-  catalogToggleButton: {
-    paddingVertical: 10,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "#cbd5e1",
-    backgroundColor: "#f8fafc",
-    alignItems: "center",
-  },
-  catalogToggleText: {
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#2563eb",
+  catalogList: {
+    marginTop: 8,
+    gap: 8,
   },
   catalogItem: {
-    padding: 10,
+    padding: 12,
     borderRadius: 8,
     borderWidth: 1,
     borderColor: "#e2e8f0",
@@ -680,13 +765,48 @@ const styles = StyleSheet.create({
   },
   catalogItemMeta: {
     fontSize: 12,
-    color: "#475569",
+    color: "#64748b",
     marginTop: 2,
+  },
+  catalogDetailBox: {
+    marginTop: 10,
+    paddingTop: 10,
+    borderTopWidth: 1,
+    borderTopColor: "#bfdbfe",
+    gap: 4,
+  },
+  catalogDetailTitle: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#1e40af",
+    marginBottom: 2,
+  },
+  catalogAddButton: {
+    marginTop: 10,
+    paddingVertical: 10,
+  },
+  catalogToggleButton: {
+    paddingVertical: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "#cbd5e1",
+    backgroundColor: "#f8fafc",
+    alignItems: "center",
+  },
+  catalogToggleText: {
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#2563eb",
   },
   emptyCatalogText: {
     fontSize: 13,
     color: "#64748b",
     fontStyle: "italic",
+  },
+  manualHint: {
+    fontSize: 13,
+    color: "#475569",
+    lineHeight: 19,
   },
   segmentRow: {
     flexDirection: "row",
@@ -721,12 +841,6 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#dc2626",
   },
-  successText: {
-    marginTop: 10,
-    fontSize: 13,
-    fontWeight: "600",
-    color: "#15803d",
-  },
   primaryButton: {
     marginTop: 14,
     backgroundColor: "#2563eb",
@@ -742,27 +856,30 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#ffffff",
   },
-  deleteButton: {
-    marginTop: 10,
-    borderRadius: 10,
-    paddingVertical: 12,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#dc2626",
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.45)",
+    justifyContent: "flex-end",
   },
-  deleteButtonText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#dc2626",
+  modalCard: {
+    backgroundColor: "#ffffff",
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    padding: 20,
+    paddingBottom: 32,
+    maxHeight: "88%",
   },
-  switchRow: {
-    marginTop: 12,
+  modalHeader: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
+    marginBottom: 8,
   },
-  switchLabel: {
-    fontSize: 15,
+  modalTitle: {
+    fontSize: 17,
+    fontWeight: "700",
     color: "#0f172a",
+    flex: 1,
+    marginRight: 8,
   },
 });

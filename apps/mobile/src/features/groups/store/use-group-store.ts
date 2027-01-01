@@ -6,6 +6,7 @@ import {
   type GroupLobbyMemberDTO,
   type GroupSettingsDTO,
   type MarkerColorHex,
+  type VehicleProfileDTO,
 } from "@packride/shared-types";
 import { create } from "zustand";
 import type { LocalRepository } from "../../sync/db/local-repository.ts";
@@ -69,6 +70,12 @@ export interface GroupStoreState {
     memberId: string;
     vehicleId?: string | null;
     isCopilot: boolean;
+  }): Promise<boolean>;
+  setMemberVehicle(input: {
+    groupId: string;
+    memberId: string;
+    vehicleId: string | null;
+    vehicle?: VehicleProfileDTO | null;
   }): Promise<boolean>;
   leaveGroup(groupId: string): Promise<{ archived: boolean; left: boolean }>;
   clearError(): void;
@@ -463,17 +470,6 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
     },
 
     async transferLeader(groupId: string, newLeaderMemberId: string) {
-      if (get().activeGroup?.status === "driving") {
-        set({
-          lastError: {
-            code: "LEADER_CHANGE_BLOCKED_DRIVING",
-            message: "No se puede cambiar el líder con el grupo en movimiento.",
-            details: {},
-          },
-        });
-        return false;
-      }
-
       set({ isMutatingRole: true, lastError: null });
       try {
         await deps.groupService.transferLeader({ groupId, newLeaderMemberId });
@@ -487,17 +483,6 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
     },
 
     async setMemberCopilot(input) {
-      if (get().activeGroup?.status === "driving") {
-        set({
-          lastError: {
-            code: "LEADER_CHANGE_BLOCKED_DRIVING",
-            message: "No se pueden modificar copilotos con el grupo en movimiento.",
-            details: {},
-          },
-        });
-        return false;
-      }
-
       set({ isMutatingRole: true, lastError: null });
       try {
         await deps.groupService.setMemberCopilot(input);
@@ -510,18 +495,19 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
       }
     },
 
-    async leaveGroup(groupId: string) {
-      if (get().activeGroup?.status === "driving") {
-        set({
-          lastError: {
-            code: "LEADER_CHANGE_BLOCKED_DRIVING",
-            message: "No puedes salir del grupo mientras está en movimiento.",
-            details: {},
-          },
-        });
-        return { archived: false, left: false };
+    async setMemberVehicle(input) {
+      set({ lastError: null });
+      try {
+        await deps.groupService.setMemberVehicle(input);
+        await get().refreshLobby(input.groupId);
+        return true;
+      } catch (error) {
+        set({ lastError: toNormalizedError(error) });
+        return false;
       }
+    },
 
+    async leaveGroup(groupId: string) {
       set({ isMutatingRole: true, lastError: null });
       try {
         const res = await deps.groupService.leaveGroup(groupId);

@@ -15,6 +15,7 @@ import {
  */
 export const USER_UI_PREF_KEYS = {
   dismissedSyncWarningIds: "ui.dismissed_sync_warning_ids",
+  promptedVehicleGroupIds: "ui.prompted_vehicle_group_ids",
   preferredTheme: "ui.preferred_theme",
   lastSettingsTab: "ui.last_settings_tab",
   drivingAutoRotate: "ui.driving_auto_rotate",
@@ -173,6 +174,34 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
       existing.add(warningId);
       storage.set(
         USER_UI_PREF_KEYS.dismissedSyncWarningIds,
+        JSON.stringify([...existing]),
+      );
+    },
+
+    getPromptedVehicleGroupIds(): string[] {
+      const raw = storage.getString(USER_UI_PREF_KEYS.promptedVehicleGroupIds);
+      if (!raw) {
+        return [];
+      }
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    },
+
+    hasPromptedVehicleForGroup(groupId: string): boolean {
+      return this.getPromptedVehicleGroupIds().includes(groupId);
+    },
+
+    markVehiclePromptedForGroup(groupId: string): void {
+      const existing = new Set(this.getPromptedVehicleGroupIds());
+      existing.add(groupId);
+      storage.set(
+        USER_UI_PREF_KEYS.promptedVehicleGroupIds,
         JSON.stringify([...existing]),
       );
     },

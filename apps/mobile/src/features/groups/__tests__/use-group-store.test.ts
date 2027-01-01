@@ -110,6 +110,9 @@ function createMockDeps() {
     setMemberCopilot: vi.fn(async () => ({
       member: makeLobbyMember({ id: MEMBER_2, user_id: USER_2, role: "member", is_copilot: true }),
     })),
+    setMemberVehicle: vi.fn(async (input) =>
+      makeLobbyMember({ id: input.memberId, vehicle_id: input.vehicleId }),
+    ),
     leaveGroup: vi.fn(async () => ({
       group_status: "planning" as const,
       new_leader_id: USER_2,
@@ -245,15 +248,17 @@ describe("useGroupStore (FEAT-003)", () => {
     expect(store.getState().activeGroup?.budget_note).toBe("50 €/día aprox.");
   });
 
-  it("blocks transferLeader and setMemberCopilot when status is driving", async () => {
+  it("allows transferLeader and setMemberCopilot when group status is driving (UI gates by GPS)", async () => {
     const deps = createMockDeps();
     vi.mocked(deps.groupService.listGroups).mockResolvedValue([makeGroup({ status: "driving" })]);
     const store = createGroupStore(deps);
     await store.getState().openLobby(GROUP_ID);
 
-    expect(await store.getState().transferLeader(GROUP_ID, MEMBER_2)).toBe(false);
-    expect(store.getState().lastError?.code).toBe("LEADER_CHANGE_BLOCKED_DRIVING");
-    expect(deps.groupService.transferLeader).not.toHaveBeenCalled();
+    expect(await store.getState().transferLeader(GROUP_ID, MEMBER_2)).toBe(true);
+    expect(deps.groupService.transferLeader).toHaveBeenCalledWith({
+      groupId: GROUP_ID,
+      newLeaderMemberId: MEMBER_2,
+    });
 
     expect(
       await store.getState().setMemberCopilot({
@@ -262,9 +267,25 @@ describe("useGroupStore (FEAT-003)", () => {
         vehicleId: VEHICLE_1,
         isCopilot: true,
       }),
-    ).toBe(false);
+    ).toBe(true);
+    expect(deps.groupService.setMemberCopilot).toHaveBeenCalledWith({
+      groupId: GROUP_ID,
+      memberId: MEMBER_2,
+      vehicleId: VEHICLE_1,
+      isCopilot: true,
+    });
+  });
+
+  it("surfaces LEADER_CHANGE_BLOCKED_DRIVING if server rejects role change", async () => {
+    const deps = createMockDeps();
+    const store = createGroupStore(deps);
+    await store.getState().openLobby(GROUP_ID);
+
+    vi.mocked(deps.groupService.transferLeader).mockRejectedValueOnce(
+      new GroupServiceError("LEADER_CHANGE_BLOCKED_DRIVING", "Bloqueado."),
+    );
+    expect(await store.getState().transferLeader(GROUP_ID, MEMBER_2)).toBe(false);
     expect(store.getState().lastError?.code).toBe("LEADER_CHANGE_BLOCKED_DRIVING");
-    expect(deps.groupService.setMemberCopilot).not.toHaveBeenCalled();
   });
 
   it("surfaces 403 FORBIDDEN_NOT_LEADER and 409 COPILOT_LIMIT_REACHED errors", async () => {
@@ -318,15 +339,14 @@ describe("useGroupStore (FEAT-003)", () => {
     expect(store.getState().groups).toHaveLength(0);
   });
 
-  it("blocks leaveGroup while driving", async () => {
+  it("allows leaveGroup when group status is driving (UI gates by GPS)", async () => {
     const deps = createMockDeps();
     vi.mocked(deps.groupService.listGroups).mockResolvedValue([makeGroup({ status: "driving" })]);
     const store = createGroupStore(deps);
     await store.getState().openLobby(GROUP_ID);
 
     const res = await store.getState().leaveGroup(GROUP_ID);
-    expect(res).toEqual({ archived: false, left: false });
-    expect(store.getState().lastError?.code).toBe("LEADER_CHANGE_BLOCKED_DRIVING");
-    expect(deps.groupService.leaveGroup).not.toHaveBeenCalled();
+    expect(res).toEqual({ archived: false, left: true });
+    expect(deps.groupService.leaveGroup).toHaveBeenCalledWith(GROUP_ID);
   });
 });

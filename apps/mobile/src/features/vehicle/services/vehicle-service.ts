@@ -14,7 +14,7 @@ export interface VehicleDraftInput {
   fuel_type: string;
   tank_capacity_l: number;
   avg_consumption_l_100km: number;
-  initial_fuel_pct: number;
+  initial_fuel_pct?: number;
 }
 
 export interface ValidatedVehicleDraft {
@@ -35,6 +35,7 @@ export interface VehicleWriteContext {
   ownerId: string | null;
   isRegistered: boolean;
   selectedCatalogEntry?: VehicleCatalogEntry | null;
+  makeActive?: boolean;
 }
 
 export interface VehicleServiceOptions {
@@ -128,10 +129,13 @@ export function validateVehicleDraft(
       "El consumo medio debe ser mayor que 0 L/100 km.";
   }
 
+  const rawFuelPct =
+    draft.initial_fuel_pct === undefined ? 100 : draft.initial_fuel_pct;
+
   if (
-    !Number.isFinite(draft.initial_fuel_pct) ||
-    draft.initial_fuel_pct < 0 ||
-    draft.initial_fuel_pct > 100
+    !Number.isFinite(rawFuelPct) ||
+    rawFuelPct < 0 ||
+    rawFuelPct > 100
   ) {
     fieldErrors.initial_fuel_pct =
       "El combustible inicial debe estar entre 0% y 100%.";
@@ -148,7 +152,7 @@ export function validateVehicleDraft(
       fuel_type: fuelParsed.data,
       tank_capacity_l: draft.tank_capacity_l,
       avg_consumption_l_100km: draft.avg_consumption_l_100km,
-      initial_fuel_pct: draft.initial_fuel_pct,
+      initial_fuel_pct: rawFuelPct,
     },
   };
 }
@@ -176,9 +180,203 @@ export class VehicleService {
     this.now = options.now ?? (() => new Date().toISOString());
   }
 
+  async listVehicles(): Promise<VehicleProfileDTO[]> {
+    return this.repository.listVehicles();
+  }
+
   async getActiveVehicle(): Promise<VehicleProfileDTO | null> {
     const vehicles = await this.repository.listVehicles();
     return vehicles.find((v) => v.is_active) ?? null;
+  }
+
+  private async enqueueUpsert(
+    vehicle: VehicleProfileDTO,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+    timestamp: string,
+  ): Promise<void> {
+    if (!context.isRegistered || context.ownerId === null) {
+      return;
+    }
+    const event = OutboxEventDTOSchema.parse({
+      id: this.generateId(),
+      entity_type: "vehicle",
+      entity_id: vehicle.id,
+      operation: "upsert",
+      payload: { ...vehicle },
+      status: "pending",
+      attempts: 0,
+      next_retry_at: null,
+      last_error_code: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    });
+    await this.repository.enqueueOutboxEvent(event);
+  }
+
+  private async enqueueDelete(
+    vehicleId: string,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+    timestamp: string,
+  ): Promise<void> {
+    if (!context.isRegistered || context.ownerId === null) {
+      return;
+    }
+    const event = OutboxEventDTOSchema.parse({
+      id: this.generateId(),
+      entity_type: "vehicle",
+      entity_id: vehicleId,
+      operation: "delete",
+      payload: { id: vehicleId },
+      status: "pending",
+      attempts: 0,
+      next_retry_at: null,
+      last_error_code: null,
+      created_at: timestamp,
+      updated_at: timestamp,
+    });
+    await this.repository.enqueueOutboxEvent(event);
+  }
+
+  async addVehicle(
+    draft: VehicleDraftInput,
+    context: VehicleWriteContext,
+  ): Promise<SaveVehicleResult> {
+    const validation = validateVehicleDraft(draft);
+    if (!validation.ok) {
+      return { ok: false, fieldErrors: validation.fieldErrors };
+    }
+
+    const existing = await this.repository.listVehicles();
+    const shouldActivate =
+      context.makeActive === true || !existing.some((v) => v.is_active);
+    const updatedAt = this.now();
+    const source = resolveVehicleSource(
+      validation.value,
+      context.selectedCatalogEntry,
+    );
+
+    const newVehicle = VehicleProfileDTOSchema.parse({
+      id: this.generateId(),
+      owner_id: context.ownerId,
+      is_active: shouldActivate,
+      source,
+      model_name: validation.value.model_name,
+      fuel_type: validation.value.fuel_type,
+      tank_capacity_l: validation.value.tank_capacity_l,
+      avg_consumption_l_100km: validation.value.avg_consumption_l_100km,
+      initial_fuel_pct: validation.value.initial_fuel_pct,
+      updated_at: updatedAt,
+    });
+
+    if (shouldActivate) {
+      for (const prev of existing) {
+        if (prev.is_active) {
+          const demoted = { ...prev, is_active: false, updated_at: updatedAt };
+          await this.repository.upsertVehicle(demoted);
+          await this.enqueueUpsert(demoted, context, updatedAt);
+        }
+      }
+    }
+
+    await this.repository.upsertVehicle(newVehicle);
+    await this.enqueueUpsert(newVehicle, context, updatedAt);
+
+    return { ok: true, vehicle: newVehicle };
+  }
+
+  async updateVehicle(
+    id: string,
+    draft: VehicleDraftInput,
+    context: VehicleWriteContext,
+  ): Promise<SaveVehicleResult> {
+    const validation = validateVehicleDraft(draft);
+    if (!validation.ok) {
+      return { ok: false, fieldErrors: validation.fieldErrors };
+    }
+
+    const existingList = await this.repository.listVehicles();
+    const target = existingList.find((v) => v.id === id);
+    if (!target) {
+      return { ok: false, fieldErrors: {} };
+    }
+
+    const updatedAt = this.now();
+    const source = resolveVehicleSource(
+      validation.value,
+      context.selectedCatalogEntry,
+    );
+
+    const updated = VehicleProfileDTOSchema.parse({
+      ...target,
+      owner_id: context.ownerId ?? target.owner_id,
+      source,
+      model_name: validation.value.model_name,
+      fuel_type: validation.value.fuel_type,
+      tank_capacity_l: validation.value.tank_capacity_l,
+      avg_consumption_l_100km: validation.value.avg_consumption_l_100km,
+      initial_fuel_pct:
+        draft.initial_fuel_pct === undefined
+          ? target.initial_fuel_pct
+          : validation.value.initial_fuel_pct,
+      updated_at: updatedAt,
+    });
+
+    await this.repository.upsertVehicle(updated);
+    await this.enqueueUpsert(updated, context, updatedAt);
+
+    return { ok: true, vehicle: updated };
+  }
+
+  async setActiveVehicle(
+    id: string,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+  ): Promise<VehicleProfileDTO | null> {
+    const existingList = await this.repository.listVehicles();
+    const target = existingList.find((v) => v.id === id);
+    if (!target) {
+      return null;
+    }
+
+    if (target.is_active) {
+      return target;
+    }
+
+    const updatedAt = this.now();
+
+    // Demote previously active rows first to satisfy the single-active index in Postgres.
+    for (const prev of existingList) {
+      if (prev.id !== id && prev.is_active) {
+        const demoted = { ...prev, is_active: false, updated_at: updatedAt };
+        await this.repository.upsertVehicle(demoted);
+        await this.enqueueUpsert(demoted, context, updatedAt);
+      }
+    }
+
+    const activated = {
+      ...target,
+      owner_id: context.ownerId ?? target.owner_id,
+      is_active: true,
+      updated_at: updatedAt,
+    };
+    await this.repository.upsertVehicle(activated);
+    await this.enqueueUpsert(activated, context, updatedAt);
+
+    return activated;
+  }
+
+  async deleteVehicle(
+    id: string,
+    context: Pick<VehicleWriteContext, "ownerId" | "isRegistered">,
+  ): Promise<void> {
+    const existingList = await this.repository.listVehicles();
+    const target = existingList.find((v) => v.id === id);
+    if (!target) {
+      return;
+    }
+
+    const updatedAt = this.now();
+    await this.repository.deleteVehicle(id);
+    await this.enqueueDelete(id, context, updatedAt);
   }
 
   async saveVehicle(
@@ -212,24 +410,7 @@ export class VehicleService {
 
     // Enforce v1 single-active-vehicle invariant locally.
     await this.repository.replaceVehicles([vehicle]);
-
-    // Queue cloud backup only for registered users (FR-012).
-    if (context.isRegistered && context.ownerId !== null) {
-      const event = OutboxEventDTOSchema.parse({
-        id: this.generateId(),
-        entity_type: "vehicle",
-        entity_id: vehicle.id,
-        operation: "upsert",
-        payload: { ...vehicle },
-        status: "pending",
-        attempts: 0,
-        next_retry_at: null,
-        last_error_code: null,
-        created_at: updatedAt,
-        updated_at: updatedAt,
-      });
-      await this.repository.enqueueOutboxEvent(event);
-    }
+    await this.enqueueUpsert(vehicle, context, updatedAt);
 
     return { ok: true, vehicle };
   }
@@ -242,25 +423,7 @@ export class VehicleService {
       return;
     }
 
-    const updatedAt = this.now();
-    await this.repository.deleteVehicle(existingActive.id);
-
-    if (context.isRegistered && context.ownerId !== null) {
-      const event = OutboxEventDTOSchema.parse({
-        id: this.generateId(),
-        entity_type: "vehicle",
-        entity_id: existingActive.id,
-        operation: "delete",
-        payload: { id: existingActive.id },
-        status: "pending",
-        attempts: 0,
-        next_retry_at: null,
-        last_error_code: null,
-        created_at: updatedAt,
-        updated_at: updatedAt,
-      });
-      await this.repository.enqueueOutboxEvent(event);
-    }
+    await this.deleteVehicle(existingActive.id, context);
   }
 
   async backfillOwnerId(uid: string): Promise<void> {

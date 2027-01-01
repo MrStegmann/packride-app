@@ -29,6 +29,7 @@ import {
   type MarkerColorHex,
   type SetMemberCopilotResponse,
   type TransferLeaderResponse,
+  type VehicleProfileDTO,
 } from "@packride/shared-types";
 import { getSupabaseClient } from "../../auth/services/supabase-client.ts";
 
@@ -76,6 +77,12 @@ export interface GroupService {
     vehicleId?: string | null;
     isCopilot: boolean;
   }): Promise<SetMemberCopilotResponse>;
+  setMemberVehicle(input: {
+    groupId: string;
+    memberId: string;
+    vehicleId: string | null;
+    vehicle?: VehicleProfileDTO | null;
+  }): Promise<GroupMemberDTO>;
   leaveGroup(groupId: string): Promise<LeaveGroupResponse>;
   updateGroup(
     groupId: string,
@@ -125,6 +132,16 @@ export function parseNormalizedError(raw: unknown): NormalizedGroupError {
       return {
         code: "UNAUTHORIZED",
         message: "Se requiere autenticación válida.",
+        details: {},
+      };
+    }
+    if (
+      code === "23503" ||
+      message.includes("group_members_vehicle_id_fkey")
+    ) {
+      return {
+        code: "VALIDATION_ERROR",
+        message: "El vehículo seleccionado aún no está sincronizado en el servidor.",
         details: {},
       };
     }
@@ -257,6 +274,80 @@ export function createSupabaseGroupService(): GroupService {
       });
       const data = await invokeManage(req);
       return SetMemberCopilotResponseSchema.parse(data);
+    },
+
+    async setMemberVehicle(input) {
+      const client = getSupabaseClient();
+
+      if (input.vehicleId !== null && input.vehicle) {
+        let ownerId = input.vehicle.owner_id;
+        if (!ownerId) {
+          const { data: userData } = await client.auth.getUser();
+          ownerId = userData.user?.id ?? null;
+        }
+
+        if (ownerId) {
+          if (input.vehicle.is_active) {
+            const { error: deactivateError } = await client
+              .from("vehicles")
+              .update({ is_active: false })
+              .eq("owner_id", ownerId)
+              .neq("id", input.vehicle.id)
+              .eq("is_active", true);
+
+            if (deactivateError) {
+              const normalized = parseNormalizedError(deactivateError);
+              throw new GroupServiceError(
+                normalized.code,
+                normalized.message,
+                normalized.details,
+              );
+            }
+          }
+
+          const { error: upsertError } = await client
+            .from("vehicles")
+            .upsert(
+              {
+                id: input.vehicle.id,
+                owner_id: ownerId,
+                is_active: input.vehicle.is_active,
+                source: input.vehicle.source,
+                model_name: input.vehicle.model_name,
+                fuel_type: input.vehicle.fuel_type,
+                tank_capacity_l: input.vehicle.tank_capacity_l,
+                avg_consumption_l_100km: input.vehicle.avg_consumption_l_100km,
+                initial_fuel_pct: input.vehicle.initial_fuel_pct,
+                updated_at: input.vehicle.updated_at,
+              },
+              { onConflict: "id" },
+            );
+
+          if (upsertError) {
+            const normalized = parseNormalizedError(upsertError);
+            throw new GroupServiceError(
+              normalized.code,
+              normalized.message,
+              normalized.details,
+            );
+          }
+        }
+      }
+
+      const { data, error } = await client
+        .from("group_members")
+        .update({ vehicle_id: input.vehicleId })
+        .eq("id", input.memberId)
+        .eq("group_id", input.groupId)
+        .select("*")
+        .single();
+
+      if (error) {
+        const normalized = parseNormalizedError(error);
+        throw new GroupServiceError(normalized.code, normalized.message, normalized.details);
+      }
+
+      return GroupMemberDTOSchema.parse(data);
     },
 
     async leaveGroup(groupId: string) {
