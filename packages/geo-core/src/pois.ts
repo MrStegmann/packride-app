@@ -55,6 +55,78 @@ export const POI_ANTI_DETOUR_DEFAULTS = {
   defaultDetourSpeedMps: 40 / 3.6,
 } as const;
 
+export type Top3RefreshBand = "very_far" | "far" | "mid" | "near" | "unknown";
+
+export interface Top3RefreshPolicy {
+  band: Top3RefreshBand;
+  /** Local GPS progress quantization step (0 network cost). */
+  localStepM: number;
+  /** Minimum distance moved before refreshing road-route matrix over the network. */
+  networkDistanceM: number;
+  /** Minimum elapsed ms before refreshing road-route matrix over the network. */
+  networkMinIntervalMs: number;
+}
+
+/**
+ * Optimal adaptive refresh policy keyed by distance to the nearest Top 3 stop.
+ * Separates free local countdown updates from rate-limited routing-proxy calls
+ * (`ROUTING_RATE_LIMIT_PER_MIN = 10`).
+ */
+export const TOP3_REFRESH_POLICIES = {
+  very_far: {
+    band: "very_far",
+    localStepM: 250,
+    networkDistanceM: 5_000,
+    networkMinIntervalMs: 60_000,
+  },
+  far: {
+    band: "far",
+    localStepM: 250,
+    networkDistanceM: 1_500,
+    networkMinIntervalMs: 45_000,
+  },
+  mid: {
+    band: "mid",
+    localStepM: 100,
+    networkDistanceM: 500,
+    networkMinIntervalMs: 20_000,
+  },
+  near: {
+    band: "near",
+    localStepM: 50,
+    networkDistanceM: 150,
+    networkMinIntervalMs: 12_000,
+  },
+  unknown: {
+    band: "unknown",
+    localStepM: 25,
+    networkDistanceM: 500,
+    networkMinIntervalMs: 30_000,
+  },
+} as const satisfies Record<Top3RefreshBand, Top3RefreshPolicy>;
+
+export function getTop3RefreshPolicy(
+  nearestDistanceM: number | null,
+): Top3RefreshPolicy {
+  if (
+    nearestDistanceM === null ||
+    !Number.isFinite(nearestDistanceM) ||
+    nearestDistanceM < 0
+  ) {
+    return TOP3_REFRESH_POLICIES.unknown;
+  }
+  if (nearestDistanceM > 15_000) {
+    return TOP3_REFRESH_POLICIES.very_far;
+  }
+  if (nearestDistanceM >= 3_000) {
+    return TOP3_REFRESH_POLICIES.far;
+  }
+  if (nearestDistanceM >= 1_000) {
+    return TOP3_REFRESH_POLICIES.mid;
+  }
+  return TOP3_REFRESH_POLICIES.near;
+}
+
 export type Top3Result<T extends PoiCandidateInput = PoiCandidateInput> =
   | {
       layout: "separated";
@@ -207,6 +279,14 @@ function toTop3Candidate<T extends PoiCandidateInput>(
 }
 
 function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): number {
+  const exitDiff = (a.exit_s_m ?? Infinity) - (b.exit_s_m ?? Infinity);
+  if (exitDiff !== 0) {
+    return exitDiff;
+  }
+  const detourDiff = (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
+  if (detourDiff !== 0) {
+    return detourDiff;
+  }
   const aHasRoute =
     typeof a.route_distance_m === "number" &&
     Number.isFinite(a.route_distance_m) &&
@@ -218,11 +298,7 @@ function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): numbe
   if (aHasRoute && bHasRoute && a.route_distance_m !== b.route_distance_m) {
     return a.route_distance_m! - b.route_distance_m!;
   }
-  const exitDiff = (a.exit_s_m ?? Infinity) - (b.exit_s_m ?? Infinity);
-  if (exitDiff !== 0) {
-    return exitDiff;
-  }
-  return (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
+  return 0;
 }
 
 /**
@@ -383,11 +459,17 @@ export function evaluateTop3Candidates<T extends PoiCandidateInput>(
     .sort(sortByExitThenDetour);
 
   if (layout === "unified") {
+    const items =
+      valid.length > 0
+        ? valid.slice(0, POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection)
+        : selectTopFuelCandidates(
+            candidates,
+            userProgressM,
+            POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection,
+          );
     return {
       layout: "unified",
-      items: valid
-        .slice(0, POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection)
-        .map((poi) => toTop3Candidate(poi, userProgressM)),
+      items: items.map((poi) => toTop3Candidate(poi, userProgressM)),
     };
   }
 

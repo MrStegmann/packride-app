@@ -92,4 +92,35 @@ describe("Top 3 anti-detour store integration", () => {
       expect(sep.other.map((c) => c.poi.id)).toEqual(["r1"]);
     }
   });
+
+  it("adapts local progress quantization step to nearest stop distance and dismisses noCandidateNotice", () => {
+    const store = createPoisStore({
+      prefs: {
+        getPoiCategoryOverride: () => null,
+        setPoiCategoryOverride: () => undefined,
+      },
+    });
+    store.getState().initializeForGroup("g3", ["fuel"], "separated");
+    store.getState().setPois([
+      makePoi({ id: "distant-fuel", category: "fuel", exit_s_m: 10_000 }),
+    ]);
+
+    // Far band (>= 3 km) quantizes locally to 250 m
+    store.getState().setUserProgressM(100);
+    expect(store.getState().userProgressM).toBe(0);
+    store.getState().setUserProgressM(150);
+    expect(store.getState().userProgressM).toBe(250);
+
+    // Near band (< 1 km) quantizes locally to 50 m
+    store.getState().setPois([
+      makePoi({ id: "near-fuel", category: "fuel", exit_s_m: 1_000 }),
+    ]);
+    store.getState().setUserProgressM(280);
+    expect(store.getState().userProgressM).toBe(300);
+
+    // dismissNoCandidateNotice clears the notice cleanly
+    store.setState({ noCandidateNotice: true });
+    store.getState().dismissNoCandidateNotice();
+    expect(store.getState().noCandidateNotice).toBe(false);
+  });
 });

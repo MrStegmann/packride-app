@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import {
   evaluateTop3Candidates,
+  getTop3RefreshPolicy,
   projectPoisOntoRoute,
   type LatLng,
   type Top3Result,
@@ -111,6 +112,7 @@ export interface PoisStoreState {
   getEffectiveCategories: () => PoiCategory[];
   getVisiblePois: () => PoiDTO[];
   getTop3: () => Top3Result;
+  getNearestTop3DistanceM: () => number | null;
 
   fetchPoisForLocation: (
     lat: number,
@@ -131,6 +133,7 @@ export interface PoisStoreState {
     currentDistanceKm: number,
     stopFrequencyKm?: number,
   ) => Promise<boolean>;
+  dismissNoCandidateNotice: () => void;
 
   processDwellSample: (input: {
     lat: number;
@@ -331,7 +334,10 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     setUserProgressM(progressM) {
-      const quantized = Math.round(Math.max(0, progressM) / 25) * 25;
+      const safeProgressM = Math.max(0, progressM);
+      const nearestM = get().getNearestTop3DistanceM();
+      const stepM = getTop3RefreshPolicy(nearestM).localStepM;
+      const quantized = Math.round(safeProgressM / stepM) * stepM;
       if (quantized === get().userProgressM) {
         return;
       }
@@ -381,6 +387,39 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         get().getEffectiveCategories(),
         top3Layout,
       );
+    },
+
+    getNearestTop3DistanceM() {
+      const { pois, routeMetricsByPoiId, userProgressM } = get();
+      if (pois.length === 0) {
+        return null;
+      }
+      const activeSet = new Set(get().getEffectiveCategories());
+      let nearest = Number.POSITIVE_INFINITY;
+      for (const poi of pois) {
+        if (poi.category !== "fuel" && !activeSet.has(poi.category)) {
+          continue;
+        }
+        if (poi.oneway_opposite) {
+          continue;
+        }
+        if (poi.exit_s_m !== null && userProgressM > poi.exit_s_m + 30) {
+          continue;
+        }
+        const metricDist = routeMetricsByPoiId[poi.id]?.distance_m;
+        const dist =
+          typeof metricDist === "number" &&
+          Number.isFinite(metricDist) &&
+          metricDist >= 0
+            ? metricDist
+            : poi.exit_s_m !== null && Number.isFinite(poi.exit_s_m)
+              ? Math.max(0, poi.exit_s_m - userProgressM)
+              : Number.POSITIVE_INFINITY;
+        if (dist < nearest) {
+          nearest = dist;
+        }
+      }
+      return Number.isFinite(nearest) ? nearest : null;
     },
 
     async fetchPoisForLocation(lat, lng, options) {
@@ -540,6 +579,12 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         stopFrequencyKm,
       );
       set({ reminder: next, noCandidateNotice: false });
+    },
+
+    dismissNoCandidateNotice() {
+      if (get().noCandidateNotice) {
+        set({ noCandidateNotice: false });
+      }
     },
 
     handleReminderSnooze(currentDistanceKm) {

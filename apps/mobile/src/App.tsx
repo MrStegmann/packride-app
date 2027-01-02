@@ -17,8 +17,10 @@ import {
   decodePolyline6,
   evaluatePassedWaypoints,
   getOsmCellKey,
+  getTop3RefreshPolicy,
   haversineDistanceMeters,
   type LatLng,
+  type Top3RefreshBand,
 } from "@packride/geo-core";
 import {
   parseGroupInviteUrl,
@@ -548,6 +550,7 @@ function DrivingLifecycleHost({
   const lastPoiAttemptAtRef = useRef<number>(0);
   const lastPoiMatrixAtRef = useRef<number>(0);
   const lastPoiMatrixOriginRef = useRef<LatLng | null>(null);
+  const lastPoiMatrixBandRef = useRef<Top3RefreshBand>("unknown");
 
   const activeVehicle = useVehicleStore((s) => s.activeVehicle);
   const groups = useGroupStore((s) => s.groups);
@@ -746,41 +749,57 @@ function DrivingLifecycleHost({
                       return;
                     }
                     if (ok) {
+                      const poisState = usePoisStore.getState();
                       lastPoiMatrixAtRef.current = Date.now();
                       lastPoiMatrixOriginRef.current = {
                         lat: frame.lat,
                         lng: frame.lng,
                       };
-                      void usePoisStore
-                        .getState()
-                        .refreshPoiRouteDistances(
-                          { lat: frame.lat, lng: frame.lng },
-                          frame.heading_deg,
-                        );
+                      lastPoiMatrixBandRef.current = getTop3RefreshPolicy(
+                        poisState.getNearestTop3DistanceM(),
+                      ).band;
+                      void poisState.refreshPoiRouteDistances(
+                        { lat: frame.lat, lng: frame.lng },
+                        frame.heading_deg,
+                      );
                     }
                   });
               } else {
+                const poisState = usePoisStore.getState();
+                const policy = getTop3RefreshPolicy(
+                  poisState.getNearestTop3DistanceM(),
+                );
+                const bandRank: Record<Top3RefreshBand, number> = {
+                  very_far: 4,
+                  far: 3,
+                  mid: 2,
+                  near: 1,
+                  unknown: 5,
+                };
+                const crossedCloserBand =
+                  bandRank[policy.band] < bandRank[lastPoiMatrixBandRef.current];
                 const movedSinceMatrixM = lastPoiMatrixOriginRef.current
                   ? haversineDistanceMeters(lastPoiMatrixOriginRef.current, {
                       lat: frame.lat,
                       lng: frame.lng,
                     })
                   : Number.POSITIVE_INFINITY;
-                if (
-                  nowMs - lastPoiMatrixAtRef.current >= 30_000 &&
-                  movedSinceMatrixM >= 300
-                ) {
+                const elapsedMatrixMs = nowMs - lastPoiMatrixAtRef.current;
+                const shouldRefreshMatrix =
+                  (elapsedMatrixMs >= policy.networkMinIntervalMs &&
+                    movedSinceMatrixM >= policy.networkDistanceM) ||
+                  (crossedCloserBand && elapsedMatrixMs >= 6_000);
+                if (shouldRefreshMatrix) {
                   lastPoiMatrixAtRef.current = nowMs;
                   lastPoiMatrixOriginRef.current = {
                     lat: frame.lat,
                     lng: frame.lng,
                   };
-                  void usePoisStore
-                    .getState()
-                    .refreshPoiRouteDistances(
-                      { lat: frame.lat, lng: frame.lng },
-                      frame.heading_deg,
-                    );
+                  lastPoiMatrixBandRef.current = policy.band;
+                  void poisState.refreshPoiRouteDistances(
+                    { lat: frame.lat, lng: frame.lng },
+                    frame.heading_deg,
+                  );
                 }
               }
             }

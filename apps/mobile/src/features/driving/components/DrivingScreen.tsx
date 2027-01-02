@@ -1566,6 +1566,9 @@ export function DrivingScreen({
             reminder={reminder}
             noCandidateNotice={noCandidateNotice}
             isSolo={isSoloRider}
+            onDismissNotice={() => {
+              poisStoreHook.getState().dismissNoCandidateNotice();
+            }}
             onYes={() => {
               void poisStoreHook
                 .getState()

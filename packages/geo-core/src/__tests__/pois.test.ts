@@ -3,8 +3,10 @@ import {
   evaluateTop3Candidates,
   formatPoiDistance,
   getOsmCellKey,
+  getTop3RefreshPolicy,
   isWithinSpainFuelCoverage,
   projectPoisOntoRoute,
+  TOP3_REFRESH_POLICIES,
   type PoiCandidateInput,
 } from "../pois.ts";
 
@@ -202,16 +204,16 @@ describe("evaluateTop3Candidates", () => {
     expect(projected[1]?.oneway_opposite).toBe(true);
   });
 
-  it("prefers route_distance_m over exit_s_m delta for Top 3 ranking and display", () => {
+  it("ranks Top 3 by route exit_s_m while displaying GPS route_distance_m when available", () => {
     const candidates: PoiCandidateInput[] = [
       makePoi({
-        id: "near-straight-far-road",
+        id: "near-exit-far-road",
         exit_s_m: 600,
         route_distance_m: 3400,
         route_duration_sec: 240,
       }),
       makePoi({
-        id: "far-straight-near-road",
+        id: "far-exit-near-road",
         exit_s_m: 1500,
         route_distance_m: 1200,
         route_duration_sec: 90,
@@ -222,13 +224,39 @@ describe("evaluateTop3Candidates", () => {
     expect(result.layout).toBe("unified");
     if (result.layout === "unified") {
       expect(result.items.map((i) => i.poi.id)).toEqual([
-        "far-straight-near-road",
-        "near-straight-far-road",
+        "near-exit-far-road",
+        "far-exit-near-road",
       ]);
-      expect(result.items[0]?.distance_to_exit_m).toBe(1200);
-      expect(result.items[0]?.formatted_distance).toBe("1.2 km");
-      expect(result.items[1]?.formatted_distance).toBe("3.4 km");
+      expect(result.items[0]?.distance_to_exit_m).toBe(3400);
+      expect(result.items[0]?.formatted_distance).toBe("3.4 km");
+      expect(result.items[1]?.distance_to_exit_m).toBe(1200);
+      expect(result.items[1]?.formatted_distance).toBe("1.2 km");
     }
+  });
+
+  it("falls back to relaxed forward fuel stations in unified layout when no strict candidates exist", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({ id: "far-fuel-1", category: "fuel", exit_s_m: 4000, detour_distance_m: 2200, detour_duration_sec: 180 }),
+      makePoi({ id: "far-fuel-2", category: "fuel", exit_s_m: 8000, detour_distance_m: 900, detour_duration_sec: 300 }),
+    ];
+
+    const result = evaluateTop3Candidates(candidates, 0, ["rest_area"], "unified");
+    expect(result.layout).toBe("unified");
+    if (result.layout === "unified") {
+      expect(result.items.map((i) => i.poi.id)).toEqual(["far-fuel-1", "far-fuel-2"]);
+      expect(result.items[0]?.formatted_distance).toBe("4.0 km");
+    }
+  });
+
+  it("returns optimal adaptive refresh policies by distance band", () => {
+    expect(getTop3RefreshPolicy(null)).toEqual(TOP3_REFRESH_POLICIES.unknown);
+    expect(getTop3RefreshPolicy(20_000)).toEqual(TOP3_REFRESH_POLICIES.very_far);
+    expect(getTop3RefreshPolicy(5_000)).toEqual(TOP3_REFRESH_POLICIES.far);
+    expect(getTop3RefreshPolicy(3_000)).toEqual(TOP3_REFRESH_POLICIES.far);
+    expect(getTop3RefreshPolicy(2_000)).toEqual(TOP3_REFRESH_POLICIES.mid);
+    expect(getTop3RefreshPolicy(1_000)).toEqual(TOP3_REFRESH_POLICIES.mid);
+    expect(getTop3RefreshPolicy(999)).toEqual(TOP3_REFRESH_POLICIES.near);
+    expect(getTop3RefreshPolicy(250)).toEqual(TOP3_REFRESH_POLICIES.near);
   });
 
   it("fills up to 3 forward fuel stations in separated layout when fewer than 3 pass strict detour limits or fuel is hidden", () => {

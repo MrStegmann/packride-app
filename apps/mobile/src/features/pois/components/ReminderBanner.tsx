@@ -1,14 +1,18 @@
+import { useEffect } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import {
   REMINDER_DEFAULTS,
   type ReminderState,
 } from "../services/reminder-engine.ts";
 
+const NO_CANDIDATE_NOTICE_TIMEOUT_MS = 6_000;
+
 export interface ReminderBannerProps {
   reminder: ReminderState;
   onYes: () => void;
   onNo: () => void;
   onSnooze: () => void;
+  onDismissNotice?: () => void;
   onVoiceCommand?: (utterance: string) => void;
   noCandidateNotice?: boolean;
   isSolo?: boolean;
@@ -30,15 +34,29 @@ export function ReminderBanner({
   onYes,
   onNo,
   onSnooze,
+  onDismissNotice,
   noCandidateNotice = false,
 }: ReminderBannerProps) {
+  useEffect(() => {
+    if (!noCandidateNotice || !onDismissNotice) {
+      return;
+    }
+    const timer = setTimeout(onDismissNotice, NO_CANDIDATE_NOTICE_TIMEOUT_MS);
+    return () => clearTimeout(timer);
+  }, [noCandidateNotice, onDismissNotice]);
+
   if (noCandidateNotice) {
     return (
-      <View style={styles.noticeContainer} accessibilityRole="alert">
+      <Pressable
+        style={styles.noticeContainer}
+        onPress={onDismissNotice}
+        accessibilityRole="alert"
+        accessibilityLabel="No hay paradas válidas en tu sentido dentro del desvío máximo. Pulsa para cerrar."
+      >
         <Text style={styles.noticeText} numberOfLines={2}>
           No hay paradas válidas en tu sentido dentro del desvío máximo.
         </Text>
-      </View>
+      </Pressable>
     );
   }
 
