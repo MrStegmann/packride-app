@@ -17,6 +17,7 @@ export default defineConfig({
         "src/features/route-planning/services/route-proxy-client.ts",
         "src/features/driving/store/use-driving-store.ts",
         "src/features/driving/services/telemetry-map-controller.ts",
+        "src/features/stop-consensus/**/*.ts",
       ],
       exclude: ["src/**/*.{test,spec}.ts", "src/**/__tests__/**"],
       thresholds: {
