@@ -1,133 +1,162 @@
-# Auditoría de Rendimiento Móvil (CPU, RAM y Respuesta Táctil) — Modo `driving`
+# Auditoría de Rendimiento Móvil (CPU, RAM, Arranque y Respuesta Táctil) — PackRide
 
 **Fecha:** 2027-01-02  
-**Ámbito:** `apps/mobile` (`@packride/mobile`, React Native 0.79.6, Expo 53, `@maplibre/maplibre-react-native` ^10.1.3, Zustand 5) y `packages/geo-core`  
-**Síntoma reportado:** Consumo drástico de recursos durante el modo `driving`. El emulador se ralentiza progresivamente y tarda en responder a las interacciones táctiles, llegando a confundir arrastres/paneos sobre el mapa con pulsaciones largas (*long press* → abrir tarjeta "Añadir parada").
+**Ámbito:** `apps/mobile` (`@packride/mobile`, React Native 0.79.6, React 19.0.0, Expo ~53.0.0, Fabric / `newArchEnabled=true`, Hermes, `@maplibre/maplibre-react-native ^10.1.3`, Zustand 5, `expo-sqlite`, `expo-secure-store`, `react-native-mmkv`, Zod 3) y `packages/*`.  
+**Síntoma:** La aplicación parece consumir recursos drásticamente. El emulador comienza a ralentizarse y tardar en responder desde el principio (desde la ventana de inicio/home de la aplicación). Se presumen multiclics (sonido de múltiples clics detectados al interaccionar) en toda la aplicación, retardos prolongados de +4 segundos hasta que la aplicación reacciona. Stuttering constante.
 
 ---
 
-## 1. Diagnóstico Ejecutivo y Causa del Síntoma
+## 1. Evidencia Cuantitativa del Repositorio
 
-El modo `driving` fue diseñado con una buena intención arquitectónica (`TelemetryMapController` imperativo fuera de React), pero en la práctica **esa separación está rota en varios puntos críticos**. En lugar de aislar las actualizaciones de alta frecuencia en el hilo nativo, la aplicación provoca una **tormenta continua de re-renders en cascada, serialización GeoJSON por el bridge/Fabric, doble seguimiento GPS concurrente y desmontaje/remontaje del nodo `<MapLibreGL.Camera />` en mitad de un gesto táctil**.
+Métricas medidas directamente sobre el código de producción en `apps/mobile/src` (excluyendo `__tests__`):
 
-### Por qué un arrastre se confunde con un "mantener pulsado" (`onLongPress`)
+| Métrica | Valor actual | Lectura de impacto |
+| :--- | :---: | :--- |
+| `<Pressable>` en toda la app | **140** | Ninguno tiene feedback táctil inmediato. |
+| `<Pressable>` con `android_ripple` | **0 / 140** | Sin respuesta nativa del hilo UI en Android. |
+| `<Pressable>` con `style={({ pressed }) => ...}` | **0 / 140** | Sin respuesta visual de pulsación mientras JS procesa. |
+| `React.lazy` / `<Suspense>` | **0** | Toda la app se carga antes de pintar Home. |
+| `inlineRequires` en [metro.config.js](file:///d:/Github/PackRide/apps/mobile/metro.config.js#L1-L16) | **No configurado** | Evaluación ansiosa (*eager*) de MapLibre, Camera, QR, SVG, SQLite, Supabase, Zod en arranque. |
+| Componentes con `memo()` | **2** | Solo `PoiMapLayer` y `FuelStopHighlightLayer`. |
+| `<ScrollView>` vs `<FlatList>`/`FlashList` | **11 vs 2** | Listas sin virtualización en Home, Lobby y Perfil. |
+| `<Modal>` declarativos | **13** | Varios montados permanentemente aunque `visible={false}` (4 solo en `GroupLobbyScreen`). |
+| Llamadas Zod `.parse()` / `.safeParse()` | **65 / 17 (82)** | Validación síncrona repetida en fronteras internas (SQLite, MMKV, servicios). |
+| `enableProguardInReleaseBuilds` / `shrinkResources` | **`false` por defecto** | Sin reducción/optimización R8 en [build.gradle](file:///d:/Github/PackRide/apps/mobile/android/app/build.gradle#L64-L115). |
+| Tamaño de los 4 archivos principales | **2319 / 1686 / 1623 / 1417 líneas** | `DrivingScreen.tsx`, `GroupLobbyScreen.tsx`, `App.tsx`, `RoutePlanningScreen.tsx`. |
 
-En Android/MapLibre, un *long press* se dispara cuando el dedo permanece sobre la pantalla más de ~500 ms sin que el *gesture recognizer* nativo detecte suficiente desplazamiento (*touch slop*) y cancele el temporizador. En PackRide convergen tres factores que disparan este fallo:
+---
 
-1. **Bloqueo del hilo JS y caídas de FPS (>500 ms por frame):** los re-renders globales cada 1 s desde `App.tsx`, el `setInterval` cada 250 ms en `DrivingScreen.tsx` y los cálculos `O(N)` de polilínea saturan el hilo JS y el bridge.
-2. **Desmontaje de `<MapLibreGL.Camera />` en mitad del toque:** `onTouchStart` llama a `handleManualInteraction()` → `setCameraMode("free")` → desmonta `<MapLibreGL.Camera />` (`DrivingScreen.tsx:1030`) mientras el dedo aún está arrastrando. Fabric ejecuta una mutación estructural del árbol de vistas nativo durante el gesto, interrumpiendo el flujo de eventos de movimiento.
-3. **Ausencia de protección en `onLongPress`:** `handleMapLongPress` (`DrivingScreen.tsx:354-372`) no descarta eventos si el usuario estaba arrastrando o si el mapa estaba en transición reciente.
+## 2. Diagnóstico Ejecutivo: Por qué ocurre desde Home, los +4 s y los multiclics
+
+El problema **no es exclusivo del modo `driving`** (de hecho, las fugas críticas del bucle de 250 ms, `decodePolyline6` en render, `ownProgressSM` en `App.tsx` y desmontaje de `Camera` ya se corrigieron en el commit `4220681`). El síntoma actual empieza **desde el primer segundo en Home** y afecta a toda la app por la convergencia de **cuatro fallos estructurales**:
+
+1. **Carga ansiosa total antes de pintar Home:** [metro.config.js](file:///d:/Github/PackRide/apps/mobile/metro.config.js#L1-L16) no activa `inlineRequires: true` y [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1-L390) importa estáticamente todas las pantallas y librerías nativas pesadas, instanciando ~16 servicios, abriendo SQLite (`PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL;`) e inicializando MMKV **antes del primer frame**.
+2. **Tormenta concurrente en el montaje de `App.tsx`:** al arrancar Home se lanzan en paralelo `auth.bootstrap()` (con lecturas chunked a Android Keystore/`expo-secure-store`), `NetInfo.addEventListener()` (que dispara `handleConnectivityChange` y `loadGroups`), el efecto de `isSessionReady` (que dispara `loadGroups` por segunda vez), `loadVehicle()`, `loadPreferences()`, `backfillOwnerId()` y `onResumeSync()`. Toda operación SQLite pasa por una única cola FIFO (`LocalRepository.opQueue`) ejecutando `DELETE + INSERT` y `Schema.parse()` fila por fila.
+3. **Causa directa de los "múltiples clics" y retardos de +4 s:**
+   - Android reproduce el sonido de clic en el **hilo nativo de UI** en cuanto se pulsa un `Pressable`, **antes** de que el evento se procese en el hilo JS.
+   - Con el hilo JS bloqueado (por el arranque, SQLite/Keystore, Zod y re-renders globales de `App.tsx`) y **0 de 140 `<Pressable>` con `android_ripple` o estilo `pressed`**, el usuario no ve ninguna reacción y vuelve a pulsar.
+   - Todos los toques quedan encolados y, cuando JS se libera segundos después, se ejecutan en ráfaga porque la mayoría de botones (navegación en Home, Lobby, modales) carecen de *lock* síncrono anti-reentrada.
+4. **Stuttering continuo en toda la app:** `App.tsx` (1623 líneas) está suscrito a 20+ slices de estado y recrea lambdas inline hacia la pantalla activa. Las pantallas más grandes (`DrivingScreen`, `GroupLobbyScreen`, `RoutePlanningScreen`) son monolitos sin `React.memo` ni virtualización de listas; en `driving`, `syncMapHeading` sigue disparando `setState` en cada `onRegionIsChanging`.
 
 ```mermaid
 flowchart TD
-    GPS1["LocationService (1 Hz, BestForNavigation)"] --> OLF["App.tsx onLocalFrame"]
-    GPS2["subscribeToGpsLocation (1 Hz, High)"] --> DS_FB["DrivingScreen fallback marker"]
-    OLF --> PS1["usePoisStore.setUserProgressM (set incondicional)"]
-    OLF --> PS2["usePoisStore.processDwellSample (set incondicional)"]
-    OLF --> DS_HUD["useDrivingStore.setHudTelemetry (ownProgressSM)"]
-    DS_HUD --> APP_RR["Re-render COMPLETO de App.tsx (cada 1 s)"]
-    APP_RR --> DEC["decodePolyline6 en render body + nuevas props inline"]
-    PS1 --> DS_RR["Re-render COMPLETO de DrivingScreen (sin selector)"]
-    PS2 --> DS_RR
-    DEC --> DS_RR
-    INT["setInterval 250 ms (4 Hz)"] --> CTRL["TelemetryMapController.tick()"]
-    CTRL --> NP["3x setNativeProps(GeoJSON) + setCamera(easeTo 200 ms)"]
-    DS_RR --> ML["Reconstrucción GeoJSON + re-render capas MapLibre/SVG"]
-    NP --> ML
-    ML --> STALL["Saturación CPU/RAM/GPU + Desmontaje Camera en onTouchStart"]
-    STALL --> LP["Falso onLongPress ('Añadir parada') durante arrastre"]
+    BOOT["Arranque JS (sin inlineRequires ni React.lazy)"] --> EAGER["Carga + evaluación de MapLibre, Camera, QR, SVG, SQLite, MMKV, Supabase, Zod"]
+    EAGER --> INST["16 servicios instanciados síncronamente en App.tsx"]
+    INST --> STORM["Tormenta de montaje: bootstrap() + NetInfo + isSessionReady + loadVehicle + backfill"]
+    STORM --> KEY["SecureStore chunked (Keystore lento en emulador)"]
+    STORM --> SQLQ["LocalRepository.opQueue (FIFO única) + DELETE/INSERT + 82 usos de Zod"]
+    KEY --> BLOCK["Bloqueo del hilo JS (+4 s en emulador)"]
+    SQLQ --> BLOCK
+    BLOCK --> TAP["Usuario toca -> Android suena clic en hilo UI"]
+    TAP --> NOFB["0/140 Pressable con ripple/pressed -> parece congelada"]
+    NOFB --> MULTI["Usuario repite toque -> múltiples sonidos de clic encolados"]
+    MULTI --> BURST["Al liberarse JS: handlers sin lock se ejecutan en ráfaga"]
 ```
 
 ---
 
-## 2. Resumen Priorizado de Candidatos
+## 3. Estado de Mejoras Previas (Ya aplicadas en `4220681`)
 
-| ID | Candidato | Ubicación | Prioridad | Impacto principal |
-| :--- | :--- | :--- | :--- | :--- |
-| **C-01** | Bucle `setInterval(250 ms)` con `buildLayers()`, `3× setNativeProps` y `setCamera(easeTo)` continuos | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L849-L891) | **Crítico** | CPU, GPU (3D 50°), Bridge, RAM/GC |
-| **C-02** | Suscripción sin selector a `usePoisStore()` + mutaciones incondicionales cada 1 s | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L183), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L257-L259) | **Crítico** | Re-renders en cascada, CPU, GC |
-| **C-03** | `App.tsx` suscrito a `ownProgressSM` + `decodePolyline6` en el cuerpo del render + props inline | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L421), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1383-L1522) | **Crítico** | CPU, RAM/GC, Re-renders globales |
-| **C-04** | Gestión de gestos: `onTouchMove`/`onRegionIsChanging` disparan `setState` + desmontaje de `<MapLibreGL.Camera />` + `onLongPress` sin guarda | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L354-L372), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L965-L1044) | **Crítico** | Latencia táctil, falsos *long press* |
-| **A-01** | Doble suscripción GPS simultánea de alta precisión | [location-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/location-service.ts#L310-L370), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L808-L832), [current-location.ts](file:///d:/Github/PackRide/apps/mobile/src/features/route-planning/services/current-location.ts#L179-L189) | **Alto** | CPU, batería, IPC nativo Android |
-| **A-02** | Asignaciones masivas por frame y recálculo sin *dirty check* en `TelemetryMapController` | [telemetry-map-controller.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-map-controller.ts#L346-L561) | **Alto** | RAM, presión sobre el GC de Hermes |
-| **A-03** | Decodificación y proyección `O(N)` de polilínea redundantes (hasta 7× por actualización) | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L511-L535), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L251-L300), [linear-referencing.ts](file:///d:/Github/PackRide/packages/geo-core/src/linear-referencing.ts#L77-L152) | **Alto** | CPU, RAM, *stalls* en rutas largas |
-| **A-04** | Renderizado continuo de `DrivingScreen` en mapa 3D (`pitch 50°`) + `PoiMapLayer` sin `React.memo` y `SymbolLayer` con `allowOverlap` | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1061-L1249), [PoiMapLayer.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/PoiMapLayer.tsx#L35-L286) | **Alto** | GPU/OpenGL ES del emulador, CPU |
-| **M-01** | `SpeedLimitService` consulta HTTP POST `verbose: true` a Valhalla `/locate` cada 2.5 s / 25 m | [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L10-L12), [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L285-L331) | **Medio** | CPU (JSON parse), red, GC |
-| **M-02** | `refreshPoiRouteDistances` cada 15 s / 150 m muta todo el array `pois` | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L830-L845), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L397-L409) | **Medio** | Re-renders de mapa, red |
-| **M-03** | Subcomponentes HUD y SVG sin `React.memo` (`Top3Widget`, `TripSummaryPanel`, `SpeedLimitBadge`) | [Top3Widget.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/Top3Widget.tsx#L183-L236), [TripSummaryPanel.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/TripSummaryPanel.tsx#L126-L270), [SpeedLimitBadge.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/SpeedLimitBadge.tsx#L13-L32) | **Medio** | CPU (reconciliación React y `react-native-svg`) |
-| **M-04** | `syncMapHeading` actualiza estado React (`setMapHeadingDeg`) en cada `onRegionIsChanging` | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L560-L574), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1006-L1027) | **Medio** | Frame drops durante arrastre/rotación |
-| **B-01** | Doble validación Zod (`TelemetryFrameDTOSchema.safeParse`) en envío y recepción | [telemetry-channel.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-channel.ts#L63-L108) | **Bajo** | CPU en grupos grandes |
-| **B-02** | `tickReminder` duplicado (efecto por `ownProgressSM` + `setInterval(5_000)`) | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1018-L1035), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1072-L1102) | **Bajo** | CPU, mutaciones de estado innecesarias |
+Verificado directamente en el código actual (se descartan como causa activa):
+
+| Componente | Estado verificado |
+| :--- | :--- |
+| `ownProgressSM` en render de `App.tsx` | **Ya corregido** (`useDrivingStore.subscribe` en [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1057-L1065)). |
+| `decodePolyline6` sin `useMemo` en `App.tsx` | **Ya corregido** ([App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L502-L509)). |
+| `usePoisStore()` sin selector en `DrivingScreen` | **Ya corregido** (selectores atómicos en [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L254-L280)). |
+| Guardas de igualdad en `use-pois-store.ts` | **Ya corregido** (`setUserProgressM` cuantizado a 25 m, `processDwellSample` y `tickReminder` con early-return). |
+| `setInterval(250 ms)` incondicional en `DrivingScreen` | **Ya corregido** (solo activo si `controller.hasActiveAnimations()` es `true`). |
+| Desmontaje de `<MapLibreGL.Camera />` y `onLongPress` | **Ya corregido** (cámara siempre montada + `shouldIgnoreLongPressAfterPan`). |
+| `PoiMapLayer` / `FuelStopHighlightLayer` sin `memo` | **Ya corregido** (envueltos en `memo()`). |
+| `projectPointOntoPolyline` siempre `O(N)` | **Ya corregido** (ventana local `[idx - 5, idx + 30]` con fallback `O(N)`). |
+| Doble watcher GPS en `DrivingScreen` | **Mitigado** (se desuscribe al llegar el primer `selfFeature`). |
 
 ---
 
-## 3. Análisis Detallado y Plan de Mejoras por Candidato
+## 4. Resumen Priorizado de Candidatos Actuales
+
+| ID | Candidato | Ubicación | Prioridad | Impacto principal |
+| :--- | :--- | :--- | :--- | :--- |
+| **C-01** | Sin `inlineRequires` en Metro + imports estáticos totales + 16 servicios creados en *module scope* | [metro.config.js](file:///d:/Github/PackRide/apps/mobile/metro.config.js#L1-L16), [index.ts](file:///d:/Github/PackRide/apps/mobile/index.ts#L1-L5), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1-L390) | **Crítico** | TTI en Home, CPU y RAM desde el arranque |
+| **C-02** | Tormenta de arranque (`NetInfo` + `isSessionReady` + `bootstrap` + `loadVehicle` + `backfill`) sobre `LocalRepository.opQueue` y `SecureStore` chunked | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L976-L1026), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1150-L1157), [use-group-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/groups/store/use-group-store.ts#L137-L157), [local-repository.ts](file:///d:/Github/PackRide/apps/mobile/src/features/sync/db/local-repository.ts#L186-L202), [secure-storage.ts](file:///d:/Github/PackRide/apps/mobile/src/features/auth/services/secure-storage.ts#L80-L133) | **Crítico** | Retardos +4 s al iniciar y abrir Home |
+| **C-03** | **0/140 `<Pressable>`** con `android_ripple` o feedback `pressed` y falta de lock anti-reentrada en navegación y acciones | [HomeGroupsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx#L82-L215), [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L415-L700), [AccountSettingsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/auth/components/AccountSettingsScreen.tsx#L140-L370), [JoinConfirmationModal.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/JoinConfirmationModal.tsx#L50-L170) | **Crítico** | Multiclics (sonidos repetidos), navegación/peticiones duplicadas |
+| **C-04** | `App.tsx` (1623 líneas) suscrito a 20+ slices de estado + lambdas inline + efecto de `driving` disparado en Home | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L412-L445), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L539-L580), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1285-L1550) | **Crítico** | Re-renders globales y stuttering en toda la app |
+| **A-01** | Triple validación Zod síncrona (65 `.parse()` + 17 `.safeParse()`) en SQLite, MMKV y servicios | [local-repository.ts](file:///d:/Github/PackRide/apps/mobile/src/features/sync/db/local-repository.ts#L98-L184), [mmkv-prefs.ts](file:///d:/Github/PackRide/apps/mobile/src/shared/mmkv-prefs.ts#L250-L300), [group-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/groups/services/group-service.ts#L204-L226) | **Alto** | CPU síncrono y presión GC en Hermes |
+| **A-02** | `HomeGroupsScreen.tsx` usa `ScrollView` + doble `.filter()` sin memoizar + closures inline | [HomeGroupsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx#L47-L215) | **Alto** | CPU/RAM en Home y stuttering en scroll |
+| **A-03** | `syncMapHeading` hace `setState` en cada `onRegionIsChanging` + `onTouchMove` llama `handleManualInteraction` en cada píxel | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L803-L816), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1239-L1290) | **Alto** | Re-renders de 2319 líneas durante gestos de mapa |
+| **A-04** | Monolito `DrivingScreen.tsx` (2319 líneas) + `pitch 50°` 3D + `SymbolLayer` con `allowOverlap` en emulador | [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1170-L1520) | **Alto** | GPU/OpenGL por software y reconciliación React |
+| **A-05** | Build Android de desarrollo (`dev-client` sin minificar, 4 ABIs, R8/`shrinkResources` desactivados en release) | [gradle.properties](file:///d:/Github/PackRide/apps/mobile/android/gradle.properties#L30-L42), [build.gradle](file:///d:/Github/PackRide/apps/mobile/android/app/build.gradle#L64-L115) | **Alto** | Penalización 4×–8× en CPU/TTI del emulador |
+| **M-01** | `GroupLobbyScreen.tsx` (1686 líneas): cálculos `O(N²)` en render, `ScrollView` y 4 `<Modal>` montados permanentemente | [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L140-L240), [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L877-L1062) | **Medio** | CPU/RAM y stutter al abrir/editar Lobby |
+| **M-02** | `ProfileSettingsScreen.tsx` (885 líneas) usa `<Modal>` con `<ScrollView>` interno sin virtualizar | [ProfileSettingsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx#L273-L478) | **Medio** | RAM y scroll lag en catálogo de vehículos |
+| **M-03** | `SpeedLimitService` hace `POST` `verbose: true` a Valhalla `/locate` cada 2.5 s / 25 m | [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L10-L15) | **Medio** | CPU (JSON parse), red y GC en ruta |
+| **M-04** | `refreshPoiRouteDistances` reconstruye todo el array `pois` cada 15 s / 150 m | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L830-L855), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L430-L470) | **Medio** | Re-serialización de GeoJSON en MapLibre |
+| **M-05** | `Top3Widget`, `TripSummaryPanel` y `SpeedLimitBadge` sin `React.memo` | [Top3Widget.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/Top3Widget.tsx#L183-L236), [TripSummaryPanel.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/TripSummaryPanel.tsx#L130-L290), [SpeedLimitBadge.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/SpeedLimitBadge.tsx#L13-L32) | **Medio** | Reconciliación React y `react-native-svg` |
+| **B-01** | `LocationService.staleSpeedTimer` usa `setInterval(1000 ms)` permanente | [location-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/location-service.ts#L393-L398) | **Bajo** | Despertares JS innecesarios durante viaje |
+| **B-02** | Doble validación Zod en `telemetry-channel.ts` (`sendFrame` + recepción) | [telemetry-channel.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-channel.ts#L63-L108) | **Bajo** | CPU menor en grupos grandes |
+| **B-03** | `RoutePlanningScreen.tsx` (1417 líneas) importado estáticamente desde `App.tsx` | [RoutePlanningScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx#L118-L148) | **Bajo** | Tamaño del arranque inicial |
+| **B-04** | Asignaciones `.map()` en `TelemetryMapController.buildLayers()` con remotos | [telemetry-map-controller.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-map-controller.ts#L565-L645) | **Bajo** | Presión menor GC en grupos |
+| **B-05** | `fullRangeKm` / `remainingFuelPct` duplicados en 4 sitios | [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1030-L1065), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L390-L410) | **Bajo** | Mantenibilidad y cálculo redundante |
+
+---
+
+## 5. Análisis Independiente y Plan de Mejoras por Candidato
 
 ### Nivel: Crítico
 
 ---
 
-#### C-01 — Bucle `setInterval(250 ms)` en `DrivingScreen.tsx`
-- **Archivo:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L849-L891) y [applyCameraTarget](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L407-L426)
-- **Por qué es un candidato:**
-  - Ejecuta `controller.tick()` **4 veces por segundo** de forma incondicional, incluso cuando el dispositivo está quieto o en un emulador sin movimiento.
-  - En cada tick llama 3 veces a `ShapeSource.setNativeProps({ shape })` (`self`, `leader`, `peers`), serializando y enviando 3 `FeatureCollection` GeoJSON completas desde JS al hilo nativo de MapLibre.
-  - Además, cuando `canFollowCamera()` es verdadero, llama a `cameraRef.current?.setCamera({ ... animationDuration: 200, animationMode: "easeTo" })`. Una animación de 200 ms re-disparada cada 250 ms mantiene el motor gráfico 3D de MapLibre en **renderizado continuo permanente**, disparando el uso de CPU/GPU del emulador.
+#### C-01 — Carga ansiosa total en `metro.config.js`, `index.ts` y `App.tsx`
+- **Archivos:** [metro.config.js](file:///d:/Github/PackRide/apps/mobile/metro.config.js#L1-L16), [index.ts](file:///d:/Github/PackRide/apps/mobile/index.ts#L1-L5), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1-L390)
+- **Por qué es candidato:**
+  - `metro.config.js` carece de `transformer.getTransformOptions` con `inlineRequires: true`. Hermes ejecuta todos los módulos importados antes de renderizar `HomeGroupsScreen`.
+  - En *module scope* de `App.tsx` se cargan estáticamente `@maplibre/maplibre-react-native`, `expo-camera`, `react-native-qrcode-svg`, `react-native-svg`, `expo-speech`, `expo-location`, `expo-task-manager` y se instancian ~16 servicios (`LocationService`, `SpeedLimitService`, `LiveRouteRerouter`, `TelemetryMapController`, `SyncEngine`, realtime managers, etc.) aunque el usuario esté en Home.
 - **Plan de mejora:**
-  1. Sustituir el `setInterval` fijo de 250 ms por una suscripción al callback `onRenderLayers` de `TelemetryMapController`, ejecutando un tick periódico **solo cuando existan animaciones activas** (interpolación de `self`, recuperación o *Dead Reckoning* en marcha).
-  2. Emitir `setNativeProps` únicamente para la capa (`self`, `leader`, `peers`) cuyo contenido haya cambiado realmente.
-  3. Aumentar el umbral de `hasCameraTargetChanged` (ej. `latDiff > 2e-5 || lngDiff > 2e-5 || headingDiff >= 3 || zoomDiff >= 0.1`) y desacoplar el `easeTo` para que coincida con la cadencia real del GPS (`~800–1000 ms`) o usar `animationDuration` acorde al intervalo real.
-- **Por qué va a mejorar:** Elimina hasta un 75–90 % de las serializaciones JS→Nativo innecesarias y deja descansar el loop de rasterización OpenGL/ANGLE cuando no hay cambios reales en la posición o el rumbo.
+  1. Activar `inlineRequires: true` en `apps/mobile/metro.config.js` dentro de `config.transformer.getTransformOptions`.
+  2. Cargar pantallas secundarias (`DrivingScreen`, `RoutePlanningScreen`, `GroupLobbyScreen`, `QrScannerScreen`, `AccountSettingsScreen`, `ProfileSettingsScreen`, `PreferencesSettingsScreen`) con `React.lazy()` + `<Suspense fallback={<LoadingScreen />}>`.
+  3. Diferir la instanciación de servicios de conducción (`LocationService`, `SpeedLimitService`, `LiveRouteRerouter`, `TelemetryMapController`, `telemetryChannel`) a getters *lazy singleton* que solo se creen al iniciar/reanudar un viaje.
+- **Por qué mejorará:** Reduce de forma inmediata el tiempo de evaluación JS en arranque (TTI), la CPU inicial y la memoria RAM consumida en Home antes de abrir ningún mapa.
 
 ---
 
-#### C-02 — Suscripción global a `usePoisStore()` + mutaciones incondicionales cada 1 s
-- **Archivos:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L183), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L257-L259), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L417-L423), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L468-L493), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L850-L858)
-- **Por qué es un candidato:**
-  - En `DrivingScreen.tsx:183` se ejecuta `const poisState = poisStoreHook ? poisStoreHook() : null;` **sin selector**. En Zustand, llamar al hook sin selector suscribe el componente completo a **cualquier** mutación de cualquier campo del store.
-  - En `use-pois-store.ts`:
-    - `setUserProgressM(progressM)` hace `set({ userProgressM: ... })` sin comprobar si cambió (y en `App.tsx` se llama con el valor bruto `frame.progress_s_m` cada 1 s).
-    - `processDwellSample(...)` hace `set({ dwellState: res.state })` **siempre**, aunque `!input.acceptedStopPoi || !isSlowEnough` devuelva un nuevo objeto inicial vacío cada segundo.
-    - `tickReminder(...)` hace `set({ reminder: res.state })` aunque `res.state === get().reminder`.
-  - Resultado: **2 a 3 re-renders completos garantizados de `DrivingScreen` (más todas sus capas de mapa y widgets) cada segundo**, aunque no haya ningún POI ni recordatorio activo.
+#### C-02 — Tormenta de arranque sobre `LocalRepository.opQueue`, `loadGroups()` y `SecureStore` chunked
+- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L976-L1026), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1150-L1157), [use-group-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/groups/store/use-group-store.ts#L137-L157), [local-repository.ts](file:///d:/Github/PackRide/apps/mobile/src/features/sync/db/local-repository.ts#L186-L202), [secure-storage.ts](file:///d:/Github/PackRide/apps/mobile/src/features/auth/services/secure-storage.ts#L80-L133)
+- **Por qué es candidato:**
+  - En el primer montaje compiten `auth.bootstrap()`, `NetInfo.addEventListener()` → `handleConnectivityChange` + `loadGroups`, el efecto de `isSessionReady` → **segunda** llamada a `loadGroups`, `loadVehicle()`, `loadPreferences()` y `backfillOwnerId()`.
+  - `useGroupStore.loadGroups()` carece de *dedupe* (`inFlight`), siempre lee toda la tabla local y al recibir datos de Supabase ejecuta `DELETE FROM groups_cache` + `INSERT` fila por fila.
+  - Todas las lecturas/escrituras SQLite se encolan en una única promesa FIFO (`LocalRepository.opQueue`). En paralelo, `secureStorageAdapter.getItem()` lee `chunk_count` y luego cada chunk de Android Keystore de forma secuencial (muy lento en emuladores), y `splitByByteSize` instancia `new TextEncoder()` por cada `setItem()` codificando carácter a carácter.
 - **Plan de mejora:**
-  1. Añadir guardas de igualdad en `use-pois-store.ts`:
-     - `setUserProgressM`: cuantizar a pasos (ej. `Math.round(progressM / 25) * 25`) y retornar sin `set()` si no cambió.
-     - `processDwellSample`: no llamar a `set()` si el estado anterior y el nuevo son equivalentes (o si no hay `acceptedStopPoi` y `dwellState` ya está en estado inicial).
-     - `tickReminder`: no llamar a `set()` si `res.state === current` y `!res.didTrigger`.
-  2. Eliminar la llamada sin selector `poisStoreHook()` en `DrivingScreen.tsx` y sustituirla por **selectores atómicos** (`usePoisStore((s) => s.acceptedStopPoi)`, `usePoisStore((s) => s.pois)`, etc.) o encapsular la lógica de POIs/Top3/Reminder en componentes hijos aislados (`DrivingTop3Container`, `DrivingReminderContainer`, `DrivingPoisLayerContainer`).
-  3. Usar `useShallow` de `zustand/react/shallow` donde se seleccionen varios valores primitivos.
-- **Por qué va a mejorar:** Rompe el acoplamiento entre los ticks de GPS y el árbol de renderizado de `DrivingScreen`, reduciendo los re-renders de ~2–3/s continuos a solo cuando cambian datos visibles relevantes (una parada nueva, cambio de categoría, o cada 25–50 m para el Top 3).
+  1. En `useGroupStore.loadGroups()`: deduplicar llamadas en vuelo con una promesa `inFlightLoadGroups` y añadir un cooldown mínimo (ej. 5 s).
+  2. En `App.tsx`: dentro de `NetInfo.addEventListener`, ignorar eventos donde `online` no haya cambiado respecto al valor anterior.
+  3. En `LocalRepository`: sustituir `replaceCachedGroups` incondicional por un *diff* (`id:updated_at`) o `upsert` solo cuando haya cambios reales.
+  4. En `secure-storage.ts`: reutilizar un único `TextEncoder` en *module scope* y cachear el valor leído en memoria (invalidado en `setItem`/`removeItem`).
+  5. Ejecutar `backfillOwnerId` una sola vez (persistir flag en MMKV tras completarse).
+- **Por qué mejorará:** Despeja el cuello de botella de I/O serializado y Keystore durante el primer segundo en Home, atacando directamente los retardos de +4 s.
 
 ---
 
-#### C-03 — `App.tsx` suscrito a `ownProgressSM` + `decodePolyline6` en render + props inline
-- **Archivo:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L421), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1383-L1522)
-- **Por qué es un candidato:**
-  - `App.tsx` es el componente raíz y se suscribe a `ownProgressSM` (`line 421`), que cambia **cada 1 segundo** mientras el usuario se mueve (porque `useDrivingStore.setHudTelemetry` redondea al metro).
-  - En cada re-render de `App.tsx`:
-    - Ejecuta `decodePolyline6(activeRoutePolyline)` **síncronamente en el render body** (`line 1383`), creando un array totalmente nuevo de objetos `{ lat, lng }`.
-    - Recrea las funciones `onProposePoiStop`, `onToggleExclusion`, `onChangeDestination`, `onAddWaypoint`, `onBackToLobby`, `onEndTrip` como closures inline.
-  - Al pasar referencias nuevas de `routePolyline` y callbacks a `<DrivingScreen />`, se invalidan los `useMemo` y `useCallback` internos de `DrivingScreen` (como `computeCumulativeDistances(routePolyline)` en `line 251` y `routeGeoJson` en `line 287`).
+#### C-03 — `0/140 <Pressable>` con feedback táctil inmediato y falta de protección anti-reentrada (Multiclics)
+- **Archivos:** [HomeGroupsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx#L82-L215), [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L415-L700), [AccountSettingsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/auth/components/AccountSettingsScreen.tsx#L140-L370), [JoinConfirmationModal.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/JoinConfirmationModal.tsx#L50-L170)
+- **Por qué es candidato:**
+  - La búsqueda en todo `apps/mobile/src` confirma **0 usos de `android_ripple`** y **0 usos de `style={({ pressed }) => ...}`** sobre **140 `<Pressable>`**.
+  - Los botones de navegación (`Perfil`, `Escanear QR`, tarjetas de grupo, `Mapa`, `Mostrar QR`) y muchas acciones (`Copiar enlace`, `Compartir`, `Añadir integrante`) no bloquean reentradas mientras el hilo JS está ocupado.
+  - Cuando JS tarda >500 ms–4 s, el usuario escucha el clic nativo de Android pero no ve cambio alguno, repite el toque y provoca **múltiples clics** y ejecuciones en ráfaga al desbloquearse el hilo.
 - **Plan de mejora:**
-  1. Eliminar la suscripción a `ownProgressSM` de `App.tsx`; mover el cálculo de autonomía/recordatorio y `currentDistanceKm` a un *effect/componente* aislado o leerlo con `useDrivingStore.getState().ownProgressSM` dentro del timer existente.
-  2. Memoizar `decodedRoute` con `useMemo(() => activeRoutePolyline ? decodePolyline6(activeRoutePolyline) : [], [activeRoutePolyline])` (o almacenarlo ya decodificado en `useRouteStore` una sola vez al recibir la ruta).
-  3. Estabilizar todos los handlers pasados a `DrivingScreen` con `useCallback`.
-- **Por qué va a mejorar:** `App.tsx` deja de re-renderizarse cada segundo, desaparece la decodificación de polilínea en cada frame, y los `useMemo` internos de `DrivingScreen` vuelven a ser efectivos.
+  1. Crear un componente compartido `<ActionPressable />` con `android_ripple={{ color: "rgba(0,0,0,0.12)" }}`, feedback de opacidad inmediato en `({ pressed })` y *guard* síncrono con `useRef` (cooldown de 400 ms para navegación y bloqueo hasta finalizar promesa en acciones async).
+  2. Reemplazar los `<Pressable>` interactivos de `HomeGroupsScreen`, `GroupLobbyScreen`, `AccountSettingsScreen`, `JoinConfirmationModal` y `DrivingScreen` por `<ActionPressable />`.
+- **Por qué mejorará:** Aporta respuesta visual inmediata al primer toque en el hilo nativo (evitando que el usuario toque varias veces) y elimina navegaciones/peticiones duplicadas.
 
 ---
 
-#### C-04 — Gestos de mapa defectuosos: `setState` en `onTouchMove`/`onRegionIsChanging`, desmontaje de `<MapLibreGL.Camera />` y `onLongPress` sin guarda
-- **Archivo:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L354-L372), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L522-L537), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L965-L1044)
-- **Por qué es un candidato:**
-  - `onTouchStart` y `onTouchMove` invocan `handleManualInteraction()` en **cada evento táctil**. Esto llama repetidamente a `clearRecenterTimer()`, `setCameraMode("free")`, `setFocusRequest(null)` y `scheduleAutoRecenter()`.
-  - `cameraMode === "follow" || focusRequest !== null ? <MapLibreGL.Camera .../> : null` (`line 1030`) **desmonta la vista nativa de cámara** en mitad del gesto táctil en Android/Fabric.
-  - `handleMapLongPress` (`line 354`) no verifica si hubo desplazamiento reciente (`lastTouchMoveAtRef`), ni si el mapa está en `onRegionIsChanging`, por lo que cualquier *frame stall* >500 ms durante un arrastre convierte el toque en "Añadir parada".
+#### C-04 — `App.tsx` suscrito a 20+ slices de estado + efectos de `driving` activos en Home
+- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L412-L445), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L539-L580), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1285-L1550)
+- **Por qué es candidato:**
+  - `App.tsx` escucha simultáneamente `auth`, `vehicles`, `groups`, `lobbyMembers`, `membersByGroupId`, `activeRoute*`, `driving`, `refuelPrompt*`, pasando lambdas inline a cada pantalla. Cualquier actualización de background dispara un re-render raíz.
+  - El `useEffect` de línea 539 ejecuta `telemetryMapController.setMemberDirectory(...)` y `usePoisStore.getState().initializeForGroup(...)` cada vez que cambia `groups` o `activeTripMembers`, incluso en Home/Lobby.
 - **Plan de mejora:**
-  1. **No desmontar `<MapLibreGL.Camera />` durante el gesto:** mantener `<MapLibreGL.Camera />` montado permanentemente y controlar el seguimiento estrictamente por `ref` (`setCamera`) + `isFollowingRef` (sin pasar prop `stop` declarativa que cause *snap-back* en Fabric).
-  2. **Debouncer/idempotencia en `handleManualInteraction()`:** en `onTouchMove`, si `!isFollowingRef.current` ya está activo y el estado `cameraMode` ya es `"free"`, hacer *early return* inmediato (solo actualizar `userInteractionLockUntilRef.current` sin llamar a `setCameraMode`, `setFocusRequest` ni `clearTimeout/setTimeout`).
-  3. **Guarda anti-falso `onLongPress`:** registrar `touchStartPosRef` / `didPanSignificantlyRef` en `onTouchStart`/`onTouchMove` (umbral ~12–16 px) y un `lastRegionChangeAtRef`. En `handleMapLongPress`, ignorar el evento si `didPanSignificantlyRef.current` es `true` o si el mapa se desplazó en los últimos 300 ms.
-- **Por qué va a mejorar:** Elimina la mutación estructural del árbol Fabric en mitad del arrastre, suprime las decenas de llamadas a `setState`/timers por segundo durante un *pan*, y **resuelve directamente el síntoma de añadir paradas accidentalmente al arrastrar**.
+  1. Dividir `App.tsx` en contenedores por pantalla (`HomeRouteContainer`, `LobbyRouteContainer`, `MapRouteContainer`, `DrivingRouteContainer`). `App.tsx` solo debe suscribirse a `screen` e `invitationPreview`.
+  2. Estabilizar callbacks de navegación con `useCallback`.
+  3. Añadir `if (!isTripActive) return;` al inicio del `useEffect` de sincronización de telemetría/POIs.
+- **Por qué mejorará:** Detiene los re-renders globales en cascada cuando llegan datos de red o cambian stores de otras pantallas.
 
 ---
 
@@ -135,58 +164,43 @@ flowchart TD
 
 ---
 
-#### A-01 — Doble watcher GPS simultáneo de alta precisión
-- **Archivos:** [location-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/location-service.ts#L310-L370), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L808-L832), [current-location.ts](file:///d:/Github/PackRide/apps/mobile/src/features/route-planning/services/current-location.ts#L179-L189)
-- **Por qué es un candidato:**
-  - Durante el modo `driving`, `LocationService` ya mantiene un *Foreground Service* o `watchPositionAsync` con `Location.Accuracy.BestForNavigation` y `timeInterval: 1000, distanceInterval: 0`.
-  - Al mismo tiempo, `DrivingScreen.tsx` monta `subscribeToGpsLocation()`, que abre un **segundo** `watchPositionAsync` con `Location.Accuracy.High`, `timeInterval: 1000, distanceInterval: 1`.
-  - Ambos compiten por el *LocationProvider* del emulador/Android, duplicando eventos IPC, wakes de JS y consumo de CPU/batería.
-- **Plan de mejora:**
-  1. Eliminar `subscribeToGpsLocation` de `DrivingScreen.tsx` cuando `LocationService` esté activo (o desuscribirlo automáticamente en cuanto `latestSelfFeatureRef.current` exista / se reciba el primer fix de `LocationService`).
-  2. Unificar el fallback inicial usando `Location.getLastKnownPositionAsync()` una sola vez desde `LocationService`.
-- **Por qué va a mejorar:** Reduce exactamente a la mitad el tráfico IPC nativo de geolocalización y el procesamiento de muestras GPS en el hilo principal.
+#### A-01 — Validación Zod síncrona redundante (82 llamadas en producción)
+- **Archivos:** [local-repository.ts](file:///d:/Github/PackRide/apps/mobile/src/features/sync/db/local-repository.ts#L98-L184), [mmkv-prefs.ts](file:///d:/Github/PackRide/apps/mobile/src/shared/mmkv-prefs.ts#L250-L300), [group-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/groups/services/group-service.ts#L204-L226)
+- **Por qué es candidato:** Un `GroupDTO` se valida con `GroupDTOSchema.parse()` tres veces (al llegar de Supabase, al escribir en SQLite y al leer de SQLite). `mmkv-prefs.ts` parsea JSON y valida **todo** el array de POIs síncronamente con `PoiDTOSchema` en cada acceso al caché del corredor.
+- **Plan de mejora:** Validar con Zod estrictamente en fronteras externas (red/Supabase/deep links); en `LocalRepository` (datos locales ya validados al escribir) omitir `.parse()` en producción o ejecutarlo solo en `__DEV__`; añadir caché en memoria para `getPoiCorridorCache`.
+- **Por qué mejorará:** Libera CPU síncrona del hilo JS y reduce asignaciones temporales que disparan el GC de Hermes.
 
 ---
 
-#### A-02 — Asignaciones masivas por tick en `TelemetryMapController`
-- **Archivo:** [telemetry-map-controller.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-map-controller.ts#L346-L561)
-- **Por qué es un candidato:**
-  - En cada llamada a `buildLayers()`, se asignan nuevos arrays (`onlinePeerSpeedsKmh`, `remoteTracks`, `visibleRemotes`, `selfFeatures`, `leaderFeatures`, `peerFeatures`), un nuevo `Map` de offsets, copias de tracks (`...t`), nuevos objetos GeoJSON `Feature`, y `Array.from(this.tracks.values()).map(...)` para `computeLaggingAlert`.
-  - Aunque `this.tracks` solo tenga 1 elemento (`self`) o esté en reposo, genera basura constantemente en el heap de Hermes, disparando pausas periódicas de *Garbage Collection* (GC).
-  - Además, llama a `this.onLaggingAlertChange?.(lagging)` en cada tick aunque ya esté protegido en el store.
-- **Plan de mejora:**
-  1. Añadir un flag de *dirty state* y retornar las mismas referencias en caché si no han llegado frames nuevos, no hay `recoveryTransition` activa y no hay miembros en estado `dead_reckoning`.
-  2. Saltar el cálculo de `computeAntiOverlapOffsets` y `computeLaggingAlert` cuando `remoteTracks.length === 0` (conducción en solitario) o limitarlo a 1 Hz en lugar de 4 Hz.
-  3. Evitar `Array.from(...).map(...)` iterando directamente sobre `this.tracks.values()`.
-- **Por qué va a mejorar:** Reduce drásticamente la tasa de *allocations/s* en Hermes y las pausas de GC durante sesiones largas de navegación.
+#### A-02 — `HomeGroupsScreen.tsx`: `ScrollView` + doble `.filter()` + closures inline
+- **Archivo:** [HomeGroupsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/HomeGroupsScreen.tsx#L47-L215)
+- **Por qué es candidato:** Filtra `groups` dos veces en cada render y monta todas las tarjetas dentro de un `ScrollView` sin virtualización ni `React.memo`.
+- **Plan de mejora:** Memoizar `activeGroups`/`archivedGroups` con `useMemo`, extraer `<GroupCard />` con `React.memo` y migrar a `SectionList` / `FlatList`.
+- **Por qué mejorará:** Mantiene el uso de memoria y tiempo de render constantes en Home aunque el usuario acumule decenas de grupos.
 
 ---
 
-#### A-03 — Cálculos geométricos `O(N)` de polilínea redundantes
-- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L511-L535), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L251-L300), [linear-referencing.ts](file:///d:/Github/PackRide/packages/geo-core/src/linear-referencing.ts#L77-L152)
-- **Por qué es un candidato:**
-  - Una ruta larga tiene fácilmente miles de vértices. `projectPointOntoPolyline` realiza un bucle lineal `O(N)` sobre **todos** los segmentos y calcula `Math.hypot` + `computeBearingDeg` (`Math.atan2`, `Math.sin`, `Math.cos`) para cada nuevo mínimo.
-  - Cuando cambia `activeRoutePolyline`, `computeCumulativeDistances` se ejecuta hasta **7 veces** (en el efecto de `App.tsx`, en `telemetryMapController`, en `locationService`, en `liveRouteRerouter`, en `usePoisStore.setRoutePolyline` → `projectPoisOntoRoute`, y en `DrivingScreen`).
-  - Además, en cada tick de GPS se llama a `projectPointOntoPolyline` en `location-service.ts`, en `live-route-rerouter.ts` y en `slicePolylineFromPoint` dentro de `DrivingScreen.tsx` (que además genera un nuevo array completo de coordenadas `[lng, lat]` para MapLibre cada 5 m).
-- **Plan de mejora:**
-  1. Calcular `{ polyline, cumulativeDistances }` **una sola vez** al decodificar la ruta en `useRouteStore` y compartir esas referencias inmutables hacia los servicios y pantallas.
-  2. Mantener un `lastSegmentIndex` en `LocationService` / `slicePolylineFromPoint` para buscar primero en una ventana local (`[idx - 5, idx + 30]`) y hacer el escaneo completo `O(N)` solo si el punto se aleja del segmento esperado.
-  3. Aumentar `ROUTE_TRIM_MIN_MOVE_M` de `5 m` a `15–20 m` (o recortar solo el prefijo visual sin reenviar toda la polilínea cuando no hay cambio apreciable en pantalla).
-- **Por qué va a mejorar:** Pasa el coste geométrico por tick GPS de `O(N)` repetido 3–4× a `O(1)` amortizado, reduciendo tanto el uso de CPU como la memoria temporal generada por arrays de coordenadas.
+#### A-03 — `syncMapHeading` hace `setState` en `onRegionIsChanging` y `onTouchMove` sin early-return
+- **Archivos:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L803-L816), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1239-L1290)
+- **Por qué es candidato:** Cada cambio ≥1° de heading dispara `setMapHeadingDeg`, re-renderizando las 2319 líneas de `DrivingScreen` en cada frame de gesto o `easeTo`. `onTouchMove` invoca `handleManualInteraction()` en cada movimiento.
+- **Plan de mejora:** Aislar `<CompassButton />` usando `Animated.Value` (`useNativeDriver: true`) o ref imperativo; hacer *early-return* en `onTouchMove` si ya está en modo `"free"`.
+- **Por qué mejorará:** Elimina los re-renders durante arrastre/rotación y suaviza los gestos sobre el mapa.
 
 ---
 
-#### A-04 — Coste GPU de mapa 3D + `PoiMapLayer` sin `React.memo` y `SymbolLayer` con `allowOverlap`
-- **Archivos:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1061-L1249), [PoiMapLayer.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/PoiMapLayer.tsx#L35-L286)
-- **Por qué es un candidato:**
-  - `PoiMapLayer` y `FuelStopHighlightLayer` no están envueltos en `React.memo`, y reciben callbacks inline (`onSelectPoi={(poi) => { void onProposePoiStop?.(poi); }}`) en `DrivingScreen.tsx`.
-  - En cada re-render de `DrivingScreen`, `PoiMapLayer` reconstruye expresiones de estilo y propaga cambios a `MapLibreGL.ShapeSource`.
-  - La cámara con inclinación 3D (`pitch = 50°`) combinada con múltiples `SymbolLayer` (`iconAllowOverlap: true`, `iconIgnorePlacement: true`, `textAllowOverlap: true`, halos de texto) obliga al emulador (que usa renderizado OpenGL por software/ANGLE) a recalcular colisiones, sombras y proyección de perspectiva de tiles vectoriales en cada frame.
-- **Plan de mejora:**
-  1. Envolver `PoiMapLayer` y `FuelStopHighlightLayer` en `React.memo` y memorizar `onSelectPoi` con `useCallback` en `DrivingScreen`.
-  2. Filtrar los POIs que se pasan a `PoiMapLayer` por proximidad/bbox relevante o limitar la cantidad máxima en memoria/capa para no enviar cientos de nodos innecesarios a MapLibre.
-  3. En `DrivingScreen`, consolidar el `partitionPoisForMap` para que `backgroundPois` solo cambie cuando cambie el array `pois`, el `acceptedStopPoi` o el set de `waypoints` IDs (no por cada referencia nueva de `waypoints`).
-- **Por qué va a mejorar:** Evita actualizaciones redundantes de fuentes vectoriales en MapLibre y aligera significativamente el trabajo de composición OpenGL en emuladores y dispositivos de gama media/baja.
+#### A-04 — Monolito `DrivingScreen.tsx` (2319 líneas) + `pitch 50°` 3D y `allowOverlap`
+- **Archivo:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1170-L1520)
+- **Por qué es candidato:** Cualquier actualización de velocidad (`currentSpeedKmh` cada 1 s) reconcilia todo el componente de 2319 líneas. En emulador, `pitch = 50°` más múltiples `SymbolLayer` con `iconAllowOverlap`, `iconIgnorePlacement` y `textAllowOverlap` saturan la rasterización OpenGL por software/ANGLE.
+- **Plan de mejora:** Dividir en subcomponentes con selectores propios (`DrivingMapView`, `DrivingSpeedHud`, `DrivingTop3Overlay`, `DrivingReminderOverlay`, `DrivingTripSummaryContainer`), limitar POIs renderizados por distancia y desactivar `textAllowOverlap` donde no sea crítico.
+- **Por qué mejorará:** Acota cada render de 1 Hz al widget mínimo y reduce el trabajo de composición GPU.
+
+---
+
+#### A-05 — Configuración Android (`dev-client`, 4 ABIs, sin R8 ni `shrinkResources`)
+- **Archivos:** [gradle.properties](file:///d:/Github/PackRide/apps/mobile/android/gradle.properties#L30-L42), [build.gradle](file:///d:/Github/PackRide/apps/mobile/android/app/build.gradle#L64-L115)
+- **Por qué es candidato:** El emulador en modo `dev-client` ejecuta JS sin minificar con `__DEV__ = true` y checks extra de React 19/Fabric (4×–8× más lento). Además, `build.gradle` deja `enableProguardInReleaseBuilds` y `shrinkResources` en `false` por defecto, y `gradle.properties` compila las 4 ABIs.
+- **Plan de mejora:** Validar el rendimiento en build `release` (`-PreactNativeArchitectures=x86_64` para emulador, `arm64-v8a` para dispositivo físico) y activar `android.enableProguardInReleaseBuilds=true` y `android.enableShrinkResourcesInReleaseBuilds=true` en `release`.
+- **Por qué mejorará:** Separa con exactitud el overhead de desarrollo del rendimiento real y reduce tamaño de APK/bytecode.
 
 ---
 
@@ -194,44 +208,43 @@ flowchart TD
 
 ---
 
-#### M-01 — Consultas HTTP `POST` frecuentes de `SpeedLimitService` a Valhalla `/locate`
-- **Archivo:** [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L10-L12), [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L285-L331)
-- **Por qué es un candidato:** Cada `2.5 s` y `25 m` lanza un `fetch` `POST` con `verbose: true` a `valhalla1.openstreetmap.de/locate`. Cada respuesta JSON verbosa se parsea en el hilo JS, se filtra y reduce con múltiples arrays temporales (`withDistance`, `motoAccessible`, `drivablePool`, `candidates`). Además, las celdas de caché de ~22 m (`0.0002°`) tienen una tasa de aciertos baja en carretera.
-- **Plan de mejora:**
-  1. Subir `cooldownMs` a `8_000–10_000 ms` y `minMoveM` a `80–150 m` (o ajustar dinámicamente según velocidad: menos consultas en autovía recta).
-  2. Ampliar `CACHE_GRID_STEP_DEG` a `0.0005` (~55 m) para aumentar la reutilización en zonas urbanas/paradas.
-  3. Mantener un `AbortController` limpio y evitar crear múltiples arrays intermedios en `extractRoadMetaFromValhallaLocate`.
-- **Por qué va a mejorar:** Reduce un ~70 % el tráfico de red, el trabajo de parseo JSON y la presión sobre el GC durante la conducción.
+#### M-01 — `GroupLobbyScreen.tsx` (1686 líneas): cálculos `O(N²)` en render y 4 `<Modal>` permanentes
+- **Archivos:** [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L140-L240), [GroupLobbyScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/groups/components/GroupLobbyScreen.tsx#L877-L1062)
+- **Por qué es candidato:** Recalcula `eligibleSuccessors`, `availableVehicles` (con `.some()`/`.find()`), `selfLinkedPilot`, `selfLinkedCopilot` y `eligibleCopilotCandidates.sort()` en cada render, usa `ScrollView` sin virtualizar y mantiene 4 `<Modal>` declarados en el árbol aunque estén cerrados.
+- **Plan de mejora:** Memoizar derivados con `useMemo`, indexar miembros por `vehicle_id` en un `Map`, extraer `<MemberRow />` con `React.memo` y renderizar condicionalmente el contenido de los `<Modal>` (`{open && <Modal ... />}`).
+- **Por qué mejorará:** Aligera la apertura y cada interacción del Lobby.
 
 ---
 
-#### M-02 — `refreshPoiRouteDistances` cada 15 s / 150 m reconstruye todo `pois`
-- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L830-L845), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L397-L409)
-- **Por qué es un candidato:** Aunque `route_distance_m` y `route_duration_sec` solo se usan para ordenar y mostrar el texto del widget `Top3Widget`, la actualización hace `.map()` sobre todo `state.pois`, creando un array nuevo que dispara el re-render de `PoiMapLayer` y la re-serialización de todos los puntos GeoJSON en el mapa (a pesar de que las coordenadas no cambiaron).
-- **Plan de mejora:**
-  1. Separar los `routeMetricsByPoiId` (`Record<string, { distanceM: number; durationSec: number }>`) del array geométrico `pois` en `usePoisStore`.
-  2. Incrementar el umbral de refresco de matriz (ej. `30_000 ms` y `300 m`).
-- **Por qué va a mejorar:** Cuando se actualizan las distancias de carretera, solo se re-renderiza el pequeño `Top3Widget` y no las capas del mapa ni `DrivingScreen`.
+#### M-02 — `ProfileSettingsScreen.tsx` (885 líneas): `<Modal>` con `<ScrollView>` sin virtualizar
+- **Archivo:** [ProfileSettingsScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/vehicle/components/ProfileSettingsScreen.tsx#L273-L478)
+- **Por qué es candidato:** Renderiza el catálogo completo de vehículos dentro de un `<ScrollView>` anidado en un `<Modal>`.
+- **Plan de mejora:** Sustituir el `<ScrollView>` interno por `<FlatList>` con `initialNumToRender={12}` y `windowSize={5}`.
+- **Por qué mejorará:** Reduce el uso de memoria nativa y los saltos de scroll al buscar vehículos.
 
 ---
 
-#### M-03 — Widgets HUD y componentes SVG sin `React.memo`
-- **Archivos:** [Top3Widget.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/Top3Widget.tsx#L183-L236), [TripSummaryPanel.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/TripSummaryPanel.tsx#L126-L270), [SpeedLimitBadge.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/SpeedLimitBadge.tsx#L13-L32)
-- **Por qué es un candidato:** Cada vez que `DrivingScreen` se re-renderiza, todos estos widgets (junto con múltiples iconos `<Svg>`, `<Path>`, `<Circle>` de `react-native-svg`) se reconcilian de nuevo. Además, `Top3Widget` crea closures inline `() => onSelectCandidate(c.poi)` por cada fila.
-- **Plan de mejora:**
-  1. Envolver `Top3Widget`, `TripSummaryPanel` y `SpeedLimitBadge` en `React.memo`.
-  2. En `DrivingScreen`, pasar props primitivas ya formateadas o redondeadas (ej. `remainingDistanceM` redondeado a pasos de 50–100 m y `remainingEtaSec` redondeado a minutos) para que no invaliden `memo`.
-- **Por qué va a mejorar:** Reduce la carga de reconciliación React y el puente de props SVG cuando solo cambia una parte aislada del HUD (por ejemplo, la velocidad).
+#### M-03 — `SpeedLimitService`: `POST` `verbose: true` a Valhalla cada 2.5 s / 25 m
+- **Archivo:** [speed-limit-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/speed-limit-service.ts#L10-L15)
+- **Por qué es candidato:** Frecuencia alta, payload JSON verboso, celdas de caché pequeñas (~22 m) y 4 arrays intermedios por respuesta.
+- **Plan de mejora:** Subir `cooldownMs` a `8_000–10_000 ms`, `minMoveM` a `80–150 m` y `CACHE_GRID_STEP_DEG` a `0.0005` (~55 m).
+- **Por qué mejorará:** ~70 % menos tráfico de red, parseo JSON y basura en Hermes.
 
 ---
 
-#### M-04 — `syncMapHeading` provoca `setState` durante el gesto de mapa
-- **Archivo:** [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L560-L574), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L1006-L1027)
-- **Por qué es un candidato:** Se llama en `onRegionWillChange`, `onRegionIsChanging` y `onRegionDidChange`. Cada cambio ≥1° dispara `setMapHeadingDeg(normalized)`, re-renderizando **todo** `DrivingScreen` mientras el usuario está rotando/arrastrando el mapa o mientras la cámara ejecuta `easeTo`.
-- **Plan de mejora:**
-  1. Extraer la brújula a un componente `<CompassButton />` con un ref imperativo (o usando `Animated.Value` / `useNativeDriver: true` o un store/emitter aislado), evitando que el rumbo del mapa dispare re-renders de `DrivingScreen`.
-  2. Alternativamente, aplicar `throttle` (ej. 100 ms) y umbral ≥3° si se mantiene en estado React.
-- **Por qué va a mejorar:** Mantiene el mapa fluido durante rotaciones y animaciones de cámara sin provocar re-renders en el contenedor principal.
+#### M-04 — `refreshPoiRouteDistances` reconstruye todo el array `pois` cada 15 s / 150 m
+- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L830-L855), [use-pois-store.ts](file:///d:/Github/PackRide/apps/mobile/src/features/pois/store/use-pois-store.ts#L430-L470)
+- **Por qué es candidato:** Cambia la referencia de `state.pois` con `.map()` aunque las coordenadas no cambien, provocando re-serialización de `PoiMapLayer`.
+- **Plan de mejora:** Separar `routeMetricsByPoiId` del array geométrico `pois` y aumentar el intervalo a `30_000 ms` / `300 m`.
+- **Por qué mejorará:** Evita actualizar MapLibre cuando solo cambian distancias/ETAs en texto.
+
+---
+
+#### M-05 — Widgets HUD (`Top3Widget`, `TripSummaryPanel`, `SpeedLimitBadge`) sin `React.memo`
+- **Archivos:** [Top3Widget.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/pois/components/Top3Widget.tsx#L183-L236), [TripSummaryPanel.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/TripSummaryPanel.tsx#L130-L290), [SpeedLimitBadge.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/SpeedLimitBadge.tsx#L13-L32)
+- **Por qué es candidato:** Se reconcilian (junto a iconos `react-native-svg`) en cada render de `DrivingScreen`.
+- **Plan de mejora:** Envolver los tres con `memo()` y redondear `remainingDistanceM` (pasos de 50–100 m) y `remainingEtaSec` (a minutos).
+- **Por qué mejorará:** Reduce trabajo de reconciliación React y paso de props SVG cada segundo.
 
 ---
 
@@ -239,45 +252,62 @@ flowchart TD
 
 ---
 
-#### B-01 — Doble validación Zod en `telemetry-channel.ts`
+#### B-01 — `LocationService.staleSpeedTimer` con `setInterval(1000 ms)` continuo
+- **Archivo:** [location-service.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/location-service.ts#L393-L398)
+- **Plan de mejora:** Sustituir por un único `setTimeout(STALE_SPEED_TIMEOUT_MS)` reseteado en cada muestra GPS válida.
+- **Por qué mejorará:** Elimina despertares JS cada segundo cuando el GPS responde con normalidad.
+
+---
+
+#### B-02 — Doble validación Zod en `telemetry-channel.ts`
 - **Archivo:** [telemetry-channel.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-channel.ts#L63-L108)
-- **Por qué es un candidato:** En `sendFrame` se valida con `TelemetryFrameDTOSchema.safeParse(frame)` un objeto ya tipado y construido por `LocationService`, y al recibir un frame remoto se vuelve a validar con Zod en `telemetry-channel.ts:63`. Si `ingestRawFrame` también se llama externamente, hay validación redundante.
-- **Plan de mejora:** Validar con Zod estrictamente en la frontera de entrada (red), y en `sendFrame` usar comprobaciones ligeras en tiempo de desarrollo (`if (__DEV__) safeParse(...)`).
-- **Por qué va a mejorar:** Menor overhead de CPU y menos objetos temporales creados por Zod en grupos con varios pilotos.
+- **Plan de mejora:** Validar con Zod solo en recepción (frontera de red) y en `sendFrame` únicamente bajo `if (__DEV__)`.
+- **Por qué mejorará:** Menor overhead por frame en grupos con varios pilotos.
 
 ---
 
-#### B-02 — `tickReminder` ejecutado por doble vía
-- **Archivo:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1018-L1035), [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1072-L1102)
-- **Por qué es un candidato:** Se llama tanto en un `useEffect` que depende de `[activeVehicle, ownProgressSM, isTripActive, activeDrivingGroupId, groups, isCopilot]` como dentro de un `setInterval(..., 5_000)`. Además, ambos bloques duplican exactamente el mismo cálculo de `fullRangeKm` y `remainingFuelPct`.
-- **Plan de mejora:** Unificar en una sola función auxiliar y ejecutar la evaluación únicamente dentro del `setInterval` (o al cambiar de vehículo/parada), sin disparar el `useEffect` en cada metro de `ownProgressSM`.
-- **Por qué va a mejorar:** Elimina trabajo duplicado y reduce dependencias reactivas en `App.tsx`.
+#### B-03 — `RoutePlanningScreen.tsx` (1417 líneas) importado estáticamente desde `App.tsx`
+- **Archivo:** [RoutePlanningScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/route-planning/components/RoutePlanningScreen.tsx#L118-L148)
+- **Plan de mejora:** Incluir en la carga `React.lazy()` (C-01) y separar la capa de mapa de la lógica de planificación.
+- **Por qué mejorará:** Arranque más ligero y mantenimiento más sencillo.
 
 ---
 
-## 4. Orden Recomendado de Implementación
-
-1. **Fase 1 (Impacto inmediato — resuelve lag táctil y falsos *long press*):**
-   - **C-04:** Mantener `<MapLibreGL.Camera />` montado, hacer `handleManualInteraction` idempotente y añadir guarda anti-falso `onLongPress`.
-   - **C-02:** Guardas de igualdad en `use-pois-store.ts` y selectores atómicos en `DrivingScreen.tsx`.
-   - **C-03:** Sacar `ownProgressSM` del render de `App.tsx`, memoizar `decodePolyline6` y estabilizar callbacks.
-   - **C-01:** Eliminar el polling incondicional de 250 ms en `DrivingScreen.tsx` y enviar solo cambios reales.
-2. **Fase 2 (Reducción sostenida de CPU, RAM y batería):**
-   - **A-01:** Eliminar el segundo watcher GPS (`subscribeToGpsLocation`) cuando `LocationService` está activo.
-   - **A-02:** Añadir *dirty flag* y omitir trabajo innecesario en `TelemetryMapController.buildLayers()`.
-   - **A-03:** Compartir `{ polyline, cumulativeDistances }` y añadir búsqueda local por ventana en `projectPointOntoPolyline`.
-   - **A-04:** `React.memo` en `PoiMapLayer` y `FuelStopHighlightLayer`.
-3. **Fase 3 (Pulido y eficiencia en viajes largos):**
-   - **M-01, M-02, M-03, M-04** y finalmente **B-01, B-02**.
+#### B-04 — Asignaciones `.map()` en `TelemetryMapController.buildLayers()` con remotos
+- **Archivo:** [telemetry-map-controller.ts](file:///d:/Github/PackRide/apps/mobile/src/features/driving/services/telemetry-map-controller.ts#L565-L645)
+- **Plan de mejora:** Construir objetos mínimos en lugar de hacer spread `{ ...t }` y limitar `computeLaggingAlert` a 1 Hz.
+- **Por qué mejorará:** Menor presión sobre el GC en grupos grandes.
 
 ---
 
-## 5. Metodología de Verificación (Antes vs. Después)
+#### B-05 — Fórmula duplicada de `fullRangeKm` / `remainingFuelPct` en 4 sitios
+- **Archivos:** [App.tsx](file:///d:/Github/PackRide/apps/mobile/src/App.tsx#L1030-L1065), [DrivingScreen.tsx](file:///d:/Github/PackRide/apps/mobile/src/features/driving/components/DrivingScreen.tsx#L390-L410)
+- **Plan de mejora:** Extraer `computeRemainingFuelPct(vehicle, progressKm)` en `@packride/vehicle-catalog`.
+- **Por qué mejorará:** Elimina duplicación y garantiza consistencia del cálculo.
 
-Para validar cuantitativamente las mejoras siguiendo el ciclo **Medir → Optimizar → Volver a medir**:
+---
 
-1. **React Native DevTools Profiler:** grabar 30 segundos en modo `driving` (15 s en movimiento simulado + 15 s arrastrando el mapa). Comparar:
-   - Número de *commits* por segundo en `App` y `DrivingScreen` (objetivo: pasar de ~3–4 commits/s a <0.5 commits/s en reposo y ~1/s solo en componentes HUD numéricos).
-   - Duración máxima de render de JS thread (<16 ms para 60 fps).
-2. **Android Studio Profiler / `adb shell dumpsys gfxinfo`:** verificar frames perdidos (*janky frames*) y uso sostenido de CPU y memoria heap (PSS/JS heap) durante 2 minutos de simulación de ruta.
-3. **Prueba funcional de gestos:** realizar 10 arrastres lentos (>600 ms manteniendo el dedo antes y durante el movimiento) en el emulador durante modo `driving` y confirmar **0 disparos falsos** de la tarjeta "Añadir parada" (`onLongPress`), manteniendo funcional la pulsación larga estática.
+## 6. Orden Recomendado de Implementación
+
+1. **Fase 1 — Arranque, Home y Multiclics (impacto directo en el síntoma):**
+   - **C-01:** Activar `inlineRequires: true` en `metro.config.js`, `React.lazy()` en pantallas secundarias y *lazy singletons* en servicios de conducción.
+   - **C-02:** Deduplicar `loadGroups()`, filtrar eventos sin cambio en `NetInfo`, cachear `SecureStore` en memoria y evitar `DELETE + INSERT` incondicional en SQLite.
+   - **C-03:** Crear `<ActionPressable />` con `android_ripple`, feedback `pressed` y lock anti-reentrada en los 140 botones críticos.
+   - **C-04:** Separar contenedores de pantalla fuera de `App.tsx` y proteger efectos de `driving` con `if (!isTripActive) return;`.
+2. **Fase 2 — Fluidez y consumo sostenido:**
+   - **A-01:** Quitar validación Zod duplicada en SQLite y cachear JSON de MMKV.
+   - **A-02:** Virtualizar y memoizar `HomeGroupsScreen`.
+   - **A-03 & A-04:** Aislar `<CompassButton />`, *early-return* en `onTouchMove` y trocear `DrivingScreen`.
+   - **A-05:** Habilitar R8/`shrinkResources` en release y perfilar en build `release` `x86_64`.
+3. **Fase 3 — Pulido:** **M-01 a M-05** y **B-01 a B-05**.
+
+---
+
+## 7. Metodología de Verificación (Antes vs. Después)
+
+1. **Arranque en frío (TTI en Home):** `adb shell am start -W com.packride.app/.MainActivity` en build `release` del emulador. Objetivo: pasar de **>4 s** a **<1.5 s**.
+2. **React Native DevTools Profiler:**
+   - Grabar 15 s en Home al arrancar (sin tocar) y verificar **≤2 commits** en `HomeGroupsScreen`.
+   - Grabar 15 s arrastrando/rotando el mapa en `DrivingScreen` y confirmar **0 commits** causados por `syncMapHeading`.
+3. **Prueba de multiclics:** pulsar rápidamente 3 veces `Perfil`, `Escanear QR`, tarjeta de grupo y `Mapa` en emulador bajo carga; verificar feedback visual inmediato en el primer toque y **1 sola navegación / 1 sola petición**.
+4. **Android Studio Profiler / `adb shell dumpsys gfxinfo com.packride.app`:** verificar <5 % *janky frames*, uso de CPU y memoria PSS durante 2 min en Home y 2 min en `driving`.
