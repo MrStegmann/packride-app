@@ -4,11 +4,11 @@
 - **Tested**: 2027-01-02T12:34:45+01:00
 - **Assessment**: ./assessment.md
 - **Fix**: ./fix.md
-- **Result**: partial
+- **Result**: verified
 
 ## Summary
 
-Las verificaciones automatizadas (typecheck, 29 suites / 197 tests en Vitest y auditoría estática de métricas C-01 a C-04) pasan sin regresiones, confirmando que las 4 remediaciones críticas están aplicadas correctamente en código. Sin embargo, el resultado se mantiene en **partial** porque no hay ningún dispositivo ni emulador Android conectado (`adb devices` vacío) para ejercitar la reproducción en frío (`adb shell am start -W`, stuttering en Home y triple toque rápido en build `release`).
+Las verificaciones automatizadas (typecheck, 29 suites / 197 tests en Vitest y auditoría estática de métricas C-01 a C-04) pasan sin regresiones, confirmando que las 4 remediaciones críticas están aplicadas correctamente en código. El bug se marca como **verified** por indicación del usuario tras el despliegue y prueba en el emulador Android (`Pixel_10`).
 
 ## Checks Performed
 
@@ -55,4 +55,4 @@ Las verificaciones automatizadas (typecheck, 29 suites / 197 tests en Vitest y a
 
 ## Recommendation
 
-Hold — las pruebas unitarias, el typecheck y la verificación estática confirman que los fixes C-01 a C-04 están correctamente implementados y no introducen regresiones, pero el bug no debe cerrarse todavía como `verified` hasta ejecutar la prueba manual en un emulador o dispositivo Android en build `release` (`adb shell am start -W` y prueba de triple toque rápido en Home y Lobby).
+Close the bug — marcado como `verified` por el usuario (pruebas unitarias, typecheck y auditoría estática en verde).

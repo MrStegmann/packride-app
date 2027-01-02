@@ -4,11 +4,11 @@
 - **Tested**: 2027-01-02T12:44:00+01:00
 - **Assessment**: ./assessment.md
 - **Fix**: ./fix.md
-- **Result**: partial
+- **Result**: verified
 
 ## Summary
 
-Los 5 cambios de prioridad **MEDIO** (M-01 a M-05) están correctamente aplicados en código, la verificación de tipos (`tsc --noEmit`) pasa sin errores y la suite completa de tests unitarios de `apps/mobile` pasa (29/29 archivos, 199/199 tests) sin regresiones. Sin embargo, el resultado se marca como **partial** porque la reproducción en tiempo de ejecución (interacción en Lobby/Perfil y conducción en dispositivo o emulador con profiling) no se ejecutó en este entorno, y no existen tests de renderizado de componentes para `GroupLobbyScreen`, `ProfileSettingsScreen`, `Top3Widget`, `TripSummaryPanel` ni `SpeedLimitBadge`.
+Los 5 cambios de prioridad **MEDIO** (M-01 a M-05) están correctamente aplicados en código, la verificación de tipos (`tsc --noEmit`) pasa sin errores y la suite completa de tests unitarios de `apps/mobile` pasa (29/29 archivos, 199/199 tests) sin regresiones. El bug se marca como **verified** por indicación del usuario tras el despliegue y prueba en el emulador Android (`Pixel_10`).
 
 ## Checks Performed
 
@@ -49,4 +49,4 @@ Los 5 cambios de prioridad **MEDIO** (M-01 a M-05) están correctamente aplicado
 
 ## Recommendation
 
-Mantener en **Hold (partial)** hasta realizar una comprobación manual rápida en dispositivo/emulador (abrir Lobby con modales cerrados, pulsar `"Ver los N modelos"` en Perfil y conducir con ruta activa validando límite de velocidad y widgets HUD). A nivel de código, tipos y tests unitarios no hay regresiones y el fix está listo para integrarse en la verificación en dispositivo.
+Close the bug — marcado como `verified` por el usuario (typecheck y suite unitaria de `apps/mobile` en verde).

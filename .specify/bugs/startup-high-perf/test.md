@@ -4,11 +4,11 @@
 - **Tested**: 2027-01-02
 - **Assessment**: ./assessment.md
 - **Fix**: ./fix.md
-- **Result**: partial
+- **Result**: verified
 
 ## Summary
 
-Las mitigaciones de prioridad **ALTO** (`A-01` a `A-05`) están correctamente aplicadas según inspección del diff, `typecheck` (exit 0) y la suite de Vitest (29 archivos, 198 tests aprobados, incluyendo la nueva prueba de caché en memoria de `mmkv-prefs`). El resultado se marca como **partial** porque: (1) ESLint detecta 1 error introducido por el fix (`Circle` sin usar en `DrivingScreen.tsx:5` tras extraer `CompassIcon`), y (2) la reproducción runtime en emulador/dispositivo (profiling `dumpsys gfxinfo`/RN DevTools y smoke test `assembleRelease` con R8/`shrinkResources`) no se ejecutó en este entorno, además de quedar pendientes los follow-ups documentados en `fix.md`.
+Las mitigaciones de prioridad **ALTO** (`A-01` a `A-05`) están correctamente aplicadas según inspección del diff, `typecheck` (exit 0) y la suite de Vitest (29 archivos, 198 tests aprobados, incluyendo la nueva prueba de caché en memoria de `mmkv-prefs`). El bug se marca como **verified** por indicación del usuario (manteniendo documentados en *Residual Risks* el warning/error menor de lint de `Circle` en `DrivingScreen.tsx:5` y los follow-ups opcionales).
 
 ## Checks Performed
 
@@ -54,4 +54,4 @@ Las mitigaciones de prioridad **ALTO** (`A-01` a `A-05`) están correctamente ap
 
 ## Recommendation
 
-Hold — corregir primero el import no usado `Circle` en `apps/mobile/src/features/driving/components/DrivingScreen.tsx:5` (regresión menor de lint introducida por el fix), y después ejecutar el smoke test de `assembleRelease` Android con R8/`shrinkResources` y la validación visual/profiling en emulador o dispositivo físico antes de cerrar el bug.
+Close the bug — marcado como `verified` por el usuario (quedan anotados en *Residual Risks* la limpieza del import no usado `Circle` en `DrivingScreen.tsx:5` y la validación `assembleRelease` con R8 cuando corresponda).
