@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   Alert,
   Modal,
@@ -141,12 +141,33 @@ export function GroupLobbyScreen({
   const isArchived = group?.status === "archived";
   const canMutateRoles = isLeader && !isDriving && !isArchived && !isMutatingRole;
   const canMutateOwnCopilot = !isDriving && !isArchived && !isMutatingRole;
-  const selfMember =
-    lobbyMembers.find((m) => m.user_id === currentUserId) ?? null;
-  const selfVehicle =
-    (selfMember?.vehicle_id
-      ? vehicles.find((v) => v.id === selfMember.vehicle_id)
-      : null) ?? null;
+  const memberIndexes = useMemo(() => {
+    const pilotByVehicleId = new Map<string, GroupLobbyMemberDTO>();
+    const copilotByVehicleId = new Map<string, GroupLobbyMemberDTO>();
+    for (const member of lobbyMembers) {
+      if (!member.vehicle_id) continue;
+      if (member.is_copilot) {
+        if (!copilotByVehicleId.has(member.vehicle_id)) {
+          copilotByVehicleId.set(member.vehicle_id, member);
+        }
+      } else if (!pilotByVehicleId.has(member.vehicle_id)) {
+        pilotByVehicleId.set(member.vehicle_id, member);
+      }
+    }
+    return { pilotByVehicleId, copilotByVehicleId };
+  }, [lobbyMembers]);
+
+  const selfMember = useMemo(
+    () => lobbyMembers.find((m) => m.user_id === currentUserId) ?? null,
+    [lobbyMembers, currentUserId],
+  );
+  const selfVehicle = useMemo(
+    () =>
+      (selfMember?.vehicle_id
+        ? vehicles.find((v) => v.id === selfMember.vehicle_id)
+        : null) ?? null,
+    [selfMember?.vehicle_id, vehicles],
+  );
   const canChangeVehicle = Boolean(selfMember && !selfMember.is_copilot && !isArchived);
 
   // Prompt the user once on first entry to a group to pick a vehicle (pilots only).
@@ -179,35 +200,31 @@ export function GroupLobbyScreen({
     onSelectGroupVehicle,
   ]);
 
-  const eligibleSuccessors = lobbyMembers.filter(
-    (m) =>
-      m.claim_status === "claimed" &&
-      !m.is_copilot &&
-      m.user_id !== null &&
-      m.user_id !== currentUserId,
+  const eligibleSuccessors = useMemo(
+    () =>
+      lobbyMembers.filter(
+        (m) =>
+          m.claim_status === "claimed" &&
+          !m.is_copilot &&
+          m.user_id !== null &&
+          m.user_id !== currentUserId,
+      ),
+    [lobbyMembers, currentUserId],
   );
 
-  const availableVehicles = lobbyMembers
-    .filter((m) => !m.is_copilot && m.vehicle_id !== null)
-    .reduce<
-      Array<{
-        vehicleId: string;
-        pilotName: string;
-        label: string;
-        linkedCopilotId: string | null;
-        linkedCopilotName: string | null;
-      }>
-    >((acc, pilot) => {
-      if (!pilot.vehicle_id || acc.some((v) => v.vehicleId === pilot.vehicle_id)) {
-        return acc;
-      }
-      const linkedCopilot =
-        lobbyMembers.find(
-          (m) => m.is_copilot && m.vehicle_id === pilot.vehicle_id,
-        ) ?? null;
+  const availableVehicles = useMemo(() => {
+    const result: Array<{
+      vehicleId: string;
+      pilotName: string;
+      label: string;
+      linkedCopilotId: string | null;
+      linkedCopilotName: string | null;
+    }> = [];
+    for (const [vehicleId, pilot] of memberIndexes.pilotByVehicleId.entries()) {
+      const linkedCopilot = memberIndexes.copilotByVehicleId.get(vehicleId) ?? null;
       const modelLabel = pilot.vehicle_model_name?.trim();
-      acc.push({
-        vehicleId: pilot.vehicle_id,
+      result.push({
+        vehicleId,
         pilotName: pilot.display_name,
         label: modelLabel
           ? `${pilot.display_name} · ${modelLabel}`
@@ -215,37 +232,44 @@ export function GroupLobbyScreen({
         linkedCopilotId: linkedCopilot?.id ?? null,
         linkedCopilotName: linkedCopilot?.display_name ?? null,
       });
-      return acc;
-    }, []);
+    }
+    return result;
+  }, [memberIndexes]);
 
-  const selfLinkedPilot =
-    selfMember?.is_copilot && selfMember.vehicle_id
-      ? lobbyMembers.find(
-          (m) => !m.is_copilot && m.vehicle_id === selfMember.vehicle_id,
-        ) ?? null
-      : null;
+  const selfLinkedPilot = useMemo(
+    () =>
+      selfMember?.is_copilot && selfMember.vehicle_id
+        ? memberIndexes.pilotByVehicleId.get(selfMember.vehicle_id) ?? null
+        : null,
+    [selfMember?.is_copilot, selfMember?.vehicle_id, memberIndexes],
+  );
 
-  const selfLinkedCopilot =
-    selfMember && !selfMember.is_copilot && selfMember.vehicle_id
-      ? lobbyMembers.find(
-          (m) => m.is_copilot && m.vehicle_id === selfMember.vehicle_id,
-        ) ?? null
-      : null;
+  const selfLinkedCopilot = useMemo(
+    () =>
+      selfMember && !selfMember.is_copilot && selfMember.vehicle_id
+        ? memberIndexes.copilotByVehicleId.get(selfMember.vehicle_id) ?? null
+        : null,
+    [selfMember, memberIndexes],
+  );
 
-  const eligibleCopilotCandidates = selfMember && !selfMember.is_copilot && selfMember.vehicle_id
-    ? lobbyMembers
-        .filter((m) => m.role !== "leader" && m.id !== selfMember.id)
-        .sort((a, b) => {
-          // Prioritize unlinked copilots first
-          const score = (m: GroupLobbyMemberDTO) => {
-            if (m.is_copilot && m.vehicle_id === null) return 0;
-            if (!m.is_copilot && m.vehicle_id === null) return 1;
-            if (m.is_copilot && m.vehicle_id !== null) return 2;
-            return 3;
-          };
-          return score(a) - score(b);
-        })
-    : [];
+  const eligibleCopilotCandidates = useMemo(
+    () =>
+      selfMember && !selfMember.is_copilot && selfMember.vehicle_id
+        ? lobbyMembers
+            .filter((m) => m.role !== "leader" && m.id !== selfMember.id)
+            .sort((a, b) => {
+              // Prioritize unlinked copilots first
+              const score = (m: GroupLobbyMemberDTO) => {
+                if (m.is_copilot && m.vehicle_id === null) return 0;
+                if (!m.is_copilot && m.vehicle_id === null) return 1;
+                if (m.is_copilot && m.vehicle_id !== null) return 2;
+                return 3;
+              };
+              return score(a) - score(b);
+            })
+        : [],
+    [lobbyMembers, selfMember],
+  );
 
   const handleCopyLink = async () => {
     await Clipboard.setStringAsync(inviteUrl);
@@ -874,262 +898,270 @@ export function GroupLobbyScreen({
       ) : null}
 
       {/* Add Member (unclaimed seat) Modal (FR-004) */}
-      <Modal
-        visible={showAddSeatModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAddSeatModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.qrCard}>
-            <Text style={styles.qrTitle}>Añadir integrante</Text>
-            <Text style={styles.qrSubtitle}>
-              Pre-registra una plaza pendiente para un compañero.
-            </Text>
-            <TextInput
-              style={styles.modalSeatInput}
-              value={newSeatName}
-              onChangeText={setNewSeatName}
-              placeholder="Alias del compañero"
-              maxLength={80}
-              editable={canMutateRoles}
-              autoFocus
-            />
-            <View style={styles.seatRoleRow}>
-              <ActionPressable
-                style={[
-                  styles.seatRoleOption,
-                  !newSeatIsCopilot && styles.seatRoleOptionPilotSelected,
-                ]}
-                onPress={() => setNewSeatIsCopilot(false)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: !newSeatIsCopilot }}
-              >
-                <Text
+      {showAddSeatModal ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowAddSeatModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.qrCard}>
+              <Text style={styles.qrTitle}>Añadir integrante</Text>
+              <Text style={styles.qrSubtitle}>
+                Pre-registra una plaza pendiente para un compañero.
+              </Text>
+              <TextInput
+                style={styles.modalSeatInput}
+                value={newSeatName}
+                onChangeText={setNewSeatName}
+                placeholder="Alias del compañero"
+                maxLength={80}
+                editable={canMutateRoles}
+                autoFocus
+              />
+              <View style={styles.seatRoleRow}>
+                <ActionPressable
                   style={[
-                    styles.seatRoleOptionText,
-                    !newSeatIsCopilot && styles.seatRoleOptionPilotText,
+                    styles.seatRoleOption,
+                    !newSeatIsCopilot && styles.seatRoleOptionPilotSelected,
                   ]}
+                  onPress={() => setNewSeatIsCopilot(false)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: !newSeatIsCopilot }}
                 >
-                  Piloto
-                </Text>
-              </ActionPressable>
-              <ActionPressable
-                style={[
-                  styles.seatRoleOption,
-                  newSeatIsCopilot && styles.seatRoleOptionCopilotSelected,
-                ]}
-                onPress={() => setNewSeatIsCopilot(true)}
-                accessibilityRole="button"
-                accessibilityState={{ selected: newSeatIsCopilot }}
-              >
-                <Text
+                  <Text
+                    style={[
+                      styles.seatRoleOptionText,
+                      !newSeatIsCopilot && styles.seatRoleOptionPilotText,
+                    ]}
+                  >
+                    Piloto
+                  </Text>
+                </ActionPressable>
+                <ActionPressable
                   style={[
-                    styles.seatRoleOptionText,
-                    newSeatIsCopilot && styles.seatRoleOptionCopilotText,
+                    styles.seatRoleOption,
+                    newSeatIsCopilot && styles.seatRoleOptionCopilotSelected,
                   ]}
+                  onPress={() => setNewSeatIsCopilot(true)}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: newSeatIsCopilot }}
                 >
-                  Copiloto
-                </Text>
-              </ActionPressable>
-            </View>
-            <Text style={styles.seatRoleHint}>
-              {newSeatIsCopilot
-                ? "Viajará junto a un piloto (sin vehículo propio)."
-                : "Conducirá su propio vehículo."}
-            </Text>
-            <View style={styles.vehicleModalActions}>
-              <ActionPressable
-                style={styles.smallBtn}
-                onPress={() => setShowAddSeatModal(false)}
-                accessibilityRole="button"
-              >
-                <Text style={styles.smallBtnText}>Cancelar</Text>
-              </ActionPressable>
-              <ActionPressable
-                style={[
-                  styles.confirmVehicleBtn,
-                  (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
-                ]}
-                disabled={!canMutateRoles || newSeatName.trim().length === 0}
-                onPress={() => void handleAddSeat()}
-                accessibilityRole="button"
-              >
-                <Text style={styles.closeQrText}>Añadir</Text>
-              </ActionPressable>
+                  <Text
+                    style={[
+                      styles.seatRoleOptionText,
+                      newSeatIsCopilot && styles.seatRoleOptionCopilotText,
+                    ]}
+                  >
+                    Copiloto
+                  </Text>
+                </ActionPressable>
+              </View>
+              <Text style={styles.seatRoleHint}>
+                {newSeatIsCopilot
+                  ? "Viajará junto a un piloto (sin vehículo propio)."
+                  : "Conducirá su propio vehículo."}
+              </Text>
+              <View style={styles.vehicleModalActions}>
+                <ActionPressable
+                  style={styles.smallBtn}
+                  onPress={() => setShowAddSeatModal(false)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.smallBtnText}>Cancelar</Text>
+                </ActionPressable>
+                <ActionPressable
+                  style={[
+                    styles.confirmVehicleBtn,
+                    (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
+                  ]}
+                  disabled={!canMutateRoles || newSeatName.trim().length === 0}
+                  onPress={() => void handleAddSeat()}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.closeQrText}>Añadir</Text>
+                </ActionPressable>
+              </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
 
       {/* QR Code Modal (FR-009) */}
-      <Modal
-        visible={showQrModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowQrModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.qrCard}>
-            <Text style={styles.qrTitle}>Código QR del grupo</Text>
-            <Text style={styles.qrSubtitle}>{group?.name ?? ""}</Text>
-            <View style={styles.qrWrapper}>
-              <QRCode value={inviteUrl} size={200} />
+      {showQrModal ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowQrModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.qrCard}>
+              <Text style={styles.qrTitle}>Código QR del grupo</Text>
+              <Text style={styles.qrSubtitle}>{group?.name ?? ""}</Text>
+              <View style={styles.qrWrapper}>
+                <QRCode value={inviteUrl} size={200} />
+              </View>
+              <Text style={styles.qrUrl}>{inviteUrl}</Text>
+              <ActionPressable
+                style={styles.closeQrBtn}
+                onPress={() => setShowQrModal(false)}
+                accessibilityRole="button"
+              >
+                <Text style={styles.closeQrText}>Cerrar</Text>
+              </ActionPressable>
             </View>
-            <Text style={styles.qrUrl}>{inviteUrl}</Text>
-            <ActionPressable
-              style={styles.closeQrBtn}
-              onPress={() => setShowQrModal(false)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.closeQrText}>Cerrar</Text>
-            </ActionPressable>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
 
       {/* Copilot Vehicle Selector Modal (FR-014, individual copilot <-> pilot linking) */}
-      <Modal
-        visible={copilotTargetMember !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setCopilotTargetMember(null)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.qrCard}>
-            <Text style={styles.qrTitle}>Enlazar con piloto</Text>
-            <Text style={styles.qrSubtitle}>
-              Selecciona el piloto para {copilotTargetMember?.display_name ?? ""}
-            </Text>
-            <View style={styles.vehicleList}>
-              {availableVehicles.map((vehicle) => {
-                const selected = selectedCopilotVehicleId === vehicle.vehicleId;
-                const takenByOther =
-                  vehicle.linkedCopilotId !== null &&
-                  vehicle.linkedCopilotId !== copilotTargetMember?.id;
-                return (
-                  <ActionPressable
-                    key={vehicle.vehicleId}
-                    style={[
-                      styles.vehicleOption,
-                      selected && styles.vehicleOptionSelected,
-                      takenByOther && styles.disabled,
-                    ]}
-                    disabled={takenByOther}
-                    onPress={() => setSelectedCopilotVehicleId(vehicle.vehicleId)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected, disabled: takenByOther }}
-                  >
-                    <Text
+      {copilotTargetMember !== null ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setCopilotTargetMember(null)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.qrCard}>
+              <Text style={styles.qrTitle}>Enlazar con piloto</Text>
+              <Text style={styles.qrSubtitle}>
+                Selecciona el piloto para {copilotTargetMember.display_name}
+              </Text>
+              <View style={styles.vehicleList}>
+                {availableVehicles.map((vehicle) => {
+                  const selected = selectedCopilotVehicleId === vehicle.vehicleId;
+                  const takenByOther =
+                    vehicle.linkedCopilotId !== null &&
+                    vehicle.linkedCopilotId !== copilotTargetMember.id;
+                  return (
+                    <ActionPressable
+                      key={vehicle.vehicleId}
                       style={[
-                        styles.vehicleOptionText,
-                        selected && styles.vehicleOptionTextSelected,
+                        styles.vehicleOption,
+                        selected && styles.vehicleOptionSelected,
+                        takenByOther && styles.disabled,
                       ]}
+                      disabled={takenByOther}
+                      onPress={() => setSelectedCopilotVehicleId(vehicle.vehicleId)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected, disabled: takenByOther }}
                     >
-                      {vehicle.label}
-                    </Text>
-                    {takenByOther ? (
-                      <Text style={styles.vehicleTakenHint}>
-                        Ocupado ({vehicle.linkedCopilotName})
+                      <Text
+                        style={[
+                          styles.vehicleOptionText,
+                          selected && styles.vehicleOptionTextSelected,
+                        ]}
+                      >
+                        {vehicle.label}
                       </Text>
-                    ) : null}
-                  </ActionPressable>
-                );
-              })}
-            </View>
-            <View style={styles.vehicleModalActions}>
-              <ActionPressable
-                style={styles.smallBtn}
-                onPress={() => setCopilotTargetMember(null)}
-                accessibilityRole="button"
-              >
-                <Text style={styles.smallBtnText}>Cancelar</Text>
-              </ActionPressable>
-              <ActionPressable
-                style={[styles.confirmVehicleBtn, !selectedCopilotVehicleId && styles.disabled]}
-                disabled={!selectedCopilotVehicleId}
-                onPress={handleConfirmLinkCopilot}
-                accessibilityRole="button"
-              >
-                <Text style={styles.closeQrText}>Confirmar</Text>
-              </ActionPressable>
+                      {takenByOther ? (
+                        <Text style={styles.vehicleTakenHint}>
+                          Ocupado ({vehicle.linkedCopilotName})
+                        </Text>
+                      ) : null}
+                    </ActionPressable>
+                  );
+                })}
+              </View>
+              <View style={styles.vehicleModalActions}>
+                <ActionPressable
+                  style={styles.smallBtn}
+                  onPress={() => setCopilotTargetMember(null)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.smallBtnText}>Cancelar</Text>
+                </ActionPressable>
+                <ActionPressable
+                  style={[styles.confirmVehicleBtn, !selectedCopilotVehicleId && styles.disabled]}
+                  disabled={!selectedCopilotVehicleId}
+                  onPress={handleConfirmLinkCopilot}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.closeQrText}>Confirmar</Text>
+                </ActionPressable>
+              </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
 
       {/* Pilot Self-Assign Copilot Modal */}
-      <Modal
-        visible={showAssignMyCopilotModal}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setShowAssignMyCopilotModal(false)}
-      >
-        <View style={styles.modalOverlay}>
-          <View style={styles.qrCard}>
-            <Text style={styles.qrTitle}>Asignar mi copiloto</Text>
-            <Text style={styles.qrSubtitle}>
-              Elige quién viajará contigo en tu vehículo.
-            </Text>
-            <View style={styles.vehicleList}>
-              {eligibleCopilotCandidates.map((candidate) => {
-                const selected = selectedMyCopilotMemberId === candidate.id;
-                const linkedElsewhere =
-                  candidate.is_copilot &&
-                  candidate.vehicle_id !== null &&
-                  candidate.vehicle_id !== selfMember?.vehicle_id;
-                return (
-                  <ActionPressable
-                    key={candidate.id}
-                    style={[
-                      styles.vehicleOption,
-                      selected && styles.vehicleOptionSelected,
-                      linkedElsewhere && styles.disabled,
-                    ]}
-                    disabled={linkedElsewhere}
-                    onPress={() => setSelectedMyCopilotMemberId(candidate.id)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected, disabled: linkedElsewhere }}
-                  >
-                    <Text
+      {showAssignMyCopilotModal ? (
+        <Modal
+          visible
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowAssignMyCopilotModal(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.qrCard}>
+              <Text style={styles.qrTitle}>Asignar mi copiloto</Text>
+              <Text style={styles.qrSubtitle}>
+                Elige quién viajará contigo en tu vehículo.
+              </Text>
+              <View style={styles.vehicleList}>
+                {eligibleCopilotCandidates.map((candidate) => {
+                  const selected = selectedMyCopilotMemberId === candidate.id;
+                  const linkedElsewhere =
+                    candidate.is_copilot &&
+                    candidate.vehicle_id !== null &&
+                    candidate.vehicle_id !== selfMember?.vehicle_id;
+                  return (
+                    <ActionPressable
+                      key={candidate.id}
                       style={[
-                        styles.vehicleOptionText,
-                        selected && styles.vehicleOptionTextSelected,
+                        styles.vehicleOption,
+                        selected && styles.vehicleOptionSelected,
+                        linkedElsewhere && styles.disabled,
                       ]}
+                      disabled={linkedElsewhere}
+                      onPress={() => setSelectedMyCopilotMemberId(candidate.id)}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected, disabled: linkedElsewhere }}
                     >
-                      {candidate.display_name}
-                      {candidate.is_copilot ? " · Copiloto" : " · Piloto"}
-                      {candidate.claim_status === "unclaimed" ? " (Pendiente)" : ""}
-                    </Text>
-                    {linkedElsewhere ? (
-                      <Text style={styles.vehicleTakenHint}>
-                        Ya enlazado con otro piloto
+                      <Text
+                        style={[
+                          styles.vehicleOptionText,
+                          selected && styles.vehicleOptionTextSelected,
+                        ]}
+                      >
+                        {candidate.display_name}
+                        {candidate.is_copilot ? " · Copiloto" : " · Piloto"}
+                        {candidate.claim_status === "unclaimed" ? " (Pendiente)" : ""}
                       </Text>
-                    ) : null}
-                  </ActionPressable>
-                );
-              })}
-            </View>
-            <View style={styles.vehicleModalActions}>
-              <ActionPressable
-                style={styles.smallBtn}
-                onPress={() => setShowAssignMyCopilotModal(false)}
-                accessibilityRole="button"
-              >
-                <Text style={styles.smallBtnText}>Cancelar</Text>
-              </ActionPressable>
-              <ActionPressable
-                style={[styles.confirmVehicleBtn, !selectedMyCopilotMemberId && styles.disabled]}
-                disabled={!selectedMyCopilotMemberId}
-                onPress={handleConfirmAssignMyCopilot}
-                accessibilityRole="button"
-              >
-                <Text style={styles.closeQrText}>Confirmar</Text>
-              </ActionPressable>
+                      {linkedElsewhere ? (
+                        <Text style={styles.vehicleTakenHint}>
+                          Ya enlazado con otro piloto
+                        </Text>
+                      ) : null}
+                    </ActionPressable>
+                  );
+                })}
+              </View>
+              <View style={styles.vehicleModalActions}>
+                <ActionPressable
+                  style={styles.smallBtn}
+                  onPress={() => setShowAssignMyCopilotModal(false)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.smallBtnText}>Cancelar</Text>
+                </ActionPressable>
+                <ActionPressable
+                  style={[styles.confirmVehicleBtn, !selectedMyCopilotMemberId && styles.disabled]}
+                  disabled={!selectedMyCopilotMemberId}
+                  onPress={handleConfirmAssignMyCopilot}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.closeQrText}>Confirmar</Text>
+                </ActionPressable>
+              </View>
             </View>
           </View>
-        </View>
-      </Modal>
+        </Modal>
+      ) : null}
 
       {/* Group Settings Sheet (FR-011, FR-020) */}
       {group ? (

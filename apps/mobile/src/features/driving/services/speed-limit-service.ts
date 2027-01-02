@@ -7,11 +7,11 @@ import type { LocationSampleMeta } from "./location-service.ts";
 
 export const DEFAULT_VALHALLA_LOCATE_URL =
   "https://valhalla1.openstreetmap.de/locate";
-export const DEFAULT_SPEED_LIMIT_COOLDOWN_MS = 2_500;
-export const DEFAULT_SPEED_LIMIT_MIN_MOVE_M = 25;
+export const DEFAULT_SPEED_LIMIT_COOLDOWN_MS = 8_000;
+export const DEFAULT_SPEED_LIMIT_MIN_MOVE_M = 80;
 export const DEFAULT_SPEED_LIMIT_TIMEOUT_MS = 4_000;
 const MAX_CACHE_ENTRIES = 250;
-const CACHE_GRID_STEP_DEG = 0.0002; // ~22 m
+export const CACHE_GRID_STEP_DEG = 0.0005; // ~55 m
 const MAX_ACCEPTABLE_EDGE_DISTANCE_M = 120;
 const HEADING_TIE_BREAK_DISTANCE_M = 10;
 
@@ -108,6 +108,15 @@ function buildCacheKey(point: LatLng): string {
   return `${latBucket}:${lngBucket}`;
 }
 
+function getEdgeTier(edge: ValhallaLocateEdge): number {
+  const motoAccessible = edge.edge?.access?.motorcycle !== false;
+  const isFootway = edge.edge?.classification?.use === "footway";
+  if (motoAccessible) {
+    return isFootway ? 1 : 0;
+  }
+  return isFootway ? 3 : 2;
+}
+
 export function extractRoadMetaFromValhallaLocate(
   payload: unknown,
   headingDeg?: number | null,
@@ -121,57 +130,85 @@ export function extractRoadMetaFromValhallaLocate(
     return null;
   }
 
-  const withDistance = rawEdges.filter(
-    (e): e is ValhallaLocateEdge & { distance: number } =>
-      typeof e?.distance === "number" &&
-      Number.isFinite(e.distance) &&
-      e.distance >= 0 &&
-      e.distance <= MAX_ACCEPTABLE_EDGE_DISTANCE_M,
-  );
-  if (withDistance.length === 0) {
+  let bestTier = 4;
+  let minDistance = Number.POSITIVE_INFINITY;
+  let closestEdge: (ValhallaLocateEdge & { distance: number }) | null = null;
+
+  for (let i = 0; i < rawEdges.length; i += 1) {
+    const edge = rawEdges[i];
+    if (
+      !edge ||
+      typeof edge.distance !== "number" ||
+      !Number.isFinite(edge.distance) ||
+      edge.distance < 0 ||
+      edge.distance > MAX_ACCEPTABLE_EDGE_DISTANCE_M
+    ) {
+      continue;
+    }
+
+    const tier = getEdgeTier(edge);
+    if (tier < bestTier || (tier === bestTier && edge.distance < minDistance)) {
+      bestTier = tier;
+      minDistance = edge.distance;
+      closestEdge = edge as ValhallaLocateEdge & { distance: number };
+    }
+  }
+
+  if (!closestEdge) {
     return null;
   }
 
-  // Prefer edges accessible to motorcycles and actual roads over footways.
-  const motoAccessible = withDistance.filter(
-    (e) => e.edge?.access?.motorcycle !== false,
-  );
-  const basePool = motoAccessible.length > 0 ? motoAccessible : withDistance;
-  const drivablePool = basePool.filter(
-    (e) => e.edge?.classification?.use !== "footway",
-  );
-  const pool = drivablePool.length > 0 ? drivablePool : basePool;
-
-  const minDistance = Math.min(...pool.map((e) => e.distance));
   const hasHeading =
     typeof headingDeg === "number" &&
     Number.isFinite(headingDeg) &&
     headingDeg >= 0;
 
-  const candidates = hasHeading
-    ? pool.filter((e) => e.distance - minDistance <= HEADING_TIE_BREAK_DISTANCE_M)
-    : pool;
+  let best = closestEdge;
+  if (hasHeading) {
+    let bestHeadingDiff =
+      typeof best.heading === "number" && Number.isFinite(best.heading)
+        ? angularDiffDeg(best.heading, headingDeg!)
+        : null;
 
-  let best = candidates[0];
-  if (hasHeading && candidates.length > 1) {
-    best = candidates.reduce((acc, cur) => {
-      const accHeadingValid =
-        typeof acc.heading === "number" && Number.isFinite(acc.heading);
-      const curHeadingValid =
-        typeof cur.heading === "number" && Number.isFinite(cur.heading);
-      if (accHeadingValid && curHeadingValid) {
-        const accDiff = angularDiffDeg(acc.heading!, headingDeg!);
-        const curDiff = angularDiffDeg(cur.heading!, headingDeg!);
-        if (Math.abs(accDiff - curDiff) >= 5) {
-          return curDiff < accDiff ? cur : acc;
+    for (let i = 0; i < rawEdges.length; i += 1) {
+      const edge = rawEdges[i];
+      if (
+        !edge ||
+        edge === closestEdge ||
+        typeof edge.distance !== "number" ||
+        !Number.isFinite(edge.distance) ||
+        edge.distance < 0 ||
+        edge.distance > MAX_ACCEPTABLE_EDGE_DISTANCE_M
+      ) {
+        continue;
+      }
+      if (
+        getEdgeTier(edge) !== bestTier ||
+        edge.distance - minDistance > HEADING_TIE_BREAK_DISTANCE_M
+      ) {
+        continue;
+      }
+
+      const curHeadingDiff =
+        typeof edge.heading === "number" && Number.isFinite(edge.heading)
+          ? angularDiffDeg(edge.heading, headingDeg!)
+          : null;
+
+      if (bestHeadingDiff !== null && curHeadingDiff !== null) {
+        if (Math.abs(bestHeadingDiff - curHeadingDiff) >= 5) {
+          if (curHeadingDiff < bestHeadingDiff) {
+            best = edge as ValhallaLocateEdge & { distance: number };
+            bestHeadingDiff = curHeadingDiff;
+          }
+          continue;
         }
       }
-      return cur.distance < acc.distance ? cur : acc;
-    });
-  } else {
-    best = pool.reduce((acc, cur) =>
-      cur.distance < acc.distance ? cur : acc,
-    );
+
+      if (edge.distance < best.distance) {
+        best = edge as ValhallaLocateEdge & { distance: number };
+        bestHeadingDiff = curHeadingDiff;
+      }
+    }
   }
 
   const rawSpeedLimit = best.edge_info?.speed_limit;
@@ -199,7 +236,7 @@ export function extractRoadMetaFromValhallaLocate(
  * road edge nearest to the live GPS pointer using Valhalla `/locate`.
  *
  * Designed for low overhead:
- * - Bounded in-memory grid cache (~22 m cells)
+ * - Bounded in-memory grid cache (~55 m cells)
  * - In-flight guard + abort on `reset()` / timeout
  * - Spatial (`minMoveM`) and temporal (`cooldownMs`) throttling
  * - Graceful failure: never throws or blocks GNSS telemetry

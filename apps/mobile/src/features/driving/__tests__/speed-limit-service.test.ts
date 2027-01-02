@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { LocationSampleMeta } from "../services/location-service.ts";
 import {
+  CACHE_GRID_STEP_DEG,
+  DEFAULT_SPEED_LIMIT_COOLDOWN_MS,
+  DEFAULT_SPEED_LIMIT_MIN_MOVE_M,
   extractRoadMetaFromValhallaLocate,
   SpeedLimitService,
 } from "../services/speed-limit-service.ts";
@@ -135,6 +138,12 @@ describe("extractRoadMetaFromValhallaLocate", () => {
 });
 
 describe("SpeedLimitService", () => {
+  it("uses relaxed default throttling thresholds and grid step", () => {
+    expect(DEFAULT_SPEED_LIMIT_COOLDOWN_MS).toBe(8_000);
+    expect(DEFAULT_SPEED_LIMIT_MIN_MOVE_M).toBe(80);
+    expect(CACHE_GRID_STEP_DEG).toBe(0.0005);
+  });
+
   it("fetches immediately on first fix, emits changes, and throttles nearby repeats", async () => {
     let nowMs = 1_000;
     const emitted: LocationSampleMeta[] = [];

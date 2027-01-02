@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
 import type { Top3Result } from "@packride/geo-core";
@@ -182,7 +183,7 @@ const REQUIRED_FUEL_SLOTS = 3;
  * In `separated` layout, always renders 3 gas station rows (using placeholder
  * rows when fewer than 3 candidates are currently available).
  */
-export function Top3Widget({
+export const Top3Widget = memo(function Top3Widget({
   top3,
   onSelectCandidate,
 }: Top3WidgetProps) {
@@ -234,7 +235,7 @@ export function Top3Widget({
       ))}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {

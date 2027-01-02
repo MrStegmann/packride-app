@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import {
   Alert,
+  FlatList,
   Modal,
   Platform,
   Pressable,
@@ -107,9 +108,10 @@ export function ProfileSettingsScreen({
     () => searchVehicleCatalog(catalogQuery),
     [catalogQuery],
   );
-  const visibleCatalog = showAllCatalog
-    ? filteredCatalog
-    : filteredCatalog.slice(0, INITIAL_CATALOG_PREVIEW_COUNT);
+  const visibleCatalog = useMemo(
+    () => filteredCatalog.slice(0, INITIAL_CATALOG_PREVIEW_COUNT),
+    [filteredCatalog],
+  );
   const hasMoreCatalogEntries =
     filteredCatalog.length > INITIAL_CATALOG_PREVIEW_COUNT;
 
@@ -165,6 +167,7 @@ export function ProfileSettingsScreen({
         `Añadido «${result.vehicle.model_name}» desde el catálogo.`,
       );
       setSelectedCatalogEntry(null);
+      setShowAllCatalog(false);
       onVehicleAdded?.(result.vehicle);
     }
   };
@@ -225,6 +228,61 @@ export function ProfileSettingsScreen({
           },
         },
       ],
+    );
+  };
+
+  const renderCatalogItem = (entry: VehicleCatalogEntry) => {
+    const isSelected = selectedCatalogEntry?.id === entry.id;
+    return (
+      <Pressable
+        key={entry.id}
+        style={[
+          styles.catalogItem,
+          isSelected && styles.catalogItemSelected,
+        ]}
+        onPress={() => {
+          setSelectedCatalogEntry(isSelected ? null : entry);
+          setFeedbackMsg(null);
+        }}
+        accessibilityRole="button"
+        accessibilityState={{ selected: isSelected }}
+      >
+        <Text style={styles.catalogItemTitle}>
+          {entry.model_name}
+        </Text>
+        <Text style={styles.catalogItemMeta}>
+          {entry.brand} · {CATEGORY_LABELS[entry.category]}
+        </Text>
+
+        {isSelected ? (
+          <View style={styles.catalogDetailBox}>
+            <Text style={styles.catalogDetailTitle}>
+              Información técnica
+            </Text>
+            <Text style={styles.specText}>
+              Combustible: {FUEL_LABELS[entry.fuel_type]}
+            </Text>
+            <Text style={styles.specText}>
+              Capacidad del depósito: {entry.tank_capacity_l} L
+            </Text>
+            <Text style={styles.specText}>
+              Consumo medio: {entry.avg_consumption_l_100km} L/100 km
+            </Text>
+            <Pressable
+              style={[
+                styles.primaryButton,
+                styles.catalogAddButton,
+                isLoading && styles.disabledButton,
+              ]}
+              onPress={() => void handleAddFromCatalog()}
+              disabled={isLoading}
+              accessibilityRole="button"
+            >
+              <Text style={styles.primaryButtonText}>Añadir</Text>
+            </Pressable>
+          </View>
+        ) : null}
+      </Pressable>
     );
   };
 
@@ -360,71 +418,16 @@ export function ProfileSettingsScreen({
           </Text>
 
           <View style={styles.catalogList}>
-            {visibleCatalog.map((entry) => {
-              const isSelected = selectedCatalogEntry?.id === entry.id;
-              return (
-                <Pressable
-                  key={entry.id}
-                  style={[
-                    styles.catalogItem,
-                    isSelected && styles.catalogItemSelected,
-                  ]}
-                  onPress={() => {
-                    setSelectedCatalogEntry(isSelected ? null : entry);
-                    setFeedbackMsg(null);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: isSelected }}
-                >
-                  <Text style={styles.catalogItemTitle}>
-                    {entry.model_name}
-                  </Text>
-                  <Text style={styles.catalogItemMeta}>
-                    {entry.brand} · {CATEGORY_LABELS[entry.category]}
-                  </Text>
-
-                  {isSelected ? (
-                    <View style={styles.catalogDetailBox}>
-                      <Text style={styles.catalogDetailTitle}>
-                        Información técnica
-                      </Text>
-                      <Text style={styles.specText}>
-                        Combustible: {FUEL_LABELS[entry.fuel_type]}
-                      </Text>
-                      <Text style={styles.specText}>
-                        Capacidad del depósito: {entry.tank_capacity_l} L
-                      </Text>
-                      <Text style={styles.specText}>
-                        Consumo medio: {entry.avg_consumption_l_100km} L/100 km
-                      </Text>
-                      <Pressable
-                        style={[
-                          styles.primaryButton,
-                          styles.catalogAddButton,
-                          isLoading && styles.disabledButton,
-                        ]}
-                        onPress={() => void handleAddFromCatalog()}
-                        disabled={isLoading}
-                        accessibilityRole="button"
-                      >
-                        <Text style={styles.primaryButtonText}>Añadir</Text>
-                      </Pressable>
-                    </View>
-                  ) : null}
-                </Pressable>
-              );
-            })}
+            {visibleCatalog.map(renderCatalogItem)}
 
             {hasMoreCatalogEntries ? (
               <Pressable
                 style={styles.catalogToggleButton}
-                onPress={() => setShowAllCatalog((prev) => !prev)}
+                onPress={() => setShowAllCatalog(true)}
                 accessibilityRole="button"
               >
                 <Text style={styles.catalogToggleText}>
-                  {showAllCatalog
-                    ? "Mostrar menos"
-                    : `Ver los ${filteredCatalog.length} modelos`}
+                  {`Ver los ${filteredCatalog.length} modelos`}
                 </Text>
               </Pressable>
             ) : null}
@@ -454,6 +457,53 @@ export function ProfileSettingsScreen({
           </Pressable>
         </View>
       </ScrollView>
+
+      {/* Full Catalog Virtualized Modal */}
+      {showAllCatalog ? (
+        <Modal
+          visible
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowAllCatalog(false)}
+        >
+          <View style={styles.modalOverlay}>
+            <View style={styles.modalCard}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>
+                  Catálogo ({filteredCatalog.length})
+                </Text>
+                <Pressable
+                  onPress={() => setShowAllCatalog(false)}
+                  accessibilityRole="button"
+                >
+                  <Text style={styles.backText}>Cerrar</Text>
+                </Pressable>
+              </View>
+              <TextInput
+                style={styles.input}
+                placeholder="Buscar marca, modelo o tipo..."
+                value={catalogQuery}
+                onChangeText={setCatalogQuery}
+                accessibilityLabel="Buscar en catálogo completo de vehículos"
+              />
+              <FlatList
+                data={filteredCatalog}
+                keyExtractor={(item) => item.id}
+                renderItem={({ item }) => renderCatalogItem(item)}
+                initialNumToRender={12}
+                windowSize={5}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.catalogList}
+                ListEmptyComponent={
+                  <Text style={styles.emptyCatalogText}>
+                    Sin coincidencias en el catálogo.
+                  </Text>
+                }
+              />
+            </View>
+          </View>
+        </Modal>
+      ) : null}
 
       {/* Manual Create / Edit Modal (sin nivel de depósito) */}
       <Modal

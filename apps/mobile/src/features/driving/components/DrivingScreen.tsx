@@ -1853,9 +1853,17 @@ export function DrivingScreen({
         <TripSummaryPanel
           destinationLabel={destinationLabel}
           destination={destination}
-          remainingDistanceM={remainingDistanceM}
+          remainingDistanceM={
+            remainingDistanceM !== null
+              ? Math.round(remainingDistanceM / 50) * 50
+              : null
+          }
           totalDistanceM={effectiveTotalDistanceM}
-          remainingEtaSec={remainingEtaSec}
+          remainingEtaSec={
+            remainingEtaSec !== null
+              ? Math.round(remainingEtaSec / 60) * 60
+              : null
+          }
           stopCount={waypoints.length}
           waypoints={waypoints}
           onFocusWaypoint={handleFocusPoint}

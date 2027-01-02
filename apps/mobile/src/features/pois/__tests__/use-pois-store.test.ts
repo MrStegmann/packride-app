@@ -163,12 +163,19 @@ describe("usePoisStore category inheritance and local overrides", () => {
     store.getState().initializeForGroup("group-a", ["fuel", "rest_area"]);
     store.getState().setPois(samplePois);
 
+    const poisRefBefore = store.getState().pois;
     const ok = await store
       .getState()
       .refreshPoiRouteDistances({ lat: 40.39, lng: -3.7 }, 365);
     expect(ok).toBe(true);
     expect(capturedOrigin).toEqual({ lat: 40.39, lng: -3.7 });
     expect(capturedHeading).toBe(5);
+    // Keep pois array reference stable so PoiMapLayer memoization is preserved.
+    expect(store.getState().pois).toBe(poisRefBefore);
+    expect(store.getState().routeMetricsByPoiId["fuel-1"]).toEqual({
+      distance_m: 2850,
+      duration_sec: 180,
+    });
 
     const top3 = store.getState().getTop3();
     expect(top3.layout).toBe("separated");

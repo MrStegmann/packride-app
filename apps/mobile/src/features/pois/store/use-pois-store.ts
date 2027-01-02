@@ -63,11 +63,17 @@ export interface PoisStoreDeps {
   now?: () => number;
 }
 
+export interface PoiRouteMetrics {
+  distance_m: number | null;
+  duration_sec: number | null;
+}
+
 export interface PoisStoreState {
   groupId: string | null;
   groupDefaultCategories: PoiCategory[];
   localCategoryOverride: PoiCategory[] | null;
   pois: PoiDTO[];
+  routeMetricsByPoiId: Record<string, PoiRouteMetrics>;
   routePolyline: LatLng[];
   cumulativeDistances: number[];
   userProgressM: number;
@@ -194,6 +200,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     groupDefaultCategories: [...DEFAULT_CATEGORIES],
     localCategoryOverride: null,
     pois: [],
+    routeMetricsByPoiId: {},
     routePolyline: [],
     cumulativeDistances: [],
     userProgressM: 0,
@@ -302,6 +309,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
                 cumulativeDistances,
               )
             : pois,
+        routeMetricsByPoiId: {},
       });
     },
 
@@ -352,9 +360,23 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     getTop3() {
-      const { pois, userProgressM, top3Layout } = get();
+      const { pois, routeMetricsByPoiId, userProgressM, top3Layout } = get();
+      const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
+      const poisForRanking = hasMetrics
+        ? pois.map((poi) => {
+            const metrics = routeMetricsByPoiId[poi.id];
+            if (!metrics) {
+              return poi;
+            }
+            return {
+              ...poi,
+              route_distance_m: metrics.distance_m,
+              route_duration_sec: metrics.duration_sec,
+            };
+          })
+        : pois;
       return evaluateTop3Candidates(
-        pois,
+        poisForRanking,
         userProgressM,
         get().getEffectiveCategories(),
         top3Layout,
@@ -397,6 +419,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
 
       set({
         pois: enrichedPois,
+        ...(shouldKeepExistingPois ? {} : { routeMetricsByPoiId: {} }),
         isLoadingPois: false,
         fromCorridorCache: shouldKeepExistingPois
           ? get().fromCorridorCache
@@ -464,20 +487,18 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
           })),
         });
 
-        const byId = new Map(response.results.map((r) => [r.id, r]));
-        set((state) => ({
-          pois: state.pois.map((poi) => {
-            const match = byId.get(poi.id);
-            if (!match) {
-              return poi;
-            }
-            return {
-              ...poi,
-              route_distance_m: match.distance_m,
-              route_duration_sec: match.duration_sec,
+        set((state) => {
+          const nextMetrics: Record<string, PoiRouteMetrics> = {
+            ...state.routeMetricsByPoiId,
+          };
+          for (const r of response.results) {
+            nextMetrics[r.id] = {
+              distance_m: r.distance_m,
+              duration_sec: r.duration_sec,
             };
-          }),
-        }));
+          }
+          return { routeMetricsByPoiId: nextMetrics };
+        });
         return true;
       } catch {
         return false;

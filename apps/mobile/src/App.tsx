@@ -767,8 +767,8 @@ function DrivingLifecycleHost({
                     })
                   : Number.POSITIVE_INFINITY;
                 if (
-                  nowMs - lastPoiMatrixAtRef.current >= 15_000 &&
-                  movedSinceMatrixM >= 150
+                  nowMs - lastPoiMatrixAtRef.current >= 30_000 &&
+                  movedSinceMatrixM >= 300
                 ) {
                   lastPoiMatrixAtRef.current = nowMs;
                   lastPoiMatrixOriginRef.current = {

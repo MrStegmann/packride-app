@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { memo, useState } from "react";
 import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Path } from "react-native-svg";
 import type { RoutePoint, RouteWaypointDTO } from "@packride/shared-types";
@@ -134,7 +134,7 @@ export function formatStopsCount(stopCount: number | undefined): string | null {
  * When expanded, shows the full list of intermediate stops (with single-tap focus & remove)
  * and the destination details (with single-tap focus).
  */
-export function TripSummaryPanel({
+export const TripSummaryPanel = memo(function TripSummaryPanel({
   destinationLabel,
   destination = null,
   remainingDistanceM,
@@ -307,7 +307,7 @@ export function TripSummaryPanel({
       ) : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   panel: {

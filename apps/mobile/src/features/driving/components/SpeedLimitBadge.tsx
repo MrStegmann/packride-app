@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { StyleSheet, Text, View } from "react-native";
 
 export interface SpeedLimitBadgeProps {
@@ -10,7 +11,7 @@ export interface SpeedLimitBadgeProps {
  * Discrete speed vs. legal limit badge (FR-013).
  * Uses a single amber warning state when `isSpeeding` (`smoothedSpeed > limit + 5 km/h`).
  */
-export function SpeedLimitBadge({
+export const SpeedLimitBadge = memo(function SpeedLimitBadge({
   currentSpeedKmh,
   speedLimitKmh,
   isSpeeding,
@@ -30,7 +31,7 @@ export function SpeedLimitBadge({
       </View>
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create({
   container: {
