@@ -287,6 +287,71 @@ describe("evaluateNearestStops", () => {
     expect(byEta.should_prewarm_next_fuel).toBe(false);
   });
 
+  it("orders fuel before next_fuel by displayed route distance even when exit_s_m is reversed", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({
+        id: "further-by-road",
+        category: "fuel",
+        lat: 40.41,
+        lng: -3.7,
+        exit_s_m: 1200,
+        detour_distance_m: 200,
+        route_distance_m: 3800,
+        route_duration_sec: 210,
+      }),
+      makePoi({
+        id: "closer-by-road",
+        category: "fuel",
+        lat: 40.42,
+        lng: -3.7,
+        exit_s_m: 1350,
+        detour_distance_m: 400,
+        route_distance_m: 1900,
+        route_duration_sec: 120,
+      }),
+    ];
+
+    const result = evaluateNearestStops(candidates, 0, ["fuel"], {
+      wasNextFuelVisible: true,
+    });
+    expect(result.fuel?.poi.id).toBe("closer-by-road");
+    expect(result.fuel?.distance_to_exit_m).toBe(1900);
+    expect(result.next_fuel?.poi.id).toBe("further-by-road");
+    expect(result.next_fuel?.distance_to_exit_m).toBe(3800);
+    expect(result.fuel!.distance_to_exit_m).toBeLessThanOrEqual(
+      result.next_fuel!.distance_to_exit_m,
+    );
+  });
+
+  it("orders fuel before next_fuel when only one candidate has route_distance_m", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({
+        id: "with-route-metric-far",
+        category: "fuel",
+        lat: 40.41,
+        lng: -3.7,
+        exit_s_m: 1000,
+        route_distance_m: 4200,
+      }),
+      makePoi({
+        id: "without-route-metric-near",
+        category: "fuel",
+        lat: 40.42,
+        lng: -3.7,
+        exit_s_m: 1500,
+        route_distance_m: null,
+      }),
+    ];
+
+    const result = evaluateNearestStops(candidates, 0, ["fuel"], {
+      wasNextFuelVisible: true,
+    });
+    expect(result.fuel?.poi.id).toBe("without-route-metric-near");
+    expect(result.fuel?.distance_to_exit_m).toBe(1500);
+    expect(result.next_fuel?.poi.id).toBe("with-route-metric-far");
+    expect(result.next_fuel?.distance_to_exit_m).toBe(4200);
+  });
+
   it("projects POIs onto the active route polyline and checks oneway_tag='yes'", () => {
     const northRoute = [
       { lat: 40.4, lng: -3.7 },

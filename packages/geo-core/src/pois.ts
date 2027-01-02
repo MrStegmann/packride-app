@@ -398,7 +398,16 @@ function arePoisUnified(a: PoiCandidateInput, b: PoiCandidateInput): boolean {
   );
 }
 
-function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): number {
+function compareByDistanceThenDetour(
+  a: PoiCandidateInput,
+  b: PoiCandidateInput,
+  userProgressM: number,
+): number {
+  const distDiff =
+    getDistanceToExitM(a, userProgressM) - getDistanceToExitM(b, userProgressM);
+  if (distDiff !== 0) {
+    return distDiff;
+  }
   const exitDiff = (a.exit_s_m ?? Infinity) - (b.exit_s_m ?? Infinity);
   if (exitDiff !== 0) {
     return exitDiff;
@@ -407,17 +416,6 @@ function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): numbe
     (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
   if (detourDiff !== 0) {
     return detourDiff;
-  }
-  const aHasRoute =
-    typeof a.route_distance_m === "number" &&
-    Number.isFinite(a.route_distance_m) &&
-    a.route_distance_m >= 0;
-  const bHasRoute =
-    typeof b.route_distance_m === "number" &&
-    Number.isFinite(b.route_distance_m) &&
-    b.route_distance_m >= 0;
-  if (aHasRoute && bHasRoute && a.route_distance_m !== b.route_distance_m) {
-    return a.route_distance_m! - b.route_distance_m!;
   }
   return 0;
 }
@@ -548,7 +546,7 @@ export function evaluateNearestStops<T extends PoiCandidateInput>(
   const activeSet = new Set<PoiCategory>(activeCategories);
   const valid = candidates
     .filter((poi) => isValidWidgetCandidate(poi, userProgressM, activeSet))
-    .sort(sortByExitThenDetour);
+    .sort((a, b) => compareByDistanceThenDetour(a, b, userProgressM));
 
   const fuels = valid.filter((poi) => poi.category === "fuel");
   const fuel0 = fuels[0] ?? null;
