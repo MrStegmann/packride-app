@@ -178,7 +178,7 @@ function EmptyRow() {
 const REQUIRED_FUEL_SLOTS = 3;
 
 /**
- * Ultra-compact headerless Top 3 anti-detour widget anchored top-right.
+ * Ultra-compact headerless Top 3 anti-detour widget.
  * Displays exclusively the category icon and remaining distance per stop.
  * In `separated` layout, always renders 3 gas station rows (using placeholder
  * rows when fewer than 3 candidates are currently available).
@@ -240,7 +240,7 @@ export const Top3Widget = memo(function Top3Widget({
 const styles = StyleSheet.create({
   container: {
     alignSelf: "flex-end",
-    backgroundColor: "rgba(15, 23, 42, 0.86)",
+    backgroundColor: "rgba(15, 23, 42, 0.5)",
     borderRadius: 10,
     paddingHorizontal: 5,
     paddingVertical: 4,
@@ -262,7 +262,7 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     paddingHorizontal: 5,
     borderRadius: 6,
-    backgroundColor: "rgba(30, 41, 59, 0.68)",
+    backgroundColor: "rgba(30, 41, 59, 0.5)",
   },
   distance: {
     color: "#F8FAFC",

@@ -1556,25 +1556,6 @@ export function DrivingScreen({
         />
       ) : null}
 
-      {hasPoisStore && top3Result && poisStoreHook ? (
-        <View
-          style={[
-            styles.top3Overlay,
-            isLandscape && styles.top3OverlayLandscape,
-          ]}
-          pointerEvents="box-none"
-        >
-          <Top3Widget
-            top3={top3Result}
-            pricesOutOfCoverage={pricesOutOfCoverage}
-            onToggleLayout={(next) => poisStoreHook.getState().setTop3Layout(next)}
-            onSelectCandidate={(poi) => {
-              void onProposePoiStop?.(poi);
-            }}
-          />
-        </View>
-      ) : null}
-
       {/* Top HUD */}
       <View
         style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
@@ -1735,6 +1716,18 @@ export function DrivingScreen({
           />
 
           <View style={styles.bottomActions}>
+            {hasPoisStore && top3Result && poisStoreHook ? (
+              <Top3Widget
+                top3={top3Result}
+                pricesOutOfCoverage={pricesOutOfCoverage}
+                onToggleLayout={(next) =>
+                  poisStoreHook.getState().setTop3Layout(next)
+                }
+                onSelectCandidate={(poi) => {
+                  void onProposePoiStop?.(poi);
+                }}
+              />
+            ) : null}
             <CompassButton ref={compassRef} style={styles.compassButton} size={24} />
             {canShowOptionsModal ? (
               <ActionPressable
@@ -1962,15 +1955,6 @@ const styles = StyleSheet.create({
   },
   topOverlayLandscape: {
     top: 16,
-  },
-  top3Overlay: {
-    position: "absolute",
-    top: 98,
-    right: 12,
-    zIndex: 20,
-  },
-  top3OverlayLandscape: {
-    top: 66,
   },
   topRow: {
     flexDirection: "row",
