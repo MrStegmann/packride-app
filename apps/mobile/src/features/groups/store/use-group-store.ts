@@ -22,6 +22,12 @@ import {
 
 const PALETTE_COLORS: readonly MarkerColorHex[] = Object.values(MARKER_COLOR_PALETTE);
 
+export const LOAD_GROUPS_COOLDOWN_MS = 5_000;
+
+export interface LoadGroupsOptions {
+  force?: boolean;
+}
+
 export interface GroupStoreState {
   groups: GroupDTO[];
   isLoadingGroups: boolean;
@@ -38,7 +44,7 @@ export interface GroupStoreState {
   pendingInviteGroupId: string | null;
   lastError: NormalizedGroupError | null;
 
-  loadGroups(isOnline: boolean): Promise<void>;
+  loadGroups(isOnline: boolean, options?: LoadGroupsOptions): Promise<void>;
   loadGroupMembers(groupId: string): Promise<GroupLobbyMemberDTO[]>;
   createGroup(input: {
     name: string;
@@ -86,6 +92,7 @@ export interface CreateGroupStoreDeps {
   groupService: GroupService;
   localRepo: LocalRepository;
   realtimeManager: GroupRealtimeManager;
+  now?: () => number;
 }
 
 function toNormalizedError(error: unknown): NormalizedGroupError {
@@ -110,6 +117,10 @@ function toNormalizedError(error: unknown): NormalizedGroupError {
 
 export function createGroupStore(deps: CreateGroupStoreDeps) {
   let activeSubscription: GroupRealtimeSubscription | null = null;
+  let inFlightLoadGroups: Promise<void> | null = null;
+  let lastGroupsLoadedAt = 0;
+  let lastLoadedOnline: boolean | null = null;
+  const now = deps.now ?? (() => Date.now());
 
   function unsubscribeActive() {
     if (activeSubscription) {
@@ -134,26 +145,55 @@ export function createGroupStore(deps: CreateGroupStoreDeps) {
     pendingInviteGroupId: null,
     lastError: null,
 
-    async loadGroups(isOnline: boolean) {
-      set({ isLoadingGroups: true, isOffline: !isOnline, lastError: null });
-      try {
-        // 1. Always render cached groups immediately (offline-first, FR-001/FR-002).
-        const cached = await deps.localRepo.listCachedGroups();
-        set({ groups: cached });
+    async loadGroups(isOnline: boolean, options?: LoadGroupsOptions) {
+      const force = Boolean(options?.force);
 
-        if (!isOnline) {
-          set({ isLoadingGroups: false, isOffline: true });
-          return;
-        }
-
-        // 2. Sync fresh list from Supabase when online.
-        const remote = await deps.groupService.listGroups();
-        await deps.localRepo.replaceCachedGroups(remote);
-        set({ groups: remote, isOffline: false, isLoadingGroups: false });
-      } catch {
-        // Fall back gracefully to local cache on network error.
-        set({ isOffline: true, isLoadingGroups: false });
+      if (inFlightLoadGroups && !force) {
+        return inFlightLoadGroups;
       }
+
+      if (
+        !force &&
+        lastGroupsLoadedAt > 0 &&
+        lastLoadedOnline === isOnline &&
+        now() - lastGroupsLoadedAt < LOAD_GROUPS_COOLDOWN_MS
+      ) {
+        return;
+      }
+
+      let task: Promise<void> | null = null;
+      task = (async () => {
+        set({ isLoadingGroups: true, isOffline: !isOnline, lastError: null });
+        try {
+          // 1. Always render cached groups immediately (offline-first, FR-001/FR-002).
+          const cached = await deps.localRepo.listCachedGroups();
+          set({ groups: cached });
+
+          if (!isOnline) {
+            lastGroupsLoadedAt = now();
+            lastLoadedOnline = false;
+            set({ isLoadingGroups: false, isOffline: true });
+            return;
+          }
+
+          // 2. Sync fresh list from Supabase when online.
+          const remote = await deps.groupService.listGroups();
+          await deps.localRepo.replaceCachedGroups(remote);
+          lastGroupsLoadedAt = now();
+          lastLoadedOnline = true;
+          set({ groups: remote, isOffline: false, isLoadingGroups: false });
+        } catch {
+          // Fall back gracefully to local cache on network error.
+          set({ isOffline: true, isLoadingGroups: false });
+        } finally {
+          if (inFlightLoadGroups === task) {
+            inFlightLoadGroups = null;
+          }
+        }
+      })();
+
+      inFlightLoadGroups = task;
+      return task;
     },
 
     async createGroup(input) {

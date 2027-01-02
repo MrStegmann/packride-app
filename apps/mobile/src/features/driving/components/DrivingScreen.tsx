@@ -1,6 +1,7 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
-import { Pressable, StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
+import { StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import Svg, { Circle, Path, Polygon } from "react-native-svg";
 import {
   computeCumulativeDistances,
@@ -1176,7 +1177,7 @@ export function DrivingScreen({
         <Text style={styles.optionsCardTitle}>
           {canShowRouteOptions ? "Preferencias de ruta" : "Paradas más próximas"}
         </Text>
-        <Pressable
+        <ActionPressable
           style={styles.dismissCardBtn}
           onPress={() => setShowRouteOptions(false)}
           hitSlop={8}
@@ -1184,7 +1185,7 @@ export function DrivingScreen({
           accessibilityLabel="Cerrar opciones de ruta"
         >
           <Text style={styles.dismissCardText}>✕</Text>
-        </Pressable>
+        </ActionPressable>
       </View>
       {canShowRouteOptions && routeOptions && onToggleExclusion
         ? (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
@@ -1612,7 +1613,7 @@ export function DrivingScreen({
         ) : null}
 
         <View style={styles.topRow}>
-          <Pressable
+          <ActionPressable
             accessibilityRole="button"
             accessibilityLabel="Volver al Lobby"
             hitSlop={8}
@@ -1620,7 +1621,7 @@ export function DrivingScreen({
             onPress={onBackToLobby}
           >
             <BackIcon size={20} />
-          </Pressable>
+          </ActionPressable>
 
           {proxyClient && isLeader ? (
             <>
@@ -1680,7 +1681,7 @@ export function DrivingScreen({
                   {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
                 </Text>
               </View>
-              <Pressable
+              <ActionPressable
                 style={styles.dismissCardBtn}
                 onPress={() => setSelectedPlace(null)}
                 hitSlop={8}
@@ -1688,12 +1689,12 @@ export function DrivingScreen({
                 accessibilityLabel="Cerrar lugar"
               >
                 <Text style={styles.dismissCardText}>✕</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
 
             <View style={styles.placeActionsRow}>
               {onChangeDestination ? (
-                <Pressable
+                <ActionPressable
                   style={styles.changeDestBtn}
                   onPress={() => {
                     onChangeDestination(selectedPlace);
@@ -1702,10 +1703,10 @@ export function DrivingScreen({
                   accessibilityRole="button"
                 >
                   <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
-                </Pressable>
+                </ActionPressable>
               ) : null}
               {onAddWaypoint ? (
-                <Pressable
+                <ActionPressable
                   style={styles.addStopBtn}
                   onPress={() => {
                     onAddWaypoint(selectedPlace);
@@ -1714,7 +1715,7 @@ export function DrivingScreen({
                   accessibilityRole="button"
                 >
                   <Text style={styles.addStopBtnText}>Añadir parada</Text>
-                </Pressable>
+                </ActionPressable>
               ) : null}
             </View>
           </View>
@@ -1744,7 +1745,7 @@ export function DrivingScreen({
               </View>
             </View>
             {canShowOptionsModal ? (
-              <Pressable
+              <ActionPressable
                 accessibilityRole="button"
                 accessibilityLabel="Opciones de ruta"
                 accessibilityState={{ expanded: showRouteOptions }}
@@ -1774,9 +1775,9 @@ export function DrivingScreen({
                     </Text>
                   </View>
                 ) : null}
-              </Pressable>
+              </ActionPressable>
             ) : null}
-            <Pressable
+            <ActionPressable
               accessibilityRole="button"
               accessibilityLabel={
                 autoRotateEnabled
@@ -1802,8 +1803,8 @@ export function DrivingScreen({
               >
                 {autoRotateEnabled ? "↻ Auto" : "↻ Vertical"}
               </Text>
-            </Pressable>
-            <Pressable
+            </ActionPressable>
+            <ActionPressable
               accessibilityRole="button"
               accessibilityLabel={
                 isPlanningFallback
@@ -1853,7 +1854,7 @@ export function DrivingScreen({
                     ? "Centrado"
                     : "Recentrar"}
               </Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         </View>
 
@@ -1889,7 +1890,7 @@ export function DrivingScreen({
                     {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
                   </Text>
                 </View>
-                <Pressable
+                <ActionPressable
                   style={styles.dismissCardBtn}
                   onPress={() => setSelectedPlace(null)}
                   hitSlop={8}
@@ -1897,12 +1898,12 @@ export function DrivingScreen({
                   accessibilityLabel="Cerrar lugar"
                 >
                   <Text style={styles.dismissCardText}>✕</Text>
-                </Pressable>
+                </ActionPressable>
               </View>
 
               <View style={styles.placeActionsRow}>
                 {onChangeDestination ? (
-                  <Pressable
+                  <ActionPressable
                     style={styles.changeDestBtn}
                     onPress={() => {
                       onChangeDestination(selectedPlace);
@@ -1911,10 +1912,10 @@ export function DrivingScreen({
                     accessibilityRole="button"
                   >
                     <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
-                  </Pressable>
+                  </ActionPressable>
                 ) : null}
                 {onAddWaypoint ? (
-                  <Pressable
+                  <ActionPressable
                     style={styles.addStopBtn}
                     onPress={() => {
                       onAddWaypoint(selectedPlace);
@@ -1923,7 +1924,7 @@ export function DrivingScreen({
                     accessibilityRole="button"
                   >
                     <Text style={styles.addStopBtnText}>Añadir parada</Text>
-                  </Pressable>
+                  </ActionPressable>
                 ) : null}
               </View>
             </View>

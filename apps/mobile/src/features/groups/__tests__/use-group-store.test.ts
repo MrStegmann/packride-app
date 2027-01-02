@@ -351,4 +351,42 @@ describe("useGroupStore (FEAT-003)", () => {
     expect(res).toEqual({ archived: false, left: true });
     expect(deps.groupService.leaveGroup).toHaveBeenCalledWith(GROUP_ID);
   });
+
+  it("deduplicates concurrent loadGroups calls and respects cooldown with force override", async () => {
+    let clock = 1_000;
+    const deps = createMockDeps();
+    let resolveList: ((value: GroupDTO[]) => void) | null = null;
+    vi.mocked(deps.groupService.listGroups).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    const store = createGroupStore({ ...deps, now: () => clock });
+    const p1 = store.getState().loadGroups(true);
+    const p2 = store.getState().loadGroups(true);
+
+    // Wait for listCachedGroups microtask so listGroups is invoked.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveList!([makeGroup()]);
+    await Promise.all([p1, p2]);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(1);
+
+    // Within 5 s cooldown: no remote fetch.
+    clock += 2_000;
+    await store.getState().loadGroups(true);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(1);
+
+    // Explicit force bypasses cooldown.
+    await store.getState().loadGroups(true, { force: true });
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(2);
+
+    // After cooldown expires: fetches again.
+    clock += 6_000;
+    await store.getState().loadGroups(true);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(3);
+  });
 });

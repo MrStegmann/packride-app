@@ -84,6 +84,34 @@ describe("secureStorageAdapter", () => {
 
     await adapter.setItem("session", "z".repeat(120));
     store.delete("session__chunk_1");
+    // Read via a fresh adapter instance to simulate cold-start read against corrupted storage.
+    const coldAdapter = createSecureStorageAdapter(backend, 50);
+    expect(await coldAdapter.getItem("session")).toBeNull();
+  });
+
+  it("caches getItem reads in memory and invalidates on setItem and removeItem", async () => {
+    const { backend, store } = createMemoryBackend();
+    const getSpy = vi.spyOn(backend, "getItemAsync");
+    const adapter = createSecureStorageAdapter(backend, 50);
+
+    // Seed backend directly so initial getItem hits backend once.
+    store.set("session", "cached-value");
+
+    expect(await adapter.getItem("session")).toBe("cached-value");
+    expect(await adapter.getItem("session")).toBe("cached-value");
+    // chunk_count lookup + value lookup = 2 calls total (not 4).
+    expect(getSpy).toHaveBeenCalledTimes(2);
+
+    // setItem updates cache directly without re-reading from backend.
+    await adapter.setItem("session", "new-value");
+    getSpy.mockClear();
+    expect(await adapter.getItem("session")).toBe("new-value");
+    expect(getSpy).not.toHaveBeenCalled();
+
+    // removeItem invalidates cache so next getItem reads from backend.
+    await adapter.removeItem("session");
+    getSpy.mockClear();
     expect(await adapter.getItem("session")).toBeNull();
+    expect(getSpy).toHaveBeenCalled();
   });
 });

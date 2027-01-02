@@ -20,6 +20,7 @@ import {
 export const USER_UI_PREF_KEYS = {
   dismissedSyncWarningIds: "ui.dismissed_sync_warning_ids",
   promptedVehicleGroupIds: "ui.prompted_vehicle_group_ids",
+  backfilledVehicleOwnerIds: "ui.backfilled_vehicle_owner_ids",
   preferredTheme: "ui.preferred_theme",
   lastSettingsTab: "ui.last_settings_tab",
   drivingAutoRotate: "ui.driving_auto_rotate",
@@ -228,6 +229,34 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
       existing.add(groupId);
       storage.set(
         USER_UI_PREF_KEYS.promptedVehicleGroupIds,
+        JSON.stringify([...existing]),
+      );
+    },
+
+    getBackfilledVehicleOwnerIds(): string[] {
+      const raw = storage.getString(USER_UI_PREF_KEYS.backfilledVehicleOwnerIds);
+      if (!raw) {
+        return [];
+      }
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === "string")
+          : [];
+      } catch {
+        return [];
+      }
+    },
+
+    hasBackfilledVehicleOwner(ownerId: string): boolean {
+      return this.getBackfilledVehicleOwnerIds().includes(ownerId);
+    },
+
+    markVehicleOwnerBackfilled(ownerId: string): void {
+      const existing = new Set(this.getBackfilledVehicleOwnerIds());
+      existing.add(ownerId);
+      storage.set(
+        USER_UI_PREF_KEYS.backfilledVehicleOwnerIds,
         JSON.stringify([...existing]),
       );
     },

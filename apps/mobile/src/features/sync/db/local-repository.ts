@@ -555,9 +555,31 @@ export class LocalRepository {
 
   async replaceCachedGroups(groups: GroupDTO[]): Promise<void> {
     await this.runInTransaction(async () => {
-      await this.db.runAsync("DELETE FROM groups_cache");
+      const existingRows = await this.db.getAllAsync<{
+        id: string;
+        updated_at: string;
+      }>("SELECT id, updated_at FROM groups_cache");
+
+      const existingById = new Map<string, string>();
+      for (const row of existingRows) {
+        existingById.set(row.id, row.updated_at);
+      }
+
+      const incomingIds = new Set<string>();
       for (const group of groups) {
-        await this.upsertCachedGroupRaw(group);
+        incomingIds.add(group.id);
+        const existingUpdatedAt = existingById.get(group.id);
+        if (existingUpdatedAt !== group.updated_at) {
+          await this.upsertCachedGroupRaw(group);
+        }
+      }
+
+      for (const existingId of existingById.keys()) {
+        if (!incomingIds.has(existingId)) {
+          await this.db.runAsync("DELETE FROM groups_cache WHERE id = ?", [
+            existingId,
+          ]);
+        }
       }
     });
   }

@@ -1,9 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
 import { StatusBar } from "expo-status-bar";
-import { Alert, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, StyleSheet, Text, View } from "react-native";
 import {
   computeCumulativeDistances,
   decodePolyline6,
@@ -19,7 +27,6 @@ import {
   type RoutePoint,
 } from "@packride/shared-types";
 import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
-import { AccountSettingsScreen } from "./features/auth/components/AccountSettingsScreen.tsx";
 import { createSupabaseAuthService } from "./features/auth/services/auth-service.ts";
 import {
   getSupabaseClient,
@@ -27,20 +34,17 @@ import {
   isSupabaseConfigured,
 } from "./features/auth/services/supabase-client.ts";
 import { createAuthStore } from "./features/auth/store/use-auth-store.ts";
-import { DrivingScreen } from "./features/driving/components/DrivingScreen.tsx";
-import { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
-import {
+import type { LiveRouteRerouter } from "./features/driving/services/live-route-rerouter.ts";
+import type {
+  LocationSampleMeta,
   LocationService,
-  type LocationSampleMeta,
 } from "./features/driving/services/location-service.ts";
-import { SpeedLimitService } from "./features/driving/services/speed-limit-service.ts";
-import { createSupabaseTelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
-import { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
+import type { SpeedLimitService } from "./features/driving/services/speed-limit-service.ts";
+import type { TelemetryChannel } from "./features/driving/services/telemetry-channel.ts";
+import type { TelemetryMapController } from "./features/driving/services/telemetry-map-controller.ts";
 import { useDrivingStore } from "./features/driving/store/use-driving-store.ts";
-import { GroupLobbyScreen } from "./features/groups/components/GroupLobbyScreen.tsx";
 import { HomeGroupsScreen } from "./features/groups/components/HomeGroupsScreen.tsx";
 import { JoinConfirmationModal } from "./features/groups/components/JoinConfirmationModal.tsx";
-import { QrScannerScreen } from "./features/groups/components/QrScannerScreen.tsx";
 import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
@@ -48,7 +52,6 @@ import { createPoisProxyClient } from "./features/pois/services/pois-proxy-clien
 import { createRefuelRepository } from "./features/pois/services/refuel-repository.ts";
 import { createReminderSpeaker } from "./features/pois/services/reminder-speaker.ts";
 import { createPoisStore } from "./features/pois/store/use-pois-store.ts";
-import { RoutePlanningScreen } from "./features/route-planning/components/RoutePlanningScreen.tsx";
 import { getCurrentGpsPoint } from "./features/route-planning/services/current-location.ts";
 import { createSupabaseGroupRouteRealtimeManager } from "./features/route-planning/services/group-route-realtime.ts";
 import { createSupabaseGroupRouteService } from "./features/route-planning/services/group-route-service.ts";
@@ -63,14 +66,56 @@ import {
   SyncEngine,
   type SyncTransport,
 } from "./features/sync/engine/sync-engine.ts";
-import { PreferencesSettingsScreen } from "./features/vehicle/components/PreferencesSettingsScreen.tsx";
-import { ProfileSettingsScreen } from "./features/vehicle/components/ProfileSettingsScreen.tsx";
 import {
   VehicleService,
   canAccessProfileSettings,
 } from "./features/vehicle/services/vehicle-service.ts";
 import { createVehicleStore } from "./features/vehicle/store/use-vehicle-store.ts";
 import { uiPrefs } from "./shared/mmkv-prefs.ts";
+
+const LazyAccountSettingsScreen = lazy(() =>
+  import("./features/auth/components/AccountSettingsScreen.tsx").then((m) => ({
+    default: m.AccountSettingsScreen,
+  })),
+);
+const LazyDrivingScreen = lazy(() =>
+  import("./features/driving/components/DrivingScreen.tsx").then((m) => ({
+    default: m.DrivingScreen,
+  })),
+);
+const LazyGroupLobbyScreen = lazy(() =>
+  import("./features/groups/components/GroupLobbyScreen.tsx").then((m) => ({
+    default: m.GroupLobbyScreen,
+  })),
+);
+const LazyQrScannerScreen = lazy(() =>
+  import("./features/groups/components/QrScannerScreen.tsx").then((m) => ({
+    default: m.QrScannerScreen,
+  })),
+);
+const LazyRoutePlanningScreen = lazy(() =>
+  import("./features/route-planning/components/RoutePlanningScreen.tsx").then(
+    (m) => ({ default: m.RoutePlanningScreen }),
+  ),
+);
+const LazyPreferencesSettingsScreen = lazy(() =>
+  import("./features/vehicle/components/PreferencesSettingsScreen.tsx").then(
+    (m) => ({ default: m.PreferencesSettingsScreen }),
+  ),
+);
+const LazyProfileSettingsScreen = lazy(() =>
+  import("./features/vehicle/components/ProfileSettingsScreen.tsx").then(
+    (m) => ({ default: m.ProfileSettingsScreen }),
+  ),
+);
+
+function ScreenLoadingFallback() {
+  return (
+    <View style={styles.lazyFallback}>
+      <ActivityIndicator size="large" color="#111827" />
+    </View>
+  );
+}
 
 function createSqliteExecutor(): SqliteExecutor {
   const dbPromise = SQLite.openDatabaseAsync("packride.db").then(async (db) => {
@@ -297,29 +342,88 @@ function submitPoiStopProposal(poi: PoiDTO): void {
 }
 const groupRouteService = createSupabaseGroupRouteService();
 const groupRouteRealtimeManager = createSupabaseGroupRouteRealtimeManager();
-const locationService = new LocationService();
-const telemetryChannel = createSupabaseTelemetryChannel(() => getSupabaseClient());
-const liveRouteRerouter = new LiveRouteRerouter({
-  onReroute: (origin, meta) =>
-    useRouteStore.getState().rerouteFromGps(origin, {
-      headingDeg: meta?.headingDeg,
-    }),
-});
+
 let latestRoadMeta: LocationSampleMeta | null = null;
 let latestDecodedRoutePolyline: LatLng[] = [];
 let latestCumulativeRouteDistances: number[] = [];
-const speedLimitService = new SpeedLimitService({
-  onRoadMetaChange: (roadMeta) => {
-    latestRoadMeta = roadMeta;
-    locationService.updateRoadMeta(roadMeta);
-  },
-});
-const telemetryMapController = new TelemetryMapController({
-  selfMemberId: null,
-  onLaggingAlertChange: (alert) => {
-    useDrivingStore.getState().setLaggingAlert(alert);
-  },
-});
+
+// Lazy singletons for heavy driving services (C-01): never instantiated until driving starts.
+let _locationService: LocationService | null = null;
+let _telemetryChannel: TelemetryChannel | null = null;
+let _liveRouteRerouter: LiveRouteRerouter | null = null;
+let _speedLimitService: SpeedLimitService | null = null;
+let _telemetryMapController: TelemetryMapController | null = null;
+
+function getLocationService(): LocationService {
+  if (!_locationService) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./features/driving/services/location-service.ts") as typeof import("./features/driving/services/location-service.ts");
+    _locationService = new mod.LocationService();
+  }
+  return _locationService;
+}
+
+function getTelemetryChannel(): TelemetryChannel {
+  if (!_telemetryChannel) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./features/driving/services/telemetry-channel.ts") as typeof import("./features/driving/services/telemetry-channel.ts");
+    _telemetryChannel = mod.createSupabaseTelemetryChannel(() =>
+      getSupabaseClient(),
+    );
+  }
+  return _telemetryChannel;
+}
+
+function getLiveRouteRerouter(): LiveRouteRerouter {
+  if (!_liveRouteRerouter) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./features/driving/services/live-route-rerouter.ts") as typeof import("./features/driving/services/live-route-rerouter.ts");
+    _liveRouteRerouter = new mod.LiveRouteRerouter({
+      onReroute: (origin, meta) =>
+        useRouteStore.getState().rerouteFromGps(origin, {
+          headingDeg: meta?.headingDeg,
+        }),
+    });
+  }
+  return _liveRouteRerouter;
+}
+
+function getSpeedLimitService(): SpeedLimitService {
+  if (!_speedLimitService) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./features/driving/services/speed-limit-service.ts") as typeof import("./features/driving/services/speed-limit-service.ts");
+    _speedLimitService = new mod.SpeedLimitService({
+      onRoadMetaChange: (roadMeta) => {
+        latestRoadMeta = roadMeta;
+        getLocationService().updateRoadMeta(roadMeta);
+      },
+    });
+  }
+  return _speedLimitService;
+}
+
+function getTelemetryMapController(): TelemetryMapController {
+  if (!_telemetryMapController) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require("./features/driving/services/telemetry-map-controller.ts") as typeof import("./features/driving/services/telemetry-map-controller.ts");
+    _telemetryMapController = new mod.TelemetryMapController({
+      selfMemberId: null,
+      onLaggingAlertChange: (alert) => {
+        useDrivingStore.getState().setLaggingAlert(alert);
+      },
+    });
+  }
+  return _telemetryMapController;
+}
+
+function stopInitializedDrivingServices(): void {
+  _locationService?.stop();
+  _telemetryChannel?.unsubscribe();
+  _telemetryMapController?.clear();
+  _liveRouteRerouter?.reset();
+  _speedLimitService?.reset();
+  latestRoadMeta = null;
+}
 
 const syncEngine = new SyncEngine({
   localRepo,
@@ -416,147 +520,52 @@ type Screen =
 
 const TRIP_NOTICE_DURATION_MS = 6000;
 
-export default function App() {
-  const [screen, setScreen] = useState<Screen>({ name: "home" });
-  const [isOnline, setIsOnline] = useState(true);
-  const [isJoiningInvite, setIsJoiningInvite] = useState(false);
-  const [tripNotice, setTripNotice] = useState<{
-    groupId: string;
-    message: string;
-  } | null>(null);
-  const notifiedTripGroupIdsRef = useRef<Set<string>>(new Set());
-  const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+function useIsCopilotForGroup(
+  groupId: string | null,
+  currentUserId: string | null,
+): boolean {
+  return useGroupStore((s) => {
+    if (!groupId || !currentUserId) {
+      return false;
+    }
+    const members = s.membersByGroupId[groupId] ?? s.lobbyMembers;
+    return Boolean(
+      members.find((m) => m.user_id === currentUserId)?.is_copilot,
+    );
+  });
+}
+
+function DrivingLifecycleHost({
+  activeDrivingGroupId,
+  currentUserId,
+  isOnline,
+}: {
+  activeDrivingGroupId: string;
+  currentUserId: string | null;
+  isOnline: boolean;
+}) {
   const lastPoiCellKeyRef = useRef<string | null>(null);
   const lastPoiAttemptAtRef = useRef<number>(0);
   const lastPoiMatrixAtRef = useRef<number>(0);
   const lastPoiMatrixOriginRef = useRef<LatLng | null>(null);
 
-  const authStatus = useAuthStore((s) => s.status);
-  const currentUserId = useAuthStore((s) => s.userId);
-  const isAnonymous = useAuthStore((s) => s.isAnonymous);
-  const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
-  const dismissExpiredGroupNotice = useAuthStore((s) => s.dismissExpiredGroupNotice);
-  const vehicles = useVehicleStore((s) => s.vehicles);
   const activeVehicle = useVehicleStore((s) => s.activeVehicle);
-
-  const invitationPreview = useGroupStore((s) => s.invitationPreview);
-  const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
-  const activeGroup = useGroupStore((s) => s.activeGroup);
+  const groups = useGroupStore((s) => s.groups);
   const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
   const membersByGroupId = useGroupStore((s) => s.membersByGroupId);
-  const groups = useGroupStore((s) => s.groups);
   const activeRoutePolyline = useRouteStore((s) => s.polyline);
   const activeRouteOrigin = useRouteStore((s) => s.origin);
   const activeRouteDestination = useRouteStore((s) => s.destination);
   const activeRouteWaypoints = useRouteStore((s) => s.waypoints);
-  const activeRouteOptions = useRouteStore((s) => s.options);
   const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
   const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
-  const activeRouteId = useRouteStore((s) => s.routeId);
-  const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
-  const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
-  const isTripActive = useDrivingStore((s) => s.isTripActive);
-  const isDriving = useDrivingStore((s) => s.isDriving);
-  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
-  const refuelPromptVisible = usePoisStore((s) => s.refuelPromptVisible);
-  const refuelPromptStation = usePoisStore((s) => s.refuelPromptStation);
-  const activeTripMembers = activeDrivingGroupId
-    ? (membersByGroupId[activeDrivingGroupId] ?? lobbyMembers)
-    : lobbyMembers;
+
+  const activeTripMembers =
+    membersByGroupId[activeDrivingGroupId] ?? lobbyMembers;
   const selfMember =
     activeTripMembers.find((m) => m.user_id === currentUserId) ?? null;
   const selfMemberId = selfMember?.id ?? null;
   const isCopilot = Boolean(selfMember?.is_copilot);
-  const isRegistered = authStatus === "Registered" && !isAnonymous && currentUserId !== null;
-  const canOpenVehicleSettings = canAccessProfileSettings({
-    isDriving,
-    isCopilot,
-  });
-
-  const activeLobbyGroupId = screen.name === "lobby" ? screen.groupId : null;
-  const activeLobbyGroupStatus = activeLobbyGroupId
-    ? activeGroup?.id === activeLobbyGroupId
-      ? activeGroup.status
-      : (groups.find((g) => g.id === activeLobbyGroupId)?.status ?? null)
-    : null;
-  const activeLobbyGroupLeaderId = activeLobbyGroupId
-    ? activeGroup?.id === activeLobbyGroupId
-      ? activeGroup.leader_id
-      : (groups.find((g) => g.id === activeLobbyGroupId)?.leader_id ?? null)
-    : null;
-
-  const activeMapGroupId = screen.name === "map" ? screen.groupId : null;
-  const activeMapGroupLeaderId = useGroupStore((s) =>
-    activeMapGroupId
-      ? (s.groups.find((g) => g.id === activeMapGroupId)?.leader_id ?? null)
-      : null,
-  );
-  const isSessionReady = authStatus === "AnonReady" || authStatus === "Registered";
-
-  const clearTripNoticeTimer = useCallback(() => {
-    if (tripNoticeTimerRef.current) {
-      clearTimeout(tripNoticeTimerRef.current);
-      tripNoticeTimerRef.current = null;
-    }
-  }, []);
-
-  const dismissTripNotice = useCallback(() => {
-    clearTripNoticeTimer();
-    setTripNotice(null);
-  }, [clearTripNoticeTimer]);
-
-  const showTripNoticeOnce = useCallback(
-    (groupId: string, leaderId: string | null) => {
-      // Only show to non-leader group members, once per active trip, never auto-opening the map.
-      if (!leaderId || !currentUserId || leaderId === currentUserId) {
-        return;
-      }
-      if (notifiedTripGroupIdsRef.current.has(groupId)) {
-        return;
-      }
-      notifiedTripGroupIdsRef.current.add(groupId);
-      setTripNotice({
-        groupId,
-        message: "El líder ha iniciado el viaje",
-      });
-      clearTripNoticeTimer();
-      tripNoticeTimerRef.current = setTimeout(() => {
-        tripNoticeTimerRef.current = null;
-        setTripNotice((prev) => (prev?.groupId === groupId ? null : prev));
-      }, TRIP_NOTICE_DURATION_MS);
-    },
-    [currentUserId, clearTripNoticeTimer],
-  );
-
-  useEffect(() => {
-    return () => {
-      clearTripNoticeTimer();
-    };
-  }, [clearTripNoticeTimer]);
-
-  const enterDrivingMode = useCallback(
-    (groupId: string, routeId?: string | null) => {
-      notifiedTripGroupIdsRef.current.add(groupId);
-      dismissTripNotice();
-      const routeStore = useRouteStore.getState();
-      const drivingStore = useDrivingStore.getState();
-      const resolvedRouteId =
-        routeId ??
-        (routeStore.groupId === groupId ? routeStore.routeId : null);
-
-      if (!drivingStore.isTripActive || drivingStore.activeGroupId !== groupId) {
-        drivingStore.startTrip({
-          groupId,
-          routeId: resolvedRouteId,
-          totalDistanceM:
-            routeStore.groupId === groupId ? routeStore.distanceM : null,
-        });
-      }
-      void useGroupStore.getState().loadGroupMembers(groupId);
-      setScreen({ name: "driving", groupId });
-    },
-    [dismissTripNotice],
-  );
 
   const decodedActiveRoute = useMemo<LatLng[]>(
     () => (activeRoutePolyline ? decodePolyline6(activeRoutePolyline) : []),
@@ -572,12 +581,12 @@ export default function App() {
   useEffect(() => {
     latestDecodedRoutePolyline = decodedActiveRoute;
     latestCumulativeRouteDistances = activeRouteCumulativeDistances;
-    telemetryMapController.setRoutePolyline(decodedActiveRoute, {
+    getTelemetryMapController().setRoutePolyline(decodedActiveRoute, {
       distanceM: activeRouteDistanceM,
       etaSec: activeRouteEtaSec,
       cumulativeDistances: activeRouteCumulativeDistances,
     });
-    locationService.updateRoute(
+    getLocationService().updateRoute(
       decodedActiveRoute,
       undefined,
       activeRouteCumulativeDistances,
@@ -588,7 +597,7 @@ export default function App() {
     const waypointsKey = activeRouteWaypoints
       .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
       .join("|");
-    liveRouteRerouter.updateRoute({
+    getLiveRouteRerouter().updateRoute({
       destination: activeRouteDestination,
       polyline: decodedActiveRoute,
       cumulativeDistances: activeRouteCumulativeDistances,
@@ -604,13 +613,12 @@ export default function App() {
   ]);
 
   useEffect(() => {
-    const selfMember = activeTripMembers.find((m) => m.user_id === currentUserId);
-    if (selfMember?.id) {
-      telemetryMapController.setSelfMemberId(selfMember.id);
-    } else if (!isTripActive) {
-      telemetryMapController.setSelfMemberId(null);
+    const controller = getTelemetryMapController();
+    const self = activeTripMembers.find((m) => m.user_id === currentUserId);
+    if (self?.id) {
+      controller.setSelfMemberId(self.id);
     }
-    telemetryMapController.setMemberDirectory(
+    controller.setMemberDirectory(
       activeTripMembers.map((m) => ({
         memberId: m.id,
         displayName: m.display_name,
@@ -622,128 +630,41 @@ export default function App() {
     );
     const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
     if (activeGroupRow?.settings) {
-      telemetryMapController.setGroupSettings({
+      controller.setGroupSettings({
         peerOpacity: activeGroupRow.settings.peer_marker_opacity,
         laggingThresholdKm: activeGroupRow.settings.lagging_threshold_km,
       });
-      if (activeDrivingGroupId) {
-        usePoisStore.getState().initializeForGroup(
-          activeDrivingGroupId,
-          ["fuel"],
-          useVehicleStore.getState().preferences.top3_layout,
-          activeGroupRow.settings.stop_frequency_km,
-        );
-      }
+      usePoisStore.getState().initializeForGroup(
+        activeDrivingGroupId,
+        ["fuel"],
+        useVehicleStore.getState().preferences.top3_layout,
+        activeGroupRow.settings.stop_frequency_km,
+      );
     }
-  }, [activeTripMembers, currentUserId, groups, activeDrivingGroupId, isTripActive]);
+  }, [activeTripMembers, currentUserId, groups, activeDrivingGroupId]);
 
   // Keep member directory hydrated while driving (even after leaving Lobby or on cold start).
   useEffect(() => {
-    if (!isTripActive || !activeDrivingGroupId) {
-      return;
-    }
     void useGroupStore.getState().loadGroupMembers(activeDrivingGroupId);
-  }, [isTripActive, activeDrivingGroupId]);
-
-  // Notify non-leader members once when the leader starts the trip while viewing the planning map.
-  // NEVER auto-open the driving map; users stay on their current screen until they choose to enter.
-  useEffect(() => {
-    if (!activeMapGroupId || !isSessionReady || !isSupabaseConfigured()) {
-      return;
-    }
-    const sub = groupRealtimeManager.subscribe(activeMapGroupId, {
-      onGroupChange: () => {
-        void useGroupStore
-          .getState()
-          .loadGroups(isOnline)
-          .then(() => {
-            const updatedGroup = useGroupStore
-              .getState()
-              .groups.find((g) => g.id === activeMapGroupId);
-            if (updatedGroup?.status === "driving") {
-              const routeStore = useRouteStore.getState();
-              routeStore.setContext(activeMapGroupId, currentUserId);
-              void routeStore.loadActiveRoute(activeMapGroupId);
-              showTripNoticeOnce(activeMapGroupId, updatedGroup.leader_id);
-            } else {
-              notifiedTripGroupIdsRef.current.delete(activeMapGroupId);
-              setTripNotice((prev) =>
-                prev?.groupId === activeMapGroupId ? null : prev,
-              );
-            }
-          });
-      },
-      onMemberChange: () => {
-        void useGroupStore.getState().loadGroupMembers(activeMapGroupId);
-      },
-    });
-
-    return () => {
-      sub.unsubscribe();
-    };
-  }, [activeMapGroupId, isSessionReady, isOnline, currentUserId, showTripNoticeOnce]);
-
-  // Show a one-time temporary notice in the Lobby when the leader starts the trip.
-  // Only shown to non-leader devices; NEVER auto-opens the map or driving mode.
-  useEffect(() => {
-    if (!activeLobbyGroupId) {
-      return;
-    }
-
-    if (activeLobbyGroupStatus !== "driving") {
-      notifiedTripGroupIdsRef.current.delete(activeLobbyGroupId);
-      setTripNotice((prev) => {
-        if (prev?.groupId === activeLobbyGroupId) {
-          clearTripNoticeTimer();
-          return null;
-        }
-        return prev;
-      });
-      return;
-    }
-
-    const drivingStore = useDrivingStore.getState();
-    if (drivingStore.isTripActive && drivingStore.activeGroupId === activeLobbyGroupId) {
-      // User already entered driving mode and returned to Lobby (FR-015): do not notify again.
-      notifiedTripGroupIdsRef.current.add(activeLobbyGroupId);
-      return;
-    }
-
-    showTripNoticeOnce(activeLobbyGroupId, activeLobbyGroupLeaderId);
-  }, [
-    activeLobbyGroupId,
-    activeLobbyGroupStatus,
-    activeLobbyGroupLeaderId,
-    clearTripNoticeTimer,
-    showTripNoticeOnce,
-  ]);
+  }, [activeDrivingGroupId]);
 
   // Hydrate active route & subscribe to updates when entering driving mode directly (e.g. after restart).
   useEffect(() => {
-    if (!isTripActive || !activeDrivingGroupId) {
-      return;
-    }
     const routeStore = useRouteStore.getState();
     if (routeStore.groupId !== activeDrivingGroupId || !routeStore.routeId) {
       routeStore.setContext(activeDrivingGroupId, currentUserId);
       void routeStore.loadActiveRoute(activeDrivingGroupId);
     }
     return routeStore.subscribeToGroupRoute(activeDrivingGroupId);
-  }, [isTripActive, activeDrivingGroupId, currentUserId]);
+  }, [activeDrivingGroupId, currentUserId]);
 
   // Persistent lifecycle: GPS & Broadcast telemetry stay alive when navigating back to Lobby (FR-015).
   useEffect(() => {
-    if (!isTripActive || !activeDrivingGroupId) {
-      locationService.stop();
-      telemetryChannel.unsubscribe();
-      telemetryMapController.clear();
-      liveRouteRerouter.reset();
-      speedLimitService.reset();
-      latestRoadMeta = null;
-      lastPoiCellKeyRef.current = null;
-      lastPoiAttemptAtRef.current = 0;
-      return;
-    }
+    const locationService = getLocationService();
+    const telemetryChannel = getTelemetryChannel();
+    const telemetryMapController = getTelemetryMapController();
+    const liveRouteRerouter = getLiveRouteRerouter();
+    const speedLimitService = getSpeedLimitService();
 
     const decoded: LatLng[] = useRouteStore.getState().polyline
       ? decodePolyline6(useRouteStore.getState().polyline!)
@@ -941,94 +862,7 @@ export default function App() {
       locationService.stop();
       unsubChannel();
     };
-  }, [isTripActive, activeDrivingGroupId, currentUserId, selfMemberId]);
-
-  const handleOpenInviteGroupId = useCallback(
-    async (groupId: string) => {
-      const preview = await useGroupStore.getState().loadInvitationPreview(groupId);
-      if (!preview) {
-        return;
-      }
-      useGroupStore.getState().setPendingInviteGroupId(null);
-
-      // Q5 / FR-006: already-claimed member bypasses confirmation modal directly to Lobby.
-      if (preview.is_already_member) {
-        useGroupStore.getState().clearInvitationPreview();
-        setScreen({ name: "lobby", groupId: preview.group_id });
-      }
-    },
-    [],
-  );
-
-  const handleIncomingUrl = useCallback(
-    (rawUrl: string) => {
-      const parsed = parseGroupInviteUrl(rawUrl);
-      if (!parsed.ok) {
-        Alert.alert("Invitación no válida", parsed.message);
-        return;
-      }
-      // Buffer until anonymous/authenticated session holds a valid JWT (cold-start guard).
-      useGroupStore.getState().setPendingInviteGroupId(parsed.invite.group_id);
-      if (isSessionReady) {
-        void handleOpenInviteGroupId(parsed.invite.group_id);
-      }
-    },
-    [isSessionReady, handleOpenInviteGroupId],
-  );
-
-  // Bootstrap identity, connectivity listener, and offline-first Home groups.
-  useEffect(() => {
-    void useAuthStore.getState().bootstrap();
-
-    const authSubscription = isSupabaseConfigured()
-      ? getSupabaseClient().auth.onAuthStateChange((_event, session) => {
-          const sessionUser = session?.user;
-          if (!sessionUser?.id) {
-            return;
-          }
-          const current = useAuthStore.getState();
-          const isAnonymous = Boolean(sessionUser.is_anonymous);
-          if (
-            current.userId !== sessionUser.id ||
-            current.status === "Init" ||
-            current.status === "LocalOnly"
-          ) {
-            useAuthStore.setState({
-              status: isAnonymous ? "AnonReady" : "Registered",
-              userId: sessionUser.id,
-              email: sessionUser.email ?? null,
-              isAnonymous,
-            });
-          }
-        }).data.subscription
-      : null;
-
-    const unsubscribe = NetInfo.addEventListener((state) => {
-      const online = Boolean(state.isConnected && state.isInternetReachable !== false);
-      isNetworkOnline = online;
-      setIsOnline(online);
-      void useAuthStore.getState().handleConnectivityChange(online);
-      void useGroupStore.getState().loadGroups(online);
-    });
-
-    return () => {
-      authSubscription?.unsubscribe();
-      unsubscribe();
-    };
-  }, []);
-
-  // Load offline vehicle profile & MMKV preferences on startup.
-  useEffect(() => {
-    void useVehicleStore.getState().loadVehicle();
-    useVehicleStore.getState().loadPreferences();
-  }, []);
-
-  // Backfill LocalOnly vehicle owner_id when anonymous/registered identity arrives.
-  useEffect(() => {
-    if (isSessionReady && currentUserId) {
-      void useVehicleStore.getState().backfillOwnerId(currentUserId);
-    }
-  }, [isSessionReady, currentUserId]);
+  }, [activeDrivingGroupId, currentUserId, selfMemberId, isCopilot]);
 
   // Recompute deterministic remaining range and push scalar update to LocationService
   // without subscribing App to high-frequency ownProgressSM updates (FR-007, FR-008, FR-009).
@@ -1038,10 +872,7 @@ export default function App() {
         activeVehicle,
         progressSM / 1000,
       );
-      locationService.setEstimatedRangeKm(estimatedRangeKm);
-      if (!isTripActive || !activeDrivingGroupId) {
-        return;
-      }
+      getLocationService().setEstimatedRangeKm(estimatedRangeKm);
       const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
       const fullRangeKm =
         activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
@@ -1076,105 +907,10 @@ export default function App() {
     });
 
     return unsubscribe;
-  }, [activeVehicle, isTripActive, activeDrivingGroupId, groups, isCopilot]);
-
-  const handleDrivingProposePoiStop = useCallback((poi: PoiDTO) => {
-    submitPoiStopProposal(poi);
-  }, []);
-
-  const handleDrivingToggleExclusion = useCallback((key: Parameters<ReturnType<typeof useRouteStore.getState>["toggleExclusion"]>[0]) => {
-    const store = useRouteStore.getState();
-    store.toggleExclusion(key);
-    void getCurrentGpsPoint()
-      .then((gpsPoint) => {
-        useRouteStore.getState().setOrigin(gpsPoint);
-      })
-      .catch(() => {
-        // Keep existing origin if GPS lookup fails transiently.
-      })
-      .finally(() => {
-        const latest = useRouteStore.getState();
-        if (latest.origin && latest.destination) {
-          void latest.recalculateRoute().then(() => {
-            const updated = useRouteStore.getState();
-            if (!updated.errorCode && updated.distanceM !== null) {
-              useDrivingStore
-                .getState()
-                .setTripTotalDistanceM(updated.distanceM);
-            }
-          });
-        }
-      });
-  }, []);
-
-  const handleDrivingChangeDestination = useCallback((point: RoutePoint) => {
-    void getCurrentGpsPoint()
-      .then((gpsPoint) => {
-        useRouteStore.getState().setOrigin(gpsPoint);
-      })
-      .catch(() => {
-        // Keep existing origin if GPS lookup fails transiently.
-      })
-      .finally(() => {
-        const latest = useRouteStore.getState();
-        latest.setDestination(point);
-        if (latest.origin) {
-          void latest.recalculateRoute().then(() => {
-            const updated = useRouteStore.getState();
-            if (!updated.errorCode && updated.distanceM !== null) {
-              useDrivingStore
-                .getState()
-                .setTripTotalDistanceM(updated.distanceM);
-            }
-          });
-        }
-      });
-  }, []);
-
-  const handleDrivingBackToLobby = useCallback(() => {
-    // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
-    if (screen.name === "driving") {
-      setScreen({ name: "lobby", groupId: screen.groupId });
-    }
-  }, [screen]);
-
-  const handleDrivingEndTrip = useCallback(() => {
-    if (screen.name !== "driving") {
-      return;
-    }
-    const groupId = screen.groupId;
-    notifiedTripGroupIdsRef.current.delete(groupId);
-    dismissTripNotice();
-    const groupState = useGroupStore.getState();
-    const member = (
-      groupState.membersByGroupId[groupId] ??
-      groupState.lobbyMembers
-    ).find((m) => m.user_id === currentUserId);
-    void useRouteStore.getState().endTrip().finally(() => {
-      void useGroupStore.getState().loadGroups(isOnline);
-    });
-    useDrivingStore.getState().endTrip();
-    usePoisStore.getState().resetReminder();
-    setScreen({
-      name: "map",
-      groupId,
-      userMarkerColor: member?.marker_color ?? null,
-    });
-  }, [screen, dismissTripNotice, currentUserId, isOnline]);
-
-  const drivingBiasCoords = useMemo(
-    () =>
-      activeRouteOrigin
-        ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
-        : null,
-    [activeRouteOrigin],
-  );
+  }, [activeVehicle, activeDrivingGroupId, groups, isCopilot]);
 
   // Periodically evaluate reminder auto-hide timeout (30 s) & fetch POIs when online in driving mode.
   useEffect(() => {
-    if (!isTripActive || !activeDrivingGroupId) {
-      return;
-    }
     const origin = activeRouteOrigin;
     if (origin && isSupabaseConfigured() && isOnline) {
       const originCellKey = getOsmCellKey(origin.lat, origin.lng);
@@ -1241,7 +977,833 @@ export default function App() {
       });
     }, 5_000);
     return () => clearInterval(timer);
-  }, [isTripActive, activeDrivingGroupId, activeRouteOrigin, isOnline, isCopilot]);
+  }, [activeDrivingGroupId, activeRouteOrigin, isOnline, isCopilot]);
+
+  return null;
+}
+
+function HomeRouteContainer({
+  onOpenSettings,
+  onOpenScanner,
+  onOpenLobby,
+}: {
+  onOpenSettings: () => void;
+  onOpenScanner: () => void;
+  onOpenLobby: (groupId: string) => void;
+}) {
+  const expiredGroupNotice = useAuthStore((s) => s.expiredGroupNotice);
+  const dismissExpiredGroupNotice = useAuthStore(
+    (s) => s.dismissExpiredGroupNotice,
+  );
+
+  return (
+    <HomeGroupsScreen
+      useGroupStore={useGroupStore}
+      defaultDisplayName="Piloto"
+      expiredGroupNotice={expiredGroupNotice}
+      onDismissExpiredNotice={dismissExpiredGroupNotice}
+      onOpenSettings={onOpenSettings}
+      onOpenScanner={onOpenScanner}
+      onOpenLobby={onOpenLobby}
+    />
+  );
+}
+
+function SettingsRouteContainer({
+  currentUserId,
+  onBack,
+  onOpenVehicleSettings,
+  onOpenPreferencesSettings,
+}: {
+  currentUserId: string | null;
+  onBack: () => void;
+  onOpenVehicleSettings: () => void;
+  onOpenPreferencesSettings: () => void;
+}) {
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const isCopilot = useIsCopilotForGroup(activeDrivingGroupId, currentUserId);
+  const canOpenVehicleSettings = canAccessProfileSettings({
+    isDriving,
+    isCopilot,
+  });
+
+  const handleOpenVehicle = useCallback(() => {
+    if (canOpenVehicleSettings) {
+      onOpenVehicleSettings();
+    }
+  }, [canOpenVehicleSettings, onOpenVehicleSettings]);
+
+  const handleOpenPreferences = useCallback(() => {
+    if (canOpenVehicleSettings) {
+      onOpenPreferencesSettings();
+    }
+  }, [canOpenVehicleSettings, onOpenPreferencesSettings]);
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyAccountSettingsScreen
+        useAuthStore={useAuthStore}
+        onBack={onBack}
+        onOpenVehicleSettings={handleOpenVehicle}
+        onOpenPreferencesSettings={handleOpenPreferences}
+        vehicleSettingsLocked={!canOpenVehicleSettings}
+        preferencesSettingsLocked={!canOpenVehicleSettings}
+      />
+    </Suspense>
+  );
+}
+
+function VehicleSettingsRouteContainer({
+  currentUserId,
+  isRegistered,
+  returnToGroupId,
+  onBackToLobby,
+  onBackToSettings,
+}: {
+  currentUserId: string | null;
+  isRegistered: boolean;
+  returnToGroupId?: string;
+  onBackToLobby: (groupId: string) => void;
+  onBackToSettings: () => void;
+}) {
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const isCopilot = useIsCopilotForGroup(activeDrivingGroupId, currentUserId);
+
+  const handleBack = useCallback(() => {
+    if (returnToGroupId) {
+      onBackToLobby(returnToGroupId);
+    } else {
+      onBackToSettings();
+    }
+  }, [returnToGroupId, onBackToLobby, onBackToSettings]);
+
+  const handleVehicleAdded = useCallback(
+    (vehicle: Parameters<NonNullable<Parameters<typeof LazyProfileSettingsScreen>[0]["onVehicleAdded"]>>[0]) => {
+      if (!returnToGroupId) {
+        return;
+      }
+      const groupState = useGroupStore.getState();
+      const member = (
+        groupState.membersByGroupId[returnToGroupId] ??
+        groupState.lobbyMembers
+      ).find((m) => m.user_id === currentUserId);
+      void useVehicleStore
+        .getState()
+        .setActiveVehicle(vehicle.id, {
+          ownerId: currentUserId,
+          isRegistered,
+        })
+        .then((activated) => {
+          if (member) {
+            void groupState.setMemberVehicle({
+              groupId: returnToGroupId,
+              memberId: member.id,
+              vehicleId: vehicle.id,
+              vehicle: activated ?? vehicle,
+            });
+          }
+        });
+    },
+    [returnToGroupId, currentUserId, isRegistered],
+  );
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyProfileSettingsScreen
+        useVehicleStore={useVehicleStore}
+        ownerId={currentUserId}
+        isRegistered={isRegistered}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={handleBack}
+        onVehicleAdded={handleVehicleAdded}
+      />
+    </Suspense>
+  );
+}
+
+function PreferencesSettingsRouteContainer({
+  currentUserId,
+  onBack,
+}: {
+  currentUserId: string | null;
+  onBack: () => void;
+}) {
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const isCopilot = useIsCopilotForGroup(activeDrivingGroupId, currentUserId);
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyPreferencesSettingsScreen
+        useVehicleStore={useVehicleStore}
+        isDriving={isDriving}
+        isCopilot={isCopilot}
+        onBack={onBack}
+      />
+    </Suspense>
+  );
+}
+
+function LobbyRouteContainer({
+  groupId,
+  currentUserId,
+  isRegistered,
+  tripNoticeMessage,
+  clearTripNoticeTimer,
+  setTripNotice,
+  notifiedTripGroupIdsRef,
+  showTripNoticeOnce,
+  onBack,
+  onOpenAddVehicle,
+  onEnterDriving,
+  onOpenMap,
+}: {
+  groupId: string;
+  currentUserId: string | null;
+  isRegistered: boolean;
+  tripNoticeMessage: string | null;
+  clearTripNoticeTimer: () => void;
+  setTripNotice: React.Dispatch<
+    React.SetStateAction<{ groupId: string; message: string } | null>
+  >;
+  notifiedTripGroupIdsRef: React.MutableRefObject<Set<string>>;
+  showTripNoticeOnce: (groupId: string, leaderId: string | null) => void;
+  onBack: () => void;
+  onOpenAddVehicle: (groupId: string) => void;
+  onEnterDriving: (groupId: string) => void;
+  onOpenMap: (groupId: string, userMarkerColor: string | null) => void;
+}) {
+  const vehicles = useVehicleStore((s) => s.vehicles);
+  const activeVehicle = useVehicleStore((s) => s.activeVehicle);
+  const activeGroup = useGroupStore((s) => s.activeGroup);
+  const groups = useGroupStore((s) => s.groups);
+  const isDriving = useDrivingStore((s) => s.isDriving);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+  const refuelPromptVisible = usePoisStore((s) => s.refuelPromptVisible);
+  const refuelPromptStation = usePoisStore((s) => s.refuelPromptStation);
+  const isCopilot = useIsCopilotForGroup(
+    activeDrivingGroupId ?? groupId,
+    currentUserId,
+  );
+
+  const lobbyGroup =
+    activeGroup?.id === groupId
+      ? activeGroup
+      : groups.find((g) => g.id === groupId);
+  const activeLobbyGroupStatus = lobbyGroup?.status ?? null;
+  const activeLobbyGroupLeaderId = lobbyGroup?.leader_id ?? null;
+
+  // Show a one-time temporary notice in the Lobby when the leader starts the trip.
+  // Only shown to non-leader devices; NEVER auto-opens the map or driving mode.
+  useEffect(() => {
+    if (activeLobbyGroupStatus !== "driving") {
+      notifiedTripGroupIdsRef.current.delete(groupId);
+      setTripNotice((prev) => {
+        if (prev?.groupId === groupId) {
+          clearTripNoticeTimer();
+          return null;
+        }
+        return prev;
+      });
+      return;
+    }
+
+    const drivingStore = useDrivingStore.getState();
+    if (drivingStore.isTripActive && drivingStore.activeGroupId === groupId) {
+      // User already entered driving mode and returned to Lobby (FR-015): do not notify again.
+      notifiedTripGroupIdsRef.current.add(groupId);
+      return;
+    }
+
+    showTripNoticeOnce(groupId, activeLobbyGroupLeaderId);
+  }, [
+    groupId,
+    activeLobbyGroupStatus,
+    activeLobbyGroupLeaderId,
+    clearTripNoticeTimer,
+    setTripNotice,
+    notifiedTripGroupIdsRef,
+    showTripNoticeOnce,
+  ]);
+
+  const handleSelectGroupVehicle = useCallback(
+    async (
+      gid: string,
+      memberId: string,
+      vehicle: (typeof vehicles)[number] | null,
+    ) => {
+      let activatedVehicle = vehicle;
+      if (vehicle) {
+        activatedVehicle =
+          (await useVehicleStore.getState().setActiveVehicle(vehicle.id, {
+            ownerId: currentUserId,
+            isRegistered,
+          })) ?? vehicle;
+      }
+      await useGroupStore.getState().setMemberVehicle({
+        groupId: gid,
+        memberId,
+        vehicleId: vehicle?.id ?? null,
+        vehicle: activatedVehicle,
+      });
+    },
+    [currentUserId, isRegistered],
+  );
+
+  const handleConfirmRefuel = useCallback(
+    (payload: Parameters<ReturnType<typeof usePoisStore.getState>["confirmRefuel"]>[0]) => {
+      const fullRangeKm =
+        activeVehicle?.tank_capacity_l &&
+        activeVehicle?.avg_consumption_l_100km
+          ? (activeVehicle.tank_capacity_l /
+              activeVehicle.avg_consumption_l_100km) *
+            100
+          : null;
+      const estRangeKm = calculateEstimatedRangeKm(
+        activeVehicle,
+        useDrivingStore.getState().ownProgressSM / 1000,
+      );
+      const currentFuelPct =
+        estRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
+          ? Math.min(100, Math.max(0, (estRangeKm / fullRangeKm) * 100))
+          : null;
+      return usePoisStore.getState().confirmRefuel({
+        ...payload,
+        vehicleId: activeVehicle?.id ?? null,
+        tankCapacityL: activeVehicle?.tank_capacity_l ?? null,
+        currentFuelPct,
+      });
+    },
+    [activeVehicle],
+  );
+
+  const handleOpenMap = useCallback(
+    (gid: string) => {
+      const drivingStore = useDrivingStore.getState();
+      const routeStore = useRouteStore.getState();
+      const isGroupDriving =
+        (drivingStore.isTripActive && drivingStore.activeGroupId === gid) ||
+        lobbyGroup?.status === "driving" ||
+        (routeStore.groupId === gid &&
+          routeStore.status === "driving" &&
+          !routeStore.isEnding);
+
+      if (isGroupDriving) {
+        onEnterDriving(gid);
+        return;
+      }
+
+      const groupState = useGroupStore.getState();
+      const member = (
+        groupState.membersByGroupId[gid] ?? groupState.lobbyMembers
+      ).find((m) => m.user_id === currentUserId);
+      onOpenMap(gid, member?.marker_color ?? null);
+    },
+    [lobbyGroup?.status, currentUserId, onEnterDriving, onOpenMap],
+  );
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyGroupLobbyScreen
+        groupId={groupId}
+        currentUserId={currentUserId}
+        useGroupStore={useGroupStore}
+        leaderTripNotice={tripNoticeMessage}
+        vehicles={vehicles}
+        activeVehicleId={activeVehicle?.id ?? null}
+        hasPromptedVehicle={uiPrefs.hasPromptedVehicleForGroup(groupId)}
+        onMarkVehiclePrompted={(gid) => {
+          uiPrefs.markVehiclePromptedForGroup(gid);
+        }}
+        onSelectGroupVehicle={handleSelectGroupVehicle}
+        onOpenAddVehicle={onOpenAddVehicle}
+        isGpsDriving={isDriving}
+        refuelPromptVisible={!isCopilot && refuelPromptVisible}
+        refuelStationName={refuelPromptStation?.name ?? null}
+        onDismissRefuelPrompt={() =>
+          usePoisStore.getState().dismissRefuelPrompt()
+        }
+        onConfirmRefuel={handleConfirmRefuel}
+        onBack={onBack}
+        onOpenMap={handleOpenMap}
+      />
+    </Suspense>
+  );
+}
+
+function MapRouteContainer({
+  groupId,
+  currentUserId,
+  userMarkerColor,
+  isSessionReady,
+  isOnline,
+  notifiedTripGroupIdsRef,
+  setTripNotice,
+  showTripNoticeOnce,
+  dismissTripNotice,
+  onBack,
+  onEnterDriving,
+}: {
+  groupId: string;
+  currentUserId: string | null;
+  userMarkerColor: string | null;
+  isSessionReady: boolean;
+  isOnline: boolean;
+  notifiedTripGroupIdsRef: React.MutableRefObject<Set<string>>;
+  setTripNotice: React.Dispatch<
+    React.SetStateAction<{ groupId: string; message: string } | null>
+  >;
+  showTripNoticeOnce: (groupId: string, leaderId: string | null) => void;
+  dismissTripNotice: () => void;
+  onBack: () => void;
+  onEnterDriving: (groupId: string, routeId?: string | null) => void;
+}) {
+  const activeMapGroupLeaderId = useGroupStore(
+    (s) => s.groups.find((g) => g.id === groupId)?.leader_id ?? null,
+  );
+  const activeRouteId = useRouteStore((s) => s.routeId);
+  const isLeader = Boolean(
+    activeMapGroupLeaderId &&
+      currentUserId &&
+      activeMapGroupLeaderId === currentUserId,
+  );
+
+  // Notify non-leader members once when the leader starts the trip while viewing the planning map.
+  // NEVER auto-open the driving map; users stay on their current screen until they choose to enter.
+  useEffect(() => {
+    if (!isSessionReady || !isSupabaseConfigured()) {
+      return;
+    }
+    const sub = groupRealtimeManager.subscribe(groupId, {
+      onGroupChange: () => {
+        void useGroupStore
+          .getState()
+          .loadGroups(isOnline, { force: true })
+          .then(() => {
+            const updatedGroup = useGroupStore
+              .getState()
+              .groups.find((g) => g.id === groupId);
+            if (updatedGroup?.status === "driving") {
+              const routeStore = useRouteStore.getState();
+              routeStore.setContext(groupId, currentUserId);
+              void routeStore.loadActiveRoute(groupId);
+              showTripNoticeOnce(groupId, updatedGroup.leader_id);
+            } else {
+              notifiedTripGroupIdsRef.current.delete(groupId);
+              setTripNotice((prev) =>
+                prev?.groupId === groupId ? null : prev,
+              );
+            }
+          });
+      },
+      onMemberChange: () => {
+        void useGroupStore.getState().loadGroupMembers(groupId);
+      },
+    });
+
+    return () => {
+      sub.unsubscribe();
+    };
+  }, [
+    groupId,
+    isSessionReady,
+    isOnline,
+    currentUserId,
+    showTripNoticeOnce,
+    notifiedTripGroupIdsRef,
+    setTripNotice,
+  ]);
+
+  const handleTripStarted = useCallback(
+    (routeId?: string | null) => {
+      onEnterDriving(groupId, routeId ?? activeRouteId);
+    },
+    [groupId, activeRouteId, onEnterDriving],
+  );
+
+  const handleEndTrip = useCallback(() => {
+    notifiedTripGroupIdsRef.current.delete(groupId);
+    dismissTripNotice();
+    void useRouteStore
+      .getState()
+      .endTrip()
+      .finally(() => {
+        void useGroupStore.getState().loadGroups(isOnline, { force: true });
+      });
+    useDrivingStore.getState().endTrip();
+    usePoisStore.getState().resetReminder();
+  }, [groupId, isOnline, notifiedTripGroupIdsRef, dismissTripNotice]);
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyRoutePlanningScreen
+        groupId={groupId}
+        currentUserId={currentUserId}
+        userMarkerColor={userMarkerColor}
+        isLeader={isLeader}
+        useRouteStore={useRouteStore}
+        proxyClient={routeProxyClient}
+        onBack={onBack}
+        onTripStarted={handleTripStarted}
+        onEndTrip={handleEndTrip}
+      />
+    </Suspense>
+  );
+}
+
+function DrivingRouteContainer({
+  groupId,
+  currentUserId,
+  onBackToLobby,
+  onEndTrip,
+}: {
+  groupId: string;
+  currentUserId: string | null;
+  onBackToLobby: () => void;
+  onEndTrip: () => void;
+}) {
+  const activeVehicle = useVehicleStore((s) => s.activeVehicle);
+  const groups = useGroupStore((s) => s.groups);
+  const lobbyMembers = useGroupStore((s) => s.lobbyMembers);
+  const membersByGroupId = useGroupStore((s) => s.membersByGroupId);
+  const activeRoutePolyline = useRouteStore((s) => s.polyline);
+  const activeRouteOrigin = useRouteStore((s) => s.origin);
+  const activeRouteDestination = useRouteStore((s) => s.destination);
+  const activeRouteWaypoints = useRouteStore((s) => s.waypoints);
+  const activeRouteOptions = useRouteStore((s) => s.options);
+  const activeRouteDistanceM = useRouteStore((s) => s.distanceM);
+  const activeRouteEtaSec = useRouteStore((s) => s.etaSec);
+  const activeRouteIsCalculating = useRouteStore((s) => s.isCalculating);
+  const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
+
+  const decodedActiveRoute = useMemo<LatLng[]>(
+    () => (activeRoutePolyline ? decodePolyline6(activeRoutePolyline) : []),
+    [activeRoutePolyline],
+  );
+  const activeRouteCumulativeDistances = useMemo<number[]>(
+    () => computeCumulativeDistances(decodedActiveRoute),
+    [decodedActiveRoute],
+  );
+  const drivingBiasCoords = useMemo(
+    () =>
+      activeRouteOrigin
+        ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
+        : null,
+    [activeRouteOrigin],
+  );
+
+  const drivingGroup = groups.find((g) => g.id === groupId);
+  const drivingMembers = membersByGroupId[groupId] ?? lobbyMembers;
+  const selfMember =
+    drivingMembers.find((m) => m.user_id === currentUserId) ?? null;
+  const isCopilot = Boolean(selfMember?.is_copilot);
+  const isSoloRider = drivingMembers.length <= 1;
+  const isLeader = Boolean(
+    drivingGroup?.leader_id &&
+      currentUserId &&
+      drivingGroup.leader_id === currentUserId,
+  );
+
+  const handleDrivingProposePoiStop = useCallback((poi: PoiDTO) => {
+    submitPoiStopProposal(poi);
+  }, []);
+
+  const handleDrivingToggleExclusion = useCallback(
+    (
+      key: Parameters<
+        ReturnType<typeof useRouteStore.getState>["toggleExclusion"]
+      >[0],
+    ) => {
+      const store = useRouteStore.getState();
+      store.toggleExclusion(key);
+      void getCurrentGpsPoint()
+        .then((gpsPoint) => {
+          useRouteStore.getState().setOrigin(gpsPoint);
+        })
+        .catch(() => {
+          // Keep existing origin if GPS lookup fails transiently.
+        })
+        .finally(() => {
+          const latest = useRouteStore.getState();
+          if (latest.origin && latest.destination) {
+            void latest.recalculateRoute().then(() => {
+              const updated = useRouteStore.getState();
+              if (!updated.errorCode && updated.distanceM !== null) {
+                useDrivingStore
+                  .getState()
+                  .setTripTotalDistanceM(updated.distanceM);
+              }
+            });
+          }
+        });
+    },
+    [],
+  );
+
+  const handleDrivingChangeDestination = useCallback((point: RoutePoint) => {
+    void getCurrentGpsPoint()
+      .then((gpsPoint) => {
+        useRouteStore.getState().setOrigin(gpsPoint);
+      })
+      .catch(() => {
+        // Keep existing origin if GPS lookup fails transiently.
+      })
+      .finally(() => {
+        const latest = useRouteStore.getState();
+        latest.setDestination(point);
+        if (latest.origin) {
+          void latest.recalculateRoute().then(() => {
+            const updated = useRouteStore.getState();
+            if (!updated.errorCode && updated.distanceM !== null) {
+              useDrivingStore
+                .getState()
+                .setTripTotalDistanceM(updated.distanceM);
+            }
+          });
+        }
+      });
+  }, []);
+
+  return (
+    <Suspense fallback={<ScreenLoadingFallback />}>
+      <LazyDrivingScreen
+        routePolyline={decodedActiveRoute}
+        cumulativeDistances={activeRouteCumulativeDistances}
+        waypoints={activeRouteWaypoints}
+        controller={getTelemetryMapController()}
+        useDrivingStore={useDrivingStore}
+        usePoisStore={usePoisStore}
+        isCopilot={isCopilot}
+        isSoloRider={isSoloRider}
+        stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
+        vehicleId={activeVehicle?.id ?? null}
+        tankCapacityL={activeVehicle?.tank_capacity_l ?? null}
+        activeVehicle={activeVehicle}
+        onProposePoiStop={handleDrivingProposePoiStop}
+        isLeader={isLeader}
+        isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
+        destination={activeRouteDestination}
+        destinationLabel={activeRouteDestination?.label ?? null}
+        totalDistanceM={activeRouteDistanceM}
+        etaSec={activeRouteEtaSec}
+        proxyClient={routeProxyClient}
+        biasCoords={drivingBiasCoords}
+        routeOptions={activeRouteOptions}
+        isCalculatingRoute={activeRouteIsCalculating}
+        onToggleExclusion={handleDrivingToggleExclusion}
+        onChangeDestination={handleDrivingChangeDestination}
+        onAddWaypoint={addWaypointAndRecalculate}
+        onRemoveWaypoint={
+          isLeader || isSoloRider ? removeWaypointAndRecalculate : undefined
+        }
+        onBackToLobby={onBackToLobby}
+        onEndTrip={onEndTrip}
+      />
+    </Suspense>
+  );
+}
+
+export default function App() {
+  const [screen, setScreen] = useState<Screen>({ name: "home" });
+  const [isOnline, setIsOnline] = useState(true);
+  const [isJoiningInvite, setIsJoiningInvite] = useState(false);
+  const [tripNotice, setTripNotice] = useState<{
+    groupId: string;
+    message: string;
+  } | null>(null);
+  const notifiedTripGroupIdsRef = useRef<Set<string>>(new Set());
+  const tripNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const authStatus = useAuthStore((s) => s.status);
+  const currentUserId = useAuthStore((s) => s.userId);
+  const isAnonymous = useAuthStore((s) => s.isAnonymous);
+  const invitationPreview = useGroupStore((s) => s.invitationPreview);
+  const pendingInviteGroupId = useGroupStore((s) => s.pendingInviteGroupId);
+  const isTripActive = useDrivingStore((s) => s.isTripActive);
+  const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
+
+  const isRegistered =
+    authStatus === "Registered" && !isAnonymous && currentUserId !== null;
+  const isSessionReady =
+    authStatus === "AnonReady" || authStatus === "Registered";
+
+  const clearTripNoticeTimer = useCallback(() => {
+    if (tripNoticeTimerRef.current) {
+      clearTimeout(tripNoticeTimerRef.current);
+      tripNoticeTimerRef.current = null;
+    }
+  }, []);
+
+  const dismissTripNotice = useCallback(() => {
+    clearTripNoticeTimer();
+    setTripNotice(null);
+  }, [clearTripNoticeTimer]);
+
+  const showTripNoticeOnce = useCallback(
+    (groupId: string, leaderId: string | null) => {
+      // Only show to non-leader group members, once per active trip, never auto-opening the map.
+      if (!leaderId || !currentUserId || leaderId === currentUserId) {
+        return;
+      }
+      if (notifiedTripGroupIdsRef.current.has(groupId)) {
+        return;
+      }
+      notifiedTripGroupIdsRef.current.add(groupId);
+      setTripNotice({
+        groupId,
+        message: "El líder ha iniciado el viaje",
+      });
+      clearTripNoticeTimer();
+      tripNoticeTimerRef.current = setTimeout(() => {
+        tripNoticeTimerRef.current = null;
+        setTripNotice((prev) => (prev?.groupId === groupId ? null : prev));
+      }, TRIP_NOTICE_DURATION_MS);
+    },
+    [currentUserId, clearTripNoticeTimer],
+  );
+
+  useEffect(() => {
+    return () => {
+      clearTripNoticeTimer();
+    };
+  }, [clearTripNoticeTimer]);
+
+  // Stop any initialized driving singletons if trip becomes inactive.
+  useEffect(() => {
+    if (!isTripActive || !activeDrivingGroupId) {
+      stopInitializedDrivingServices();
+    }
+  }, [isTripActive, activeDrivingGroupId]);
+
+  const enterDrivingMode = useCallback(
+    (groupId: string, routeId?: string | null) => {
+      notifiedTripGroupIdsRef.current.add(groupId);
+      dismissTripNotice();
+      const routeStore = useRouteStore.getState();
+      const drivingStore = useDrivingStore.getState();
+      const resolvedRouteId =
+        routeId ??
+        (routeStore.groupId === groupId ? routeStore.routeId : null);
+
+      if (
+        !drivingStore.isTripActive ||
+        drivingStore.activeGroupId !== groupId
+      ) {
+        drivingStore.startTrip({
+          groupId,
+          routeId: resolvedRouteId,
+          totalDistanceM:
+            routeStore.groupId === groupId ? routeStore.distanceM : null,
+        });
+      }
+      void useGroupStore.getState().loadGroupMembers(groupId);
+      setScreen({ name: "driving", groupId });
+    },
+    [dismissTripNotice],
+  );
+
+  const handleOpenInviteGroupId = useCallback(async (groupId: string) => {
+    const preview = await useGroupStore
+      .getState()
+      .loadInvitationPreview(groupId);
+    if (!preview) {
+      return;
+    }
+    useGroupStore.getState().setPendingInviteGroupId(null);
+
+    // Q5 / FR-006: already-claimed member bypasses confirmation modal directly to Lobby.
+    if (preview.is_already_member) {
+      useGroupStore.getState().clearInvitationPreview();
+      setScreen({ name: "lobby", groupId: preview.group_id });
+    }
+  }, []);
+
+  const handleIncomingUrl = useCallback(
+    (rawUrl: string) => {
+      const parsed = parseGroupInviteUrl(rawUrl);
+      if (!parsed.ok) {
+        Alert.alert("Invitación no válida", parsed.message);
+        return;
+      }
+      // Buffer until anonymous/authenticated session holds a valid JWT (cold-start guard).
+      useGroupStore.getState().setPendingInviteGroupId(parsed.invite.group_id);
+      if (isSessionReady) {
+        void handleOpenInviteGroupId(parsed.invite.group_id);
+      }
+    },
+    [isSessionReady, handleOpenInviteGroupId],
+  );
+
+  // Bootstrap identity, connectivity listener, and offline-first Home groups.
+  useEffect(() => {
+    void useAuthStore.getState().bootstrap();
+
+    const authSubscription = isSupabaseConfigured()
+      ? getSupabaseClient().auth.onAuthStateChange((_event, session) => {
+          const sessionUser = session?.user;
+          if (!sessionUser?.id) {
+            return;
+          }
+          const current = useAuthStore.getState();
+          const nextIsAnonymous = Boolean(sessionUser.is_anonymous);
+          if (
+            current.userId !== sessionUser.id ||
+            current.status === "Init" ||
+            current.status === "LocalOnly"
+          ) {
+            useAuthStore.setState({
+              status: nextIsAnonymous ? "AnonReady" : "Registered",
+              userId: sessionUser.id,
+              email: sessionUser.email ?? null,
+              isAnonymous: nextIsAnonymous,
+            });
+          }
+        }).data.subscription
+      : null;
+
+    const unsubscribe = NetInfo.addEventListener((state) => {
+      const online = Boolean(
+        state.isConnected && state.isInternetReachable !== false,
+      );
+      if (online === isNetworkOnline) {
+        return;
+      }
+      isNetworkOnline = online;
+      setIsOnline(online);
+      void useAuthStore.getState().handleConnectivityChange(online);
+      void useGroupStore.getState().loadGroups(online);
+    });
+
+    return () => {
+      authSubscription?.unsubscribe();
+      unsubscribe();
+    };
+  }, []);
+
+  // Load offline vehicle profile & MMKV preferences on startup.
+  useEffect(() => {
+    void useVehicleStore.getState().loadVehicle();
+    useVehicleStore.getState().loadPreferences();
+  }, []);
+
+  // Backfill LocalOnly vehicle owner_id once per user when identity arrives.
+  useEffect(() => {
+    if (
+      isSessionReady &&
+      currentUserId &&
+      !uiPrefs.hasBackfilledVehicleOwner(currentUserId)
+    ) {
+      void useVehicleStore
+        .getState()
+        .backfillOwnerId(currentUserId)
+        .then(() => {
+          uiPrefs.markVehicleOwnerBackfilled(currentUserId);
+        });
+    }
+  }, [isSessionReady, currentUserId]);
 
   // Refresh Home groups when session becomes ready.
   useEffect(() => {
@@ -1274,280 +1836,195 @@ export default function App() {
     }
   }, [isSessionReady, pendingInviteGroupId, handleOpenInviteGroupId]);
 
-  const handleConfirmJoin = async (input: {
-    displayName: string;
-    claimMemberId: string | null;
-    isCopilot: boolean;
-  }) => {
-    if (!invitationPreview || isJoiningInvite) {
-      return;
-    }
-    setIsJoiningInvite(true);
-    const ok = await useGroupStore.getState().joinGroup({
-      groupId: invitationPreview.group_id,
-      displayName: input.displayName,
-      claimMemberId: input.claimMemberId,
-      isCopilot: input.isCopilot,
+  const handleConfirmJoin = useCallback(
+    async (input: {
+      displayName: string;
+      claimMemberId: string | null;
+      isCopilot: boolean;
+    }) => {
+      if (!invitationPreview || isJoiningInvite) {
+        return;
+      }
+      setIsJoiningInvite(true);
+      const ok = await useGroupStore.getState().joinGroup({
+        groupId: invitationPreview.group_id,
+        displayName: input.displayName,
+        claimMemberId: input.claimMemberId,
+        isCopilot: input.isCopilot,
+      });
+      setIsJoiningInvite(false);
+      if (ok) {
+        setScreen({ name: "lobby", groupId: invitationPreview.group_id });
+      }
+    },
+    [invitationPreview, isJoiningInvite],
+  );
+
+  const handleCancelJoin = useCallback(() => {
+    useGroupStore.getState().clearInvitationPreview();
+    useGroupStore.getState().setPendingInviteGroupId(null);
+  }, []);
+
+  const handleGoHome = useCallback(() => setScreen({ name: "home" }), []);
+  const handleGoSettings = useCallback(
+    () => setScreen({ name: "settings" }),
+    [],
+  );
+  const handleGoScanner = useCallback(
+    () => setScreen({ name: "scanner" }),
+    [],
+  );
+  const handleGoVehicleSettings = useCallback(
+    () => setScreen({ name: "vehicle-settings" }),
+    [],
+  );
+  const handleGoPreferencesSettings = useCallback(
+    () => setScreen({ name: "preferences-settings" }),
+    [],
+  );
+  const handleOpenLobby = useCallback(
+    (groupId: string) => setScreen({ name: "lobby", groupId }),
+    [],
+  );
+  const handleOpenAddVehicle = useCallback(
+    (gid: string) =>
+      setScreen({ name: "vehicle-settings", returnToGroupId: gid }),
+    [],
+  );
+  const handleOpenMap = useCallback(
+    (groupId: string, userMarkerColor: string | null) =>
+      setScreen({ name: "map", groupId, userMarkerColor }),
+    [],
+  );
+  const handleInviteValidated = useCallback(
+    (groupId: string) => {
+      setScreen({ name: "home" });
+      useGroupStore.getState().setPendingInviteGroupId(groupId);
+      if (isSessionReady) {
+        void handleOpenInviteGroupId(groupId);
+      }
+    },
+    [isSessionReady, handleOpenInviteGroupId],
+  );
+  const handleDrivingBackToLobby = useCallback(() => {
+    // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
+    setScreen((prev) =>
+      prev.name === "driving"
+        ? { name: "lobby", groupId: prev.groupId }
+        : prev,
+    );
+  }, []);
+  const handleDrivingEndTrip = useCallback(() => {
+    setScreen((prev) => {
+      if (prev.name !== "driving") {
+        return prev;
+      }
+      const groupId = prev.groupId;
+      notifiedTripGroupIdsRef.current.delete(groupId);
+      dismissTripNotice();
+      const groupState = useGroupStore.getState();
+      const member = (
+        groupState.membersByGroupId[groupId] ?? groupState.lobbyMembers
+      ).find((m) => m.user_id === currentUserId);
+      void useRouteStore
+        .getState()
+        .endTrip()
+        .finally(() => {
+          void useGroupStore.getState().loadGroups(isOnline, { force: true });
+        });
+      useDrivingStore.getState().endTrip();
+      usePoisStore.getState().resetReminder();
+      return {
+        name: "map",
+        groupId,
+        userMarkerColor: member?.marker_color ?? null,
+      };
     });
-    setIsJoiningInvite(false);
-    if (ok) {
-      setScreen({ name: "lobby", groupId: invitationPreview.group_id });
-    }
-  };
+  }, [dismissTripNotice, currentUserId, isOnline]);
 
   let content = (
-    <HomeGroupsScreen
-      useGroupStore={useGroupStore}
-      defaultDisplayName="Piloto"
-      expiredGroupNotice={expiredGroupNotice}
-      onDismissExpiredNotice={dismissExpiredGroupNotice}
-      onOpenSettings={() => setScreen({ name: "settings" })}
-      onOpenScanner={() => setScreen({ name: "scanner" })}
-      onOpenLobby={(groupId) => setScreen({ name: "lobby", groupId })}
+    <HomeRouteContainer
+      onOpenSettings={handleGoSettings}
+      onOpenScanner={handleGoScanner}
+      onOpenLobby={handleOpenLobby}
     />
   );
 
   if (screen.name === "settings") {
     content = (
-      <AccountSettingsScreen
-        useAuthStore={useAuthStore}
-        onBack={() => setScreen({ name: "home" })}
-        onOpenVehicleSettings={() => {
-          if (canOpenVehicleSettings) {
-            setScreen({ name: "vehicle-settings" });
-          }
-        }}
-        onOpenPreferencesSettings={() => {
-          if (canOpenVehicleSettings) {
-            setScreen({ name: "preferences-settings" });
-          }
-        }}
-        vehicleSettingsLocked={!canOpenVehicleSettings}
-        preferencesSettingsLocked={!canOpenVehicleSettings}
+      <SettingsRouteContainer
+        currentUserId={currentUserId}
+        onBack={handleGoHome}
+        onOpenVehicleSettings={handleGoVehicleSettings}
+        onOpenPreferencesSettings={handleGoPreferencesSettings}
       />
     );
   } else if (screen.name === "vehicle-settings") {
-    const returnToGroupId = screen.returnToGroupId;
     content = (
-      <ProfileSettingsScreen
-        useVehicleStore={useVehicleStore}
-        ownerId={currentUserId}
+      <VehicleSettingsRouteContainer
+        currentUserId={currentUserId}
         isRegistered={isRegistered}
-        isDriving={isDriving}
-        isCopilot={isCopilot}
-        onBack={() => {
-          if (returnToGroupId) {
-            setScreen({ name: "lobby", groupId: returnToGroupId });
-          } else {
-            setScreen({ name: "settings" });
-          }
-        }}
-        onVehicleAdded={(vehicle) => {
-          if (!returnToGroupId) {
-            return;
-          }
-          const groupState = useGroupStore.getState();
-          const member = (
-            groupState.membersByGroupId[returnToGroupId] ??
-            groupState.lobbyMembers
-          ).find((m) => m.user_id === currentUserId);
-          void useVehicleStore
-            .getState()
-            .setActiveVehicle(vehicle.id, {
-              ownerId: currentUserId,
-              isRegistered,
-            })
-            .then((activated) => {
-              if (member) {
-                void groupState.setMemberVehicle({
-                  groupId: returnToGroupId,
-                  memberId: member.id,
-                  vehicleId: vehicle.id,
-                  vehicle: activated ?? vehicle,
-                });
-              }
-            });
-        }}
+        returnToGroupId={screen.returnToGroupId}
+        onBackToLobby={handleOpenLobby}
+        onBackToSettings={handleGoSettings}
       />
     );
   } else if (screen.name === "preferences-settings") {
     content = (
-      <PreferencesSettingsScreen
-        useVehicleStore={useVehicleStore}
-        isDriving={isDriving}
-        isCopilot={isCopilot}
-        onBack={() => setScreen({ name: "settings" })}
+      <PreferencesSettingsRouteContainer
+        currentUserId={currentUserId}
+        onBack={handleGoSettings}
       />
     );
   } else if (screen.name === "scanner") {
     content = (
-      <QrScannerScreen
-        onInviteValidated={(groupId) => {
-          setScreen({ name: "home" });
-          useGroupStore.getState().setPendingInviteGroupId(groupId);
-          if (isSessionReady) {
-            void handleOpenInviteGroupId(groupId);
-          }
-        }}
-        onCancel={() => setScreen({ name: "home" })}
-      />
+      <Suspense fallback={<ScreenLoadingFallback />}>
+        <LazyQrScannerScreen
+          onInviteValidated={handleInviteValidated}
+          onCancel={handleGoHome}
+        />
+      </Suspense>
     );
   } else if (screen.name === "lobby") {
-    const lobbyGroup = groups.find((g) => g.id === screen.groupId);
     content = (
-      <GroupLobbyScreen
+      <LobbyRouteContainer
         groupId={screen.groupId}
         currentUserId={currentUserId}
-        useGroupStore={useGroupStore}
-        leaderTripNotice={
+        isRegistered={isRegistered}
+        tripNoticeMessage={
           tripNotice?.groupId === screen.groupId ? tripNotice.message : null
         }
-        vehicles={vehicles}
-        activeVehicleId={activeVehicle?.id ?? null}
-        hasPromptedVehicle={uiPrefs.hasPromptedVehicleForGroup(screen.groupId)}
-        onMarkVehiclePrompted={(gid) => {
-          uiPrefs.markVehiclePromptedForGroup(gid);
-        }}
-        onSelectGroupVehicle={async (gid, memberId, vehicle) => {
-          let activatedVehicle = vehicle;
-          if (vehicle) {
-            activatedVehicle =
-              (await useVehicleStore.getState().setActiveVehicle(vehicle.id, {
-                ownerId: currentUserId,
-                isRegistered,
-              })) ?? vehicle;
-          }
-          await useGroupStore.getState().setMemberVehicle({
-            groupId: gid,
-            memberId,
-            vehicleId: vehicle?.id ?? null,
-            vehicle: activatedVehicle,
-          });
-        }}
-        onOpenAddVehicle={(gid) => {
-          setScreen({ name: "vehicle-settings", returnToGroupId: gid });
-        }}
-        isGpsDriving={isDriving}
-        refuelPromptVisible={!isCopilot && refuelPromptVisible}
-        refuelStationName={refuelPromptStation?.name ?? null}
-        onDismissRefuelPrompt={() => usePoisStore.getState().dismissRefuelPrompt()}
-        onConfirmRefuel={(payload) => {
-          const fullRangeKm =
-            activeVehicle?.tank_capacity_l &&
-            activeVehicle?.avg_consumption_l_100km
-              ? (activeVehicle.tank_capacity_l /
-                  activeVehicle.avg_consumption_l_100km) *
-                100
-              : null;
-          const estRangeKm = calculateEstimatedRangeKm(
-            activeVehicle,
-            useDrivingStore.getState().ownProgressSM / 1000,
-          );
-          const currentFuelPct =
-            estRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
-              ? Math.min(100, Math.max(0, (estRangeKm / fullRangeKm) * 100))
-              : null;
-          return usePoisStore.getState().confirmRefuel({
-            ...payload,
-            vehicleId: activeVehicle?.id ?? null,
-            tankCapacityL: activeVehicle?.tank_capacity_l ?? null,
-            currentFuelPct,
-          });
-        }}
-        onBack={() => setScreen({ name: "home" })}
-        onOpenMap={(groupId) => {
-          const drivingStore = useDrivingStore.getState();
-          const routeStore = useRouteStore.getState();
-          const isGroupDriving =
-            (drivingStore.isTripActive && drivingStore.activeGroupId === groupId) ||
-            lobbyGroup?.status === "driving" ||
-            (routeStore.groupId === groupId &&
-              routeStore.status === "driving" &&
-              !routeStore.isEnding);
-
-          if (isGroupDriving) {
-            enterDrivingMode(groupId);
-            return;
-          }
-
-          const groupState = useGroupStore.getState();
-          const member = (
-            groupState.membersByGroupId[groupId] ?? groupState.lobbyMembers
-          ).find((m) => m.user_id === currentUserId);
-          setScreen({
-            name: "map",
-            groupId,
-            userMarkerColor: member?.marker_color ?? null,
-          });
-        }}
+        clearTripNoticeTimer={clearTripNoticeTimer}
+        setTripNotice={setTripNotice}
+        notifiedTripGroupIdsRef={notifiedTripGroupIdsRef}
+        showTripNoticeOnce={showTripNoticeOnce}
+        onBack={handleGoHome}
+        onOpenAddVehicle={handleOpenAddVehicle}
+        onEnterDriving={enterDrivingMode}
+        onOpenMap={handleOpenMap}
       />
     );
   } else if (screen.name === "map") {
-    const isLeader = Boolean(
-      activeMapGroupLeaderId && currentUserId && activeMapGroupLeaderId === currentUserId,
-    );
     content = (
-      <RoutePlanningScreen
+      <MapRouteContainer
         groupId={screen.groupId}
         currentUserId={currentUserId}
         userMarkerColor={screen.userMarkerColor}
-        isLeader={isLeader}
-        useRouteStore={useRouteStore}
-        proxyClient={routeProxyClient}
-        onBack={() => setScreen({ name: "lobby", groupId: screen.groupId })}
-        onTripStarted={(routeId) => {
-          enterDrivingMode(screen.groupId, routeId ?? activeRouteId);
-        }}
-        onEndTrip={() => {
-          notifiedTripGroupIdsRef.current.delete(screen.groupId);
-          dismissTripNotice();
-          void useRouteStore.getState().endTrip().finally(() => {
-            void useGroupStore.getState().loadGroups(isOnline);
-          });
-          useDrivingStore.getState().endTrip();
-          usePoisStore.getState().resetReminder();
-        }}
+        isSessionReady={isSessionReady}
+        isOnline={isOnline}
+        notifiedTripGroupIdsRef={notifiedTripGroupIdsRef}
+        setTripNotice={setTripNotice}
+        showTripNoticeOnce={showTripNoticeOnce}
+        dismissTripNotice={dismissTripNotice}
+        onBack={() => handleOpenLobby(screen.groupId)}
+        onEnterDriving={enterDrivingMode}
       />
     );
   } else if (screen.name === "driving") {
-    const drivingGroup = groups.find((g) => g.id === screen.groupId);
-    const drivingMembers =
-      membersByGroupId[screen.groupId] ?? lobbyMembers;
-    const isSoloRider = drivingMembers.length <= 1;
-    const isLeader = Boolean(
-      drivingGroup?.leader_id && currentUserId && drivingGroup.leader_id === currentUserId,
-    );
     content = (
-      <DrivingScreen
-        routePolyline={decodedActiveRoute}
-        cumulativeDistances={activeRouteCumulativeDistances}
-        waypoints={activeRouteWaypoints}
-        controller={telemetryMapController}
-        useDrivingStore={useDrivingStore}
-        usePoisStore={usePoisStore}
-        isCopilot={isCopilot}
-        isSoloRider={isSoloRider}
-        stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
-        vehicleId={activeVehicle?.id ?? null}
-        tankCapacityL={activeVehicle?.tank_capacity_l ?? null}
-        activeVehicle={activeVehicle}
-        onProposePoiStop={handleDrivingProposePoiStop}
-        isLeader={isLeader}
-        isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
-        destination={activeRouteDestination}
-        destinationLabel={activeRouteDestination?.label ?? null}
-        totalDistanceM={activeRouteDistanceM}
-        etaSec={activeRouteEtaSec}
-        proxyClient={routeProxyClient}
-        biasCoords={drivingBiasCoords}
-        routeOptions={activeRouteOptions}
-        isCalculatingRoute={activeRouteIsCalculating}
-        onToggleExclusion={handleDrivingToggleExclusion}
-        onChangeDestination={handleDrivingChangeDestination}
-        onAddWaypoint={addWaypointAndRecalculate}
-        onRemoveWaypoint={
-          isLeader || isSoloRider ? removeWaypointAndRecalculate : undefined
-        }
+      <DrivingRouteContainer
+        groupId={screen.groupId}
+        currentUserId={currentUserId}
         onBackToLobby={handleDrivingBackToLobby}
         onEndTrip={handleDrivingEndTrip}
       />
@@ -1556,12 +2033,22 @@ export default function App() {
 
   return (
     <View style={styles.root}>
+      {isTripActive && activeDrivingGroupId ? (
+        <DrivingLifecycleHost
+          activeDrivingGroupId={activeDrivingGroupId}
+          currentUserId={currentUserId}
+          isOnline={isOnline}
+        />
+      ) : null}
+
       {content}
 
       {screen.name === "map" && tripNotice?.groupId === screen.groupId ? (
         <View style={styles.floatingTripNotice} accessibilityRole="alert">
           <View style={styles.floatingTripNoticeTextWrap}>
-            <Text style={styles.floatingTripNoticeTitle}>{tripNotice.message}</Text>
+            <Text style={styles.floatingTripNoticeTitle}>
+              {tripNotice.message}
+            </Text>
             <Text style={styles.floatingTripNoticeSubtitle}>
               Pulsa Abrir Mapa cuando estés listo
             </Text>
@@ -1575,10 +2062,7 @@ export default function App() {
         defaultDisplayName=""
         isSubmitting={isJoiningInvite}
         onAccept={(input) => void handleConfirmJoin(input)}
-        onCancel={() => {
-          useGroupStore.getState().clearInvitationPreview();
-          useGroupStore.getState().setPendingInviteGroupId(null);
-        }}
+        onCancel={handleCancelJoin}
       />
 
       <StatusBar style="auto" />
@@ -1589,6 +2073,12 @@ export default function App() {
 const styles = StyleSheet.create({
   root: {
     flex: 1,
+  },
+  lazyFallback: {
+    flex: 1,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#f9fafb",
   },
   floatingTripNotice: {
     position: "absolute",

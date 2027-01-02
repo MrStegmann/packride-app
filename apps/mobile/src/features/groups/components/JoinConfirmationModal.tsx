@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { Modal, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import type { GroupInvitationPreviewDTO } from "@packride/shared-types";
 
 export interface JoinConfirmationModalProps {
@@ -68,7 +69,7 @@ export function JoinConfirmationModal({
               {preview.unclaimed_seats.length > 0 ? (
                 <View style={styles.seatsSection}>
                   <Text style={styles.label}>¿Eres una plaza pre-registrada? (opcional)</Text>
-                  <Pressable
+                  <ActionPressable
                     style={[
                       styles.seatOption,
                       selectedSeatId === null && styles.seatOptionSelected,
@@ -76,9 +77,9 @@ export function JoinConfirmationModal({
                     onPress={() => setSelectedSeatId(null)}
                   >
                     <Text style={styles.seatOptionText}>Entrar como nuevo miembro</Text>
-                  </Pressable>
+                  </ActionPressable>
                   {preview.unclaimed_seats.map((seat) => (
-                    <Pressable
+                    <ActionPressable
                       key={seat.id}
                       style={[
                         styles.seatOption,
@@ -100,14 +101,14 @@ export function JoinConfirmationModal({
                       >
                         {seat.is_copilot ? "Copiloto" : "Piloto"}
                       </Text>
-                    </Pressable>
+                    </ActionPressable>
                   ))}
                 </View>
               ) : null}
 
               <Text style={styles.label}>¿Cómo entras al grupo?</Text>
               <View style={styles.roleRow}>
-                <Pressable
+                <ActionPressable
                   style={[styles.roleOption, !isCopilot && styles.roleOptionSelected]}
                   onPress={() => setIsCopilot(false)}
                   accessibilityRole="button"
@@ -118,8 +119,8 @@ export function JoinConfirmationModal({
                   >
                     Piloto
                   </Text>
-                </Pressable>
-                <Pressable
+                </ActionPressable>
+                <ActionPressable
                   style={[styles.roleOption, isCopilot && styles.roleOptionSelectedCopilot]}
                   onPress={() => setIsCopilot(true)}
                   accessibilityRole="button"
@@ -133,7 +134,7 @@ export function JoinConfirmationModal({
                   >
                     Copiloto
                   </Text>
-                </Pressable>
+                </ActionPressable>
               </View>
               <Text style={styles.roleHint}>
                 {isCopilot
@@ -158,11 +159,11 @@ export function JoinConfirmationModal({
           )}
 
           <View style={styles.actions}>
-            <Pressable style={styles.cancelButton} onPress={onCancel} accessibilityRole="button">
+            <ActionPressable style={styles.cancelButton} onPress={onCancel} accessibilityRole="button">
               <Text style={styles.cancelText}>Cancelar</Text>
-            </Pressable>
+            </ActionPressable>
             {!isArchived ? (
-              <Pressable
+              <ActionPressable
                 style={[styles.acceptButton, isSubmitting && styles.disabled]}
                 disabled={isSubmitting}
                 onPress={handleAccept}
@@ -171,7 +172,7 @@ export function JoinConfirmationModal({
                 <Text style={styles.acceptText}>
                   {isSubmitting ? "Uniéndose..." : "Confirmar y unirse"}
                 </Text>
-              </Pressable>
+              </ActionPressable>
             ) : null}
           </View>
         </View>

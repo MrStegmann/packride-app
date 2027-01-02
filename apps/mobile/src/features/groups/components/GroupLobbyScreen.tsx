@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import {
   Alert,
   Modal,
-  Pressable,
   ScrollView,
   Share,
   StyleSheet,
@@ -10,6 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import * as Clipboard from "expo-clipboard";
 import QRCode from "react-native-qrcode-svg";
 import Svg, { Path } from "react-native-svg";
@@ -432,14 +432,14 @@ export function GroupLobbyScreen({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Pressable
+        <ActionPressable
           style={styles.headerIconBtn}
           onPress={onBack}
           accessibilityRole="button"
           accessibilityLabel="Inicio"
         >
           <HomeIcon color="#111827" size={22} />
-        </Pressable>
+        </ActionPressable>
         <Text style={styles.headerTitle} numberOfLines={1}>
           {group?.name ?? "Lobby del grupo"}
         </Text>
@@ -476,9 +476,9 @@ export function GroupLobbyScreen({
       {lastError ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{lastError.message}</Text>
-          <Pressable onPress={clearError}>
+          <ActionPressable onPress={clearError}>
             <Text style={styles.errorDismiss}>Cerrar</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       ) : null}
 
@@ -488,14 +488,14 @@ export function GroupLobbyScreen({
           <View style={styles.card}>
             <Text style={styles.sectionTitle}>Invitar compañeros</Text>
             <View style={styles.inviteRow}>
-              <Pressable
+              <ActionPressable
                 style={styles.inviteButton}
                 onPress={() => setShowQrModal(true)}
                 accessibilityRole="button"
               >
                 <Text style={styles.inviteButtonText}>Mostrar QR</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={styles.inviteButton}
                 onPress={() => void handleCopyLink()}
                 accessibilityRole="button"
@@ -503,14 +503,14 @@ export function GroupLobbyScreen({
                 <Text style={styles.inviteButtonText}>
                   {copiedFeedback ? "¡Copiado!" : "Copiar enlace"}
                 </Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={styles.inviteButton}
                 onPress={() => void handleShareLink()}
                 accessibilityRole="button"
               >
                 <Text style={styles.inviteButtonText}>Compartir</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         ) : null}
@@ -532,7 +532,7 @@ export function GroupLobbyScreen({
                   <Text style={styles.myVehicleEmpty}>Sin piloto enlazado</Text>
                 )}
               </View>
-              <Pressable
+              <ActionPressable
                 style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                 disabled={!canMutateOwnCopilot}
                 onPress={() => openPilotPickerForCopilot(selfMember)}
@@ -541,18 +541,18 @@ export function GroupLobbyScreen({
                 <Text style={styles.smallBtnText}>
                   {selfLinkedPilot ? "Cambiar" : "Elegir piloto"}
                 </Text>
-              </Pressable>
+              </ActionPressable>
             </View>
             {selfLinkedPilot ? (
               <View style={styles.selfCopilotActions}>
-                <Pressable
+                <ActionPressable
                   style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                   disabled={!canMutateOwnCopilot}
                   onPress={() => handleUnlinkCopilotFromPilot(selfMember)}
                   accessibilityRole="button"
                 >
                   <Text style={styles.smallBtnText}>Desenlazar</Text>
-                </Pressable>
+                </ActionPressable>
               </View>
             ) : null}
           </View>
@@ -577,7 +577,7 @@ export function GroupLobbyScreen({
                   <Text style={styles.myVehicleEmpty}>Sin vehículo seleccionado</Text>
                 )}
               </View>
-              <Pressable
+              <ActionPressable
                 style={[styles.smallBtn, !canChangeVehicle && styles.disabled]}
                 disabled={!canChangeVehicle}
                 onPress={() => {
@@ -591,7 +591,7 @@ export function GroupLobbyScreen({
                     ? "Cambiar"
                     : "Elegir"}
                 </Text>
-              </Pressable>
+              </ActionPressable>
             </View>
 
             {selfMember.vehicle_id ? (
@@ -609,23 +609,23 @@ export function GroupLobbyScreen({
                   </Text>
                 </View>
                 {selfLinkedCopilot ? (
-                  <Pressable
+                  <ActionPressable
                     style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                     disabled={!canMutateOwnCopilot}
                     onPress={() => handleUnlinkCopilotFromPilot(selfLinkedCopilot)}
                     accessibilityRole="button"
                   >
                     <Text style={styles.smallBtnText}>Quitar</Text>
-                  </Pressable>
+                  </ActionPressable>
                 ) : (
-                  <Pressable
+                  <ActionPressable
                     style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                     disabled={!canMutateOwnCopilot}
                     onPress={handleOpenAssignMyCopilot}
                     accessibilityRole="button"
                   >
                     <Text style={styles.smallBtnText}>Asignar</Text>
-                  </Pressable>
+                  </ActionPressable>
                 )}
               </View>
             ) : null}
@@ -634,21 +634,21 @@ export function GroupLobbyScreen({
 
         {/* 3. Primary Map entry point & Group Preferences (rules) (FR-001, FR-011) */}
         <View style={styles.mapActionsRow}>
-          <Pressable
+          <ActionPressable
             style={styles.mapButton}
             onPress={() => onOpenMap(groupId)}
             accessibilityRole="button"
           >
             <Text style={styles.mapButtonText}>Mapa</Text>
-          </Pressable>
-          <Pressable
+          </ActionPressable>
+          <ActionPressable
             style={styles.settingsIconButton}
             onPress={() => setShowSettingsSheet(true)}
             accessibilityRole="button"
             accessibilityLabel="Preferencias del grupo"
           >
             <GearIcon color="#111827" size={22} />
-          </Pressable>
+          </ActionPressable>
         </View>
 
         {/* 4. Members panel (FR-010, FR-012..FR-015) */}
@@ -658,7 +658,7 @@ export function GroupLobbyScreen({
               Integrantes ({lobbyMembers.length})
             </Text>
             {isLeader && !isArchived ? (
-              <Pressable
+              <ActionPressable
                 style={[styles.addMemberBtn, !canMutateRoles && styles.disabled]}
                 disabled={!canMutateRoles}
                 onPress={() => {
@@ -669,7 +669,7 @@ export function GroupLobbyScreen({
                 accessibilityRole="button"
               >
                 <Text style={styles.addMemberBtnText}>Añadir integrante</Text>
-              </Pressable>
+              </ActionPressable>
             ) : null}
           </View>
 
@@ -750,7 +750,7 @@ export function GroupLobbyScreen({
                     {isUnclaimed ? (
                       <>
                         {member.is_copilot ? (
-                          <Pressable
+                          <ActionPressable
                             style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
                             disabled={!canMutateRoles}
                             onPress={() => openPilotPickerForCopilot(member)}
@@ -759,41 +759,41 @@ export function GroupLobbyScreen({
                             <Text style={styles.smallBtnText}>
                               {linkedPilot ? "Cambiar piloto" : "Enlazar piloto"}
                             </Text>
-                          </Pressable>
+                          </ActionPressable>
                         ) : null}
                         {member.is_copilot && linkedPilot ? (
-                          <Pressable
+                          <ActionPressable
                             style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
                             disabled={!canMutateRoles}
                             onPress={() => handleUnlinkCopilotFromPilot(member)}
                             accessibilityRole="button"
                           >
                             <Text style={styles.smallBtnText}>Desenlazar</Text>
-                          </Pressable>
+                          </ActionPressable>
                         ) : null}
-                        <Pressable
+                        <ActionPressable
                           style={[styles.smallDangerBtn, !canMutateRoles && styles.disabled]}
                           disabled={!canMutateRoles}
                           onPress={() => handleDeleteSeat(member)}
                           accessibilityRole="button"
                         >
                           <Text style={styles.smallDangerText}>Eliminar plaza</Text>
-                        </Pressable>
+                        </ActionPressable>
                       </>
                     ) : !isMemberLeader ? (
                       <>
                         {!member.is_copilot ? (
-                          <Pressable
+                          <ActionPressable
                             style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
                             disabled={!canMutateRoles}
                             onPress={() => handleTransferLeader(member)}
                             accessibilityRole="button"
                           >
                             <Text style={styles.smallBtnText}>Transferir liderazgo</Text>
-                          </Pressable>
+                          </ActionPressable>
                         ) : null}
                         {member.is_copilot ? (
-                          <Pressable
+                          <ActionPressable
                             style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
                             disabled={!canMutateRoles}
                             onPress={() => openPilotPickerForCopilot(member)}
@@ -802,16 +802,16 @@ export function GroupLobbyScreen({
                             <Text style={styles.smallBtnText}>
                               {linkedPilot ? "Cambiar piloto" : "Enlazar piloto"}
                             </Text>
-                          </Pressable>
+                          </ActionPressable>
                         ) : (
-                          <Pressable
+                          <ActionPressable
                             style={[styles.smallBtn, !canMutateRoles && styles.disabled]}
                             disabled={!canMutateRoles}
                             onPress={() => handleToggleCopilot(member)}
                             accessibilityRole="button"
                           >
                             <Text style={styles.smallBtnText}>Vincular Copiloto</Text>
-                          </Pressable>
+                          </ActionPressable>
                         )}
                       </>
                     ) : null}
@@ -819,16 +819,16 @@ export function GroupLobbyScreen({
                 ) : isPilotManagingThisCopilot ? (
                   <View style={styles.memberActions}>
                     {member.vehicle_id === selfMember?.vehicle_id ? (
-                      <Pressable
+                      <ActionPressable
                         style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                         disabled={!canMutateOwnCopilot}
                         onPress={() => handleUnlinkCopilotFromPilot(member)}
                         accessibilityRole="button"
                       >
                         <Text style={styles.smallBtnText}>Quitar de mi vehículo</Text>
-                      </Pressable>
+                      </ActionPressable>
                     ) : member.vehicle_id === null ? (
-                      <Pressable
+                      <ActionPressable
                         style={[styles.smallBtn, !canMutateOwnCopilot && styles.disabled]}
                         disabled={!canMutateOwnCopilot}
                         onPress={() =>
@@ -842,7 +842,7 @@ export function GroupLobbyScreen({
                         accessibilityRole="button"
                       >
                         <Text style={styles.smallBtnText}>Asignar como mi copiloto</Text>
-                      </Pressable>
+                      </ActionPressable>
                     ) : null}
                   </View>
                 ) : null}
@@ -862,14 +862,14 @@ export function GroupLobbyScreen({
       {/* 5. Leave group anchored to bottom (FR-016, FR-017) */}
       {!isArchived ? (
         <View style={styles.footer}>
-          <Pressable
+          <ActionPressable
             style={[styles.leaveButton, (isDriving || isMutatingRole) && styles.disabled]}
             disabled={isDriving || isMutatingRole}
             onPress={handleLeaveGroup}
             accessibilityRole="button"
           >
             <Text style={styles.leaveButtonText}>Salir del grupo</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       ) : null}
 
@@ -896,7 +896,7 @@ export function GroupLobbyScreen({
               autoFocus
             />
             <View style={styles.seatRoleRow}>
-              <Pressable
+              <ActionPressable
                 style={[
                   styles.seatRoleOption,
                   !newSeatIsCopilot && styles.seatRoleOptionPilotSelected,
@@ -913,8 +913,8 @@ export function GroupLobbyScreen({
                 >
                   Piloto
                 </Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[
                   styles.seatRoleOption,
                   newSeatIsCopilot && styles.seatRoleOptionCopilotSelected,
@@ -931,7 +931,7 @@ export function GroupLobbyScreen({
                 >
                   Copiloto
                 </Text>
-              </Pressable>
+              </ActionPressable>
             </View>
             <Text style={styles.seatRoleHint}>
               {newSeatIsCopilot
@@ -939,14 +939,14 @@ export function GroupLobbyScreen({
                 : "Conducirá su propio vehículo."}
             </Text>
             <View style={styles.vehicleModalActions}>
-              <Pressable
+              <ActionPressable
                 style={styles.smallBtn}
                 onPress={() => setShowAddSeatModal(false)}
                 accessibilityRole="button"
               >
                 <Text style={styles.smallBtnText}>Cancelar</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[
                   styles.confirmVehicleBtn,
                   (!canMutateRoles || newSeatName.trim().length === 0) && styles.disabled,
@@ -956,7 +956,7 @@ export function GroupLobbyScreen({
                 accessibilityRole="button"
               >
                 <Text style={styles.closeQrText}>Añadir</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         </View>
@@ -977,13 +977,13 @@ export function GroupLobbyScreen({
               <QRCode value={inviteUrl} size={200} />
             </View>
             <Text style={styles.qrUrl}>{inviteUrl}</Text>
-            <Pressable
+            <ActionPressable
               style={styles.closeQrBtn}
               onPress={() => setShowQrModal(false)}
               accessibilityRole="button"
             >
               <Text style={styles.closeQrText}>Cerrar</Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         </View>
       </Modal>
@@ -1008,7 +1008,7 @@ export function GroupLobbyScreen({
                   vehicle.linkedCopilotId !== null &&
                   vehicle.linkedCopilotId !== copilotTargetMember?.id;
                 return (
-                  <Pressable
+                  <ActionPressable
                     key={vehicle.vehicleId}
                     style={[
                       styles.vehicleOption,
@@ -1033,26 +1033,26 @@ export function GroupLobbyScreen({
                         Ocupado ({vehicle.linkedCopilotName})
                       </Text>
                     ) : null}
-                  </Pressable>
+                  </ActionPressable>
                 );
               })}
             </View>
             <View style={styles.vehicleModalActions}>
-              <Pressable
+              <ActionPressable
                 style={styles.smallBtn}
                 onPress={() => setCopilotTargetMember(null)}
                 accessibilityRole="button"
               >
                 <Text style={styles.smallBtnText}>Cancelar</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[styles.confirmVehicleBtn, !selectedCopilotVehicleId && styles.disabled]}
                 disabled={!selectedCopilotVehicleId}
                 onPress={handleConfirmLinkCopilot}
                 accessibilityRole="button"
               >
                 <Text style={styles.closeQrText}>Confirmar</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         </View>
@@ -1079,7 +1079,7 @@ export function GroupLobbyScreen({
                   candidate.vehicle_id !== null &&
                   candidate.vehicle_id !== selfMember?.vehicle_id;
                 return (
-                  <Pressable
+                  <ActionPressable
                     key={candidate.id}
                     style={[
                       styles.vehicleOption,
@@ -1106,26 +1106,26 @@ export function GroupLobbyScreen({
                         Ya enlazado con otro piloto
                       </Text>
                     ) : null}
-                  </Pressable>
+                  </ActionPressable>
                 );
               })}
             </View>
             <View style={styles.vehicleModalActions}>
-              <Pressable
+              <ActionPressable
                 style={styles.smallBtn}
                 onPress={() => setShowAssignMyCopilotModal(false)}
                 accessibilityRole="button"
               >
                 <Text style={styles.smallBtnText}>Cancelar</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[styles.confirmVehicleBtn, !selectedMyCopilotMemberId && styles.disabled]}
                 disabled={!selectedMyCopilotMemberId}
                 onPress={handleConfirmAssignMyCopilot}
                 accessibilityRole="button"
               >
                 <Text style={styles.closeQrText}>Confirmar</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         </View>

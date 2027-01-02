@@ -1,13 +1,13 @@
 import { useState } from "react";
 import {
   Modal,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import type { GroupDTO } from "@packride/shared-types";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { GroupStoreState } from "../store/use-group-store.ts";
@@ -84,14 +84,14 @@ export function HomeGroupsScreen({
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.brand}>PackRide</Text>
-        <Pressable
+        <ActionPressable
           style={styles.settingsLink}
           onPress={onOpenSettings}
           accessibilityRole="button"
           accessibilityLabel="Perfil y configuración"
         >
           <Text style={styles.settingsLinkText}>Perfil</Text>
-        </Pressable>
+        </ActionPressable>
       </View>
 
       {isOffline ? (
@@ -108,9 +108,9 @@ export function HomeGroupsScreen({
             Tu sesión anónima anterior expiró, pero tus datos locales están intactos.
           </Text>
           {onDismissExpiredNotice ? (
-            <Pressable onPress={onDismissExpiredNotice} accessibilityRole="button">
+            <ActionPressable onPress={onDismissExpiredNotice} accessibilityRole="button">
               <Text style={styles.noticeAction}>Entendido</Text>
-            </Pressable>
+            </ActionPressable>
           ) : null}
         </View>
       ) : null}
@@ -118,14 +118,14 @@ export function HomeGroupsScreen({
       {lastError ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{lastError.message}</Text>
-          <Pressable onPress={clearError}>
+          <ActionPressable onPress={clearError}>
             <Text style={styles.errorDismiss}>Cerrar</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       ) : null}
 
       <View style={styles.actionsRow}>
-        <Pressable
+        <ActionPressable
           style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
           disabled={isCreatingGroup}
           onPress={() => setShowCreateModal(true)}
@@ -134,15 +134,15 @@ export function HomeGroupsScreen({
           <Text style={styles.primaryButtonText}>
             {isCreatingGroup ? "Creando..." : "Crear nuevo grupo"}
           </Text>
-        </Pressable>
+        </ActionPressable>
 
-        <Pressable
+        <ActionPressable
           style={styles.secondaryButton}
           onPress={onOpenScanner}
           accessibilityRole="button"
         >
           <Text style={styles.secondaryButtonText}>Escanear QR</Text>
-        </Pressable>
+        </ActionPressable>
       </View>
 
       <ScrollView contentContainerStyle={styles.listContent}>
@@ -152,14 +152,14 @@ export function HomeGroupsScreen({
             <Text style={styles.emptySubtitle}>
               Crea una nueva sala para organizar tu salida o únete escaneando un QR.
             </Text>
-            <Pressable
+            <ActionPressable
               style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
               disabled={isCreatingGroup}
               onPress={() => setShowCreateModal(true)}
               accessibilityRole="button"
             >
               <Text style={styles.primaryButtonText}>Crear nuevo grupo</Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         ) : (
           <>
@@ -167,7 +167,7 @@ export function HomeGroupsScreen({
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Grupos activos</Text>
                 {activeGroups.map((group) => (
-                  <Pressable
+                  <ActionPressable
                     key={group.id}
                     style={styles.groupCard}
                     onPress={() => onOpenLobby(group.id)}
@@ -187,7 +187,7 @@ export function HomeGroupsScreen({
                     {group.budget_note ? (
                       <Text style={styles.budgetNote}>{group.budget_note}</Text>
                     ) : null}
-                  </Pressable>
+                  </ActionPressable>
                 ))}
               </View>
             ) : null}
@@ -196,7 +196,7 @@ export function HomeGroupsScreen({
               <View style={styles.section}>
                 <Text style={styles.sectionTitle}>Historial</Text>
                 {archivedGroups.map((group) => (
-                  <Pressable
+                  <ActionPressable
                     key={group.id}
                     style={[styles.groupCard, styles.archivedCard]}
                     onPress={() => onOpenLobby(group.id)}
@@ -206,7 +206,7 @@ export function HomeGroupsScreen({
                       <Text style={styles.groupName}>{group.name}</Text>
                       <Text style={styles.statusPill}>{STATUS_LABEL[group.status]}</Text>
                     </View>
-                  </Pressable>
+                  </ActionPressable>
                 ))}
               </View>
             ) : null}
@@ -231,9 +231,9 @@ export function HomeGroupsScreen({
             {lastError ? (
               <View style={styles.errorBanner}>
                 <Text style={styles.errorText}>{lastError.message}</Text>
-                <Pressable onPress={clearError}>
+                <ActionPressable onPress={clearError}>
                   <Text style={styles.errorDismiss}>Cerrar</Text>
-                </Pressable>
+                </ActionPressable>
               </View>
             ) : null}
 
@@ -268,15 +268,15 @@ export function HomeGroupsScreen({
             <Text style={styles.charCount}>{budgetNote.length}/60</Text>
 
             <View style={styles.modalActions}>
-              <Pressable
+              <ActionPressable
                 style={styles.secondaryButton}
                 disabled={isCreatingGroup}
                 onPress={() => setShowCreateModal(false)}
                 accessibilityRole="button"
               >
                 <Text style={styles.secondaryButtonText}>Cancelar</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[
                   styles.primaryButton,
                   (isCreatingGroup || groupName.trim().length === 0) &&
@@ -289,7 +289,7 @@ export function HomeGroupsScreen({
                 <Text style={styles.primaryButtonText}>
                   {isCreatingGroup ? "Creando..." : "Crear sala"}
                 </Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         </View>
