@@ -62,6 +62,18 @@ import { createSupabaseGroupRouteService } from "./features/route-planning/servi
 import { downloadCorridorOffline } from "./features/route-planning/services/offline-corridor.ts";
 import { createSupabaseRouteProxyClient } from "./features/route-planning/services/route-proxy-client.ts";
 import { createRouteStore } from "./features/route-planning/store/use-route-store.ts";
+import { createStopConsensusClient } from "./features/stop-consensus/services/stop-consensus-client.ts";
+import {
+  createSupabaseStopConsensusRealtimeManager,
+  fetchPendingProposalWithVotes,
+} from "./features/stop-consensus/services/stop-consensus-realtime.ts";
+import {
+  buildStopProposalFromPoi,
+  buildStopProposalFromRoutePoint,
+  formatProposalErrorMessage,
+  generateIdempotencyKey,
+} from "./features/stop-consensus/services/stop-proposal-payload.ts";
+import { useStopConsensusStore } from "./features/stop-consensus/store/use-stop-consensus-store.ts";
 import {
   LocalRepository,
   type SqliteExecutor,
@@ -216,6 +228,17 @@ const poisProxyClient = createPoisProxyClient({
     set: (groupId, entry) => uiPrefs.setPoiCorridorCache(groupId, entry),
   },
 });
+const stopConsensusClient = createStopConsensusClient({
+  baseUrl: getSupabaseEnvConfig().url,
+  getAccessToken: async () => {
+    if (!isSupabaseConfigured()) {
+      return null;
+    }
+    const { data } = await getSupabaseClient().auth.getSession();
+    return data.session?.access_token ?? null;
+  },
+});
+const stopConsensusRealtimeManager = createSupabaseStopConsensusRealtimeManager();
 const reminderSpeaker = createReminderSpeaker({
   isEnabled: () => useVehicleStore.getState().preferences.tts_feedback,
 });
@@ -287,6 +310,42 @@ function removeWaypointAndRecalculate(waypointId: string): void {
     });
 }
 
+async function sendGroupStopProposal(
+  buildPayload: (groupId: string, routeId: string) => ReturnType<typeof buildStopProposalFromPoi>,
+  onProposed?: () => void,
+): Promise<void> {
+  const drivingGroupId = useDrivingStore.getState().activeGroupId;
+  const routeId = useRouteStore.getState().routeId;
+
+  if (!drivingGroupId || !routeId) {
+    Alert.alert(
+      "No se pudo proponer la parada",
+      "No hay una ruta activa sincronizada para enviar la propuesta al grupo.",
+    );
+    return;
+  }
+
+  const payload = buildPayload(drivingGroupId, routeId);
+  const idempotencyKey = generateIdempotencyKey();
+  const created = await useStopConsensusStore
+    .getState()
+    .proposeStop(stopConsensusClient, payload, idempotencyKey);
+
+  if (!created) {
+    const err = useStopConsensusStore.getState().lastError;
+    Alert.alert(
+      "No se pudo proponer la parada",
+      formatProposalErrorMessage(
+        err?.code ?? "UNKNOWN_ERROR",
+        err?.message ?? "No se pudo enviar la propuesta al grupo.",
+      ),
+    );
+    return;
+  }
+
+  onProposed?.();
+}
+
 function submitPoiStopProposal(poi: PoiDTO): void {
   const groupState = useGroupStore.getState();
   const drivingGroupId = useDrivingStore.getState().activeGroupId;
@@ -333,12 +392,46 @@ function submitPoiStopProposal(poi: PoiDTO): void {
       {
         text: "Proponer",
         onPress: () => {
-          if (!self?.is_copilot) {
-            usePoisStore.getState().setAcceptedStopPoi(poi);
-          }
-          Alert.alert(
-            "Parada propuesta",
-            `Se ha enviado la propuesta de parada en ${poi.name} al grupo.`,
+          void sendGroupStopProposal(
+            (groupId, routeId) =>
+              buildStopProposalFromPoi({
+                groupId,
+                routeId,
+                poi,
+                polyline: latestDecodedRoutePolyline,
+                cumulativeDistances: latestCumulativeRouteDistances,
+                fallbackExitSM: useDrivingStore.getState().ownProgressSM,
+              }),
+            () => {
+              if (!self?.is_copilot) {
+                usePoisStore.getState().setAcceptedStopPoi(poi);
+              }
+            },
+          );
+        },
+      },
+    ],
+  );
+}
+
+function submitRoutePointStopProposal(point: RoutePoint): void {
+  Alert.alert(
+    "Proponer parada",
+    `¿Quieres proponer ${point.label} como parada al grupo?`,
+    [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Proponer",
+        onPress: () => {
+          void sendGroupStopProposal((groupId, routeId) =>
+            buildStopProposalFromRoutePoint({
+              groupId,
+              routeId,
+              point,
+              polyline: latestDecodedRoutePolyline,
+              cumulativeDistances: latestCumulativeRouteDistances,
+              fallbackExitSM: useDrivingStore.getState().ownProgressSM,
+            }),
           );
         },
       },
@@ -544,10 +637,12 @@ function DrivingLifecycleHost({
   activeDrivingGroupId,
   currentUserId,
   isOnline,
+  onTripEndedRemotely,
 }: {
   activeDrivingGroupId: string;
   currentUserId: string | null;
   isOnline: boolean;
+  onTripEndedRemotely: (groupId: string) => void;
 }) {
   const fetchedPoiCellsRef = useRef<Map<string, number>>(new Map());
   const failedPoiCellsRef = useRef<Map<string, number>>(new Map());
@@ -661,8 +756,53 @@ function DrivingLifecycleHost({
       routeStore.setContext(activeDrivingGroupId, currentUserId);
       void routeStore.loadActiveRoute(activeDrivingGroupId);
     }
-    return routeStore.subscribeToGroupRoute(activeDrivingGroupId);
-  }, [activeDrivingGroupId, currentUserId]);
+    return routeStore.subscribeToGroupRoute(activeDrivingGroupId, {
+      onRouteCompleted: () => {
+        onTripEndedRemotely(activeDrivingGroupId);
+      },
+      onActiveRouteCleared: () => {
+        onTripEndedRemotely(activeDrivingGroupId);
+      },
+    });
+  }, [activeDrivingGroupId, currentUserId, onTripEndedRemotely]);
+
+  // Subscribe to stop consensus proposals & votes via Supabase Realtime (FEAT-008).
+  useEffect(() => {
+    if (!isSupabaseConfigured()) {
+      return;
+    }
+    let cancelled = false;
+    const subscription = stopConsensusRealtimeManager.subscribe(
+      activeDrivingGroupId,
+      {
+        onProposalChange: (proposal) => {
+          useStopConsensusStore.getState().applyProposalEvent(proposal);
+        },
+        onVoteChange: (vote) => {
+          useStopConsensusStore.getState().applyVoteEvent(vote);
+        },
+        onSubscribed: () => {
+          void fetchPendingProposalWithVotes(activeDrivingGroupId).then(
+            (snapshot) => {
+              if (cancelled || !snapshot) {
+                return;
+              }
+              const store = useStopConsensusStore.getState();
+              store.applyProposalEvent(snapshot.proposal);
+              for (const vote of snapshot.votes) {
+                store.applyVoteEvent(vote);
+              }
+            },
+          );
+        },
+      },
+    );
+    return () => {
+      cancelled = true;
+      subscription.unsubscribe();
+      useStopConsensusStore.getState().reset();
+    };
+  }, [activeDrivingGroupId]);
 
   // Persistent lifecycle: GPS & Broadcast telemetry stay alive when navigating back to Lobby (FR-015).
   useEffect(() => {
@@ -1385,7 +1525,6 @@ function MapRouteContainer({
   isOnline,
   notifiedTripGroupIdsRef,
   setTripNotice,
-  showTripNoticeOnce,
   dismissTripNotice,
   onBack,
   onEnterDriving,
@@ -1399,7 +1538,6 @@ function MapRouteContainer({
   setTripNotice: React.Dispatch<
     React.SetStateAction<{ groupId: string; message: string } | null>
   >;
-  showTripNoticeOnce: (groupId: string, leaderId: string | null) => void;
   dismissTripNotice: () => void;
   onBack: () => void;
   onEnterDriving: (groupId: string, routeId?: string | null) => void;
@@ -1408,14 +1546,38 @@ function MapRouteContainer({
     (s) => s.groups.find((g) => g.id === groupId)?.leader_id ?? null,
   );
   const activeRouteId = useRouteStore((s) => s.routeId);
+  const activeRouteGroupId = useRouteStore((s) => s.groupId);
+  const activeRouteStatus = useRouteStore((s) => s.status);
+  const isRouteEnding = useRouteStore((s) => s.isEnding);
   const isLeader = Boolean(
     activeMapGroupLeaderId &&
       currentUserId &&
       activeMapGroupLeaderId === currentUserId,
   );
 
-  // Notify non-leader members once when the leader starts the trip while viewing the planning map.
-  // NEVER auto-open the driving map; users stay on their current screen until they choose to enter.
+  // Automatically enter driving mode for non-leader members already viewing the map
+  // when the synced group route transitions to `driving`.
+  useEffect(() => {
+    if (
+      !isLeader &&
+      activeRouteGroupId === groupId &&
+      activeRouteStatus === "driving" &&
+      !isRouteEnding
+    ) {
+      onEnterDriving(groupId, activeRouteId);
+    }
+  }, [
+    isLeader,
+    activeRouteGroupId,
+    groupId,
+    activeRouteStatus,
+    activeRouteId,
+    isRouteEnding,
+    onEnterDriving,
+  ]);
+
+  // Keep group state & active route synchronized while viewing the planning map.
+  // If the leader starts the trip, non-leader members already on the map enter driving mode automatically.
   useEffect(() => {
     if (!isSessionReady || !isSupabaseConfigured()) {
       return;
@@ -1433,7 +1595,12 @@ function MapRouteContainer({
               const routeStore = useRouteStore.getState();
               routeStore.setContext(groupId, currentUserId);
               void routeStore.loadActiveRoute(groupId);
-              showTripNoticeOnce(groupId, updatedGroup.leader_id);
+              if (!isLeader) {
+                onEnterDriving(
+                  groupId,
+                  routeStore.groupId === groupId ? routeStore.routeId : null,
+                );
+              }
             } else {
               notifiedTripGroupIdsRef.current.delete(groupId);
               setTripNotice((prev) =>
@@ -1455,7 +1622,8 @@ function MapRouteContainer({
     isSessionReady,
     isOnline,
     currentUserId,
-    showTripNoticeOnce,
+    isLeader,
+    onEnterDriving,
     notifiedTripGroupIdsRef,
     setTripNotice,
   ]);
@@ -1554,6 +1722,55 @@ function DrivingRouteContainer({
     submitPoiStopProposal(poi);
   }, []);
 
+  const handleDrivingProposeRoutePoint = useCallback((point: RoutePoint) => {
+    submitRoutePointStopProposal(point);
+  }, []);
+
+  const activeProposal = useStopConsensusStore((s) => s.activeProposal);
+  const proposalVotesByMember = useStopConsensusStore((s) => s.votesByMember);
+  const proposalTally = useStopConsensusStore((s) => s.tally);
+  const proposalIsSubmitting = useStopConsensusStore((s) => s.isSubmitting);
+  const proposalProposerName = useMemo(() => {
+    if (!activeProposal) {
+      return null;
+    }
+    const member = drivingMembers.find(
+      (m) => m.id === activeProposal.proposed_by_member_id,
+    );
+    return member?.display_name ?? null;
+  }, [activeProposal, drivingMembers]);
+
+  const handleVoteProposal = useCallback(
+    (proposalId: string, vote: "yes" | "no") => {
+      void useStopConsensusStore
+        .getState()
+        .castVote(stopConsensusClient, proposalId, vote)
+        .then((ok) => {
+          if (!ok) {
+            const err = useStopConsensusStore.getState().lastError;
+            Alert.alert(
+              "No se pudo registrar el voto",
+              formatProposalErrorMessage(
+                err?.code ?? "UNKNOWN_ERROR",
+                err?.message ?? "No se pudo enviar tu voto.",
+              ),
+            );
+          }
+        });
+    },
+    [],
+  );
+
+  const handleExpireProposal = useCallback((proposalId: string) => {
+    void useStopConsensusStore
+      .getState()
+      .resolveExpiredProposal(stopConsensusClient, proposalId);
+  }, []);
+
+  const handleDismissProposal = useCallback(() => {
+    useStopConsensusStore.getState().reset();
+  }, []);
+
   const handleDrivingToggleExclusion = useCallback(
     (
       key: Parameters<
@@ -1639,10 +1856,21 @@ function DrivingRouteContainer({
         isCalculatingRoute={activeRouteIsCalculating}
         onToggleExclusion={handleDrivingToggleExclusion}
         onChangeDestination={handleDrivingChangeDestination}
-        onAddWaypoint={addWaypointAndRecalculate}
+        onAddWaypoint={
+          isSoloRider ? addWaypointAndRecalculate : handleDrivingProposeRoutePoint
+        }
         onRemoveWaypoint={
           isLeader || isSoloRider ? removeWaypointAndRecalculate : undefined
         }
+        activeProposal={activeProposal}
+        proposalProposerName={proposalProposerName}
+        proposalVotesByMember={proposalVotesByMember}
+        proposalTally={proposalTally}
+        proposalIsSubmitting={proposalIsSubmitting}
+        currentMemberId={selfMember?.id ?? null}
+        onVoteProposal={handleVoteProposal}
+        onExpireProposal={handleExpireProposal}
+        onDismissProposal={handleDismissProposal}
         onBackToLobby={onBackToLobby}
         onEndTrip={onEndTrip}
       />
@@ -1958,6 +2186,31 @@ export default function App() {
         : prev,
     );
   }, []);
+  const handleRemoteTripEnded = useCallback(
+    (groupId: string) => {
+      notifiedTripGroupIdsRef.current.delete(groupId);
+      dismissTripNotice();
+      useDrivingStore.getState().endTrip();
+      usePoisStore.getState().resetReminder();
+      void useGroupStore.getState().loadGroups(isOnline, { force: true });
+      setScreen((prev) => {
+        if (prev.name !== "driving" || prev.groupId !== groupId) {
+          return prev;
+        }
+        const groupState = useGroupStore.getState();
+        const member = (
+          groupState.membersByGroupId[groupId] ?? groupState.lobbyMembers
+        ).find((m) => m.user_id === currentUserId);
+        return {
+          name: "map",
+          groupId,
+          userMarkerColor: member?.marker_color ?? null,
+        };
+      });
+    },
+    [dismissTripNotice, currentUserId, isOnline],
+  );
+
   const handleDrivingEndTrip = useCallback(() => {
     setScreen((prev) => {
       if (prev.name !== "driving") {
@@ -2058,7 +2311,6 @@ export default function App() {
         isOnline={isOnline}
         notifiedTripGroupIdsRef={notifiedTripGroupIdsRef}
         setTripNotice={setTripNotice}
-        showTripNoticeOnce={showTripNoticeOnce}
         dismissTripNotice={dismissTripNotice}
         onBack={() => handleOpenLobby(screen.groupId)}
         onEnterDriving={enterDrivingMode}
@@ -2082,6 +2334,7 @@ export default function App() {
           activeDrivingGroupId={activeDrivingGroupId}
           currentUserId={currentUserId}
           isOnline={isOnline}
+          onTripEndedRemotely={handleRemoteTripEnded}
         />
       ) : null}
 

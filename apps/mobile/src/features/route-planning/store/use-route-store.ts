@@ -47,7 +47,13 @@ export interface RouteStoreState {
   setContext(groupId: string, currentUserId: string | null): void;
   applySyncedRoute(route: GroupRouteDTO): void;
   loadActiveRoute(groupId: string): Promise<void>;
-  subscribeToGroupRoute(groupId: string): () => void;
+  subscribeToGroupRoute(
+    groupId: string,
+    callbacks?: {
+      onRouteCompleted?: (route: GroupRouteDTO) => void;
+      onActiveRouteCleared?: () => void;
+    },
+  ): () => void;
   setOrigin(point: RoutePoint): void;
   setDestination(point: RoutePoint): void;
   addWaypoint(point: RoutePoint): void;
@@ -120,6 +126,19 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
     },
 
     applySyncedRoute(route) {
+      if (route.status === "completed") {
+        const current = get();
+        if (current.routeId && current.routeId !== route.id) {
+          return;
+        }
+        set({
+          ...createInitialData(),
+          groupId: route.group_id,
+          currentUserId: current.currentUserId,
+        });
+        return;
+      }
+
       set({
         groupId: route.group_id,
         routeId: route.id,
@@ -149,6 +168,12 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
         }
         if (route) {
           get().applySyncedRoute(route);
+        } else if (get().groupId === groupId && get().routeId !== null) {
+          set({
+            ...createInitialData(),
+            groupId,
+            currentUserId: get().currentUserId,
+          });
         }
       } catch (err) {
         if (get().isEnding) {
@@ -167,17 +192,37 @@ export function createRouteStore(deps: CreateRouteStoreDeps) {
       }
     },
 
-    subscribeToGroupRoute(groupId) {
+    subscribeToGroupRoute(groupId, callbacks) {
       if (!deps.realtimeManager) {
         return () => undefined;
       }
       const sub = deps.realtimeManager.subscribe(
         groupId,
         (route) => {
+          if (route.status === "completed") {
+            const currentRouteId = get().routeId;
+            get().applySyncedRoute(route);
+            if (!currentRouteId || currentRouteId === route.id) {
+              callbacks?.onRouteCompleted?.(route);
+            }
+            return;
+          }
           get().applySyncedRoute(route);
         },
         () => {
-          void get().loadActiveRoute(groupId);
+          const hadRouteId = get().groupId === groupId && get().routeId !== null;
+          void get()
+            .loadActiveRoute(groupId)
+            .then(() => {
+              if (
+                hadRouteId &&
+                get().groupId === groupId &&
+                get().routeId === null &&
+                !get().isEnding
+              ) {
+                callbacks?.onActiveRouteCleared?.();
+              }
+            });
         },
       );
       return () => sub.unsubscribe();

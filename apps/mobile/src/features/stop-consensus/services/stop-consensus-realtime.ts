@@ -4,11 +4,13 @@ import {
   type StopProposalDTO,
   type StopVoteDTO,
 } from "@packride/shared-types";
+import { safeLogger } from "../../../shared/safe-logger.ts";
 import { getSupabaseClient } from "../../auth/services/supabase-client.ts";
 
 export interface StopConsensusRealtimeCallbacks {
   onProposalChange(proposal: StopProposalDTO): void;
   onVoteChange(vote: StopVoteDTO): void;
+  onSubscribed?(): void;
 }
 
 export interface StopConsensusRealtimeSubscription {
@@ -20,6 +22,59 @@ export interface StopConsensusRealtimeManager {
     groupId: string,
     callbacks: StopConsensusRealtimeCallbacks,
   ): StopConsensusRealtimeSubscription;
+}
+
+export interface PendingProposalSnapshot {
+  proposal: StopProposalDTO;
+  votes: StopVoteDTO[];
+}
+
+/**
+ * Fetches the currently pending proposal (if any) and its votes for a group.
+ * Used as a catch-up hydration on Realtime `SUBSCRIBED` so neither the leader
+ * nor any rider misses a proposal sent right before or during a reconnect.
+ */
+export async function fetchPendingProposalWithVotes(
+  groupId: string,
+): Promise<PendingProposalSnapshot | null> {
+  const client = getSupabaseClient();
+  const { data: proposalRow, error: proposalError } = await client
+    .from("stop_proposals")
+    .select("*")
+    .eq("group_id", groupId)
+    .eq("status", "pending")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (proposalError || !proposalRow) {
+    return null;
+  }
+
+  const parsedProposal = StopProposalDTOSchema.safeParse(proposalRow);
+  if (!parsedProposal.success) {
+    safeLogger.warn("stop_consensus_fetch_invalid_proposal", {
+      group_id: groupId,
+    });
+    return null;
+  }
+
+  const { data: voteRows } = await client
+    .from("stop_votes")
+    .select("*")
+    .eq("proposal_id", parsedProposal.data.id);
+
+  const votes: StopVoteDTO[] = [];
+  if (Array.isArray(voteRows)) {
+    for (const row of voteRows) {
+      const parsedVote = StopVoteDTOSchema.safeParse(row);
+      if (parsedVote.success) {
+        votes.push(parsedVote.data);
+      }
+    }
+  }
+
+  return { proposal: parsedProposal.data, votes };
 }
 
 /**
@@ -47,6 +102,11 @@ export function createSupabaseStopConsensusRealtimeManager(): StopConsensusRealt
             const parsed = StopProposalDTOSchema.safeParse(payload.new);
             if (parsed.success) {
               callbacks.onProposalChange(parsed.data);
+            } else {
+              safeLogger.warn("stop_consensus_realtime_invalid_proposal", {
+                group_id: groupId,
+                event: "INSERT",
+              });
             }
           },
         )
@@ -62,6 +122,11 @@ export function createSupabaseStopConsensusRealtimeManager(): StopConsensusRealt
             const parsed = StopProposalDTOSchema.safeParse(payload.new);
             if (parsed.success) {
               callbacks.onProposalChange(parsed.data);
+            } else {
+              safeLogger.warn("stop_consensus_realtime_invalid_proposal", {
+                group_id: groupId,
+                event: "UPDATE",
+              });
             }
           },
         )
@@ -77,6 +142,11 @@ export function createSupabaseStopConsensusRealtimeManager(): StopConsensusRealt
             const parsed = StopVoteDTOSchema.safeParse(payload.new);
             if (parsed.success) {
               callbacks.onVoteChange(parsed.data);
+            } else {
+              safeLogger.warn("stop_consensus_realtime_invalid_vote", {
+                group_id: groupId,
+                event: "INSERT",
+              });
             }
           },
         )
@@ -92,10 +162,19 @@ export function createSupabaseStopConsensusRealtimeManager(): StopConsensusRealt
             const parsed = StopVoteDTOSchema.safeParse(payload.new);
             if (parsed.success) {
               callbacks.onVoteChange(parsed.data);
+            } else {
+              safeLogger.warn("stop_consensus_realtime_invalid_vote", {
+                group_id: groupId,
+                event: "UPDATE",
+              });
             }
           },
         )
-        .subscribe();
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED") {
+            callbacks.onSubscribed?.();
+          }
+        });
 
       return {
         unsubscribe() {

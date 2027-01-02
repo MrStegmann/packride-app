@@ -19,7 +19,11 @@ import {
   type RouteOptions,
   type RoutePoint,
   type RouteWaypointDTO,
+  type StopProposalDTO,
+  type StopVoteDTO,
   type VehicleProfileDTO,
+  type VoteTallyDTO,
+  type VoteValue,
 } from "@packride/shared-types";
 import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.tsx";
@@ -54,6 +58,7 @@ import {
 } from "../../pois/components/PoiMapLayer.tsx";
 import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
 import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
+import { StopProposalCard } from "../../stop-consensus/components/StopProposalCard.tsx";
 import {
   dispatchOfflineVoiceUtterance,
   type OfflineVoiceInputAdapter,
@@ -95,6 +100,15 @@ export interface DrivingScreenProps {
   tankCapacityL?: number | null;
   currentFuelPct?: number | null;
   activeVehicle?: VehicleProfileDTO | null;
+  activeProposal?: StopProposalDTO | null;
+  proposalProposerName?: string | null;
+  proposalVotesByMember?: Record<string, StopVoteDTO>;
+  proposalTally?: VoteTallyDTO | null;
+  proposalIsSubmitting?: boolean;
+  currentMemberId?: string | null;
+  onVoteProposal?: (proposalId: string, vote: VoteValue) => void;
+  onExpireProposal?: (proposalId: string) => void;
+  onDismissProposal?: () => void;
 }
 
 const EMPTY_GEOJSON: TelemetryFeatureCollection = {
@@ -104,6 +118,7 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 
 const EMPTY_POIS: PoiDTO[] = [];
 const EMPTY_POI_CATEGORIES: PoiCategory[] = [];
+const EMPTY_PROPOSAL_VOTES: Record<string, StopVoteDTO> = {};
 const EMPTY_ROUTE_METRICS: Record<
   string,
   { distance_m: number | null; duration_sec: number | null }
@@ -280,6 +295,15 @@ export function DrivingScreen({
   tankCapacityL = null,
   currentFuelPct = null,
   activeVehicle = null,
+  activeProposal = null,
+  proposalProposerName = null,
+  proposalVotesByMember = EMPTY_PROPOSAL_VOTES,
+  proposalTally = null,
+  proposalIsSubmitting = false,
+  currentMemberId = null,
+  onVoteProposal,
+  onExpireProposal,
+  onDismissProposal,
 }: DrivingScreenProps) {
   const hasPoisStore = Boolean(poisStoreHook);
   const pois = poisStoreHook ? poisStoreHook((s) => s.pois) : EMPTY_POIS;
@@ -1631,6 +1655,21 @@ export function DrivingScreen({
         style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
         pointerEvents="box-none"
       >
+        {activeProposal && onVoteProposal && onExpireProposal ? (
+          <StopProposalCard
+            proposal={activeProposal}
+            proposerName={proposalProposerName}
+            votesByMember={proposalVotesByMember}
+            tally={proposalTally}
+            isSubmitting={proposalIsSubmitting}
+            isCopilot={isCopilot}
+            currentMemberId={currentMemberId}
+            onVote={onVoteProposal}
+            onExpire={onExpireProposal}
+            onDismiss={onDismissProposal}
+          />
+        ) : null}
+
         {hasPoisStore && nearestStopsResult && reminder && poisStoreHook && !isCopilot ? (
           <ReminderBanner
             reminder={reminder}

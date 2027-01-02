@@ -452,4 +452,108 @@ describe("useRouteStore", () => {
     expect(store.getState().polyline).toBe("encoded_poly6");
     expect(store.getState().isRerouting).toBe(false);
   });
+
+  it("resets active route when applySyncedRoute receives status completed", () => {
+    const store = createRouteStore(makeDeps());
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "completed" }));
+
+    const state = store.getState();
+    expect(state.routeId).toBeNull();
+    expect(state.status).toBe("planning");
+    expect(state.origin).toBeNull();
+    expect(state.destination).toBeNull();
+    expect(state.waypoints).toEqual([]);
+    expect(state.polyline).toBeNull();
+    expect(state.distanceM).toBeNull();
+    expect(state.etaSec).toBeNull();
+    expect(state.groupId).toBe(GROUP_ID);
+    expect(state.currentUserId).toBe(USER_ID);
+  });
+
+  it("ignores stale completed event for a different routeId", () => {
+    const store = createRouteStore(makeDeps());
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ id: ROUTE_ID, status: "driving" }));
+
+    store.getState().applySyncedRoute(
+      makeSavedRoute({
+        id: "99999999-9999-4999-8999-999999999999",
+        status: "completed",
+      }),
+    );
+
+    expect(store.getState().routeId).toBe(ROUTE_ID);
+    expect(store.getState().status).toBe("driving");
+    expect(store.getState().polyline).toBe("encoded_poly6");
+  });
+
+  it("clears persisted active route when loadActiveRoute returns null, but preserves unsaved local draft", async () => {
+    const deps = makeDeps();
+    vi.mocked(deps.routeService.getActiveRoute).mockResolvedValue(null);
+
+    const store = createRouteStore(deps);
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    await store.getState().loadActiveRoute(GROUP_ID);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().polyline).toBeNull();
+    expect(store.getState().status).toBe("planning");
+
+    // Unsaved local draft (routeId === null) must not be wiped.
+    store.getState().setOrigin({ lat: 36.5417, lng: -4.6247, label: "Fuengirola" });
+    store.getState().setDestination({ lat: 36.7213, lng: -4.4214, label: "Málaga" });
+    await store.getState().loadActiveRoute(GROUP_ID);
+    expect(store.getState().origin?.label).toBe("Fuengirola");
+    expect(store.getState().destination?.label).toBe("Málaga");
+  });
+
+  it("notifies onRouteCompleted and onActiveRouteCleared from subscribeToGroupRoute", async () => {
+    const deps = makeDeps();
+    let emitRoute!: (route: GroupRouteDTO) => void;
+    let emitRefresh!: () => void;
+    const unsubscribe = vi.fn();
+
+    const store = createRouteStore({
+      ...deps,
+      realtimeManager: {
+        subscribe(_groupId, onRouteChange, onNeedsRefresh) {
+          emitRoute = onRouteChange;
+          emitRefresh = onNeedsRefresh!;
+          return { unsubscribe };
+        },
+      },
+    });
+
+    const onRouteCompleted = vi.fn();
+    const onActiveRouteCleared = vi.fn();
+    store.getState().setContext(GROUP_ID, USER_ID);
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+
+    const unsub = store.getState().subscribeToGroupRoute(GROUP_ID, {
+      onRouteCompleted,
+      onActiveRouteCleared,
+    });
+
+    emitRoute(makeSavedRoute({ status: "completed" }));
+    expect(onRouteCompleted).toHaveBeenCalledTimes(1);
+    expect(store.getState().routeId).toBeNull();
+    expect(store.getState().polyline).toBeNull();
+
+    // Now simulate reconnect refresh returning null when a route was previously active.
+    store.getState().applySyncedRoute(makeSavedRoute({ status: "driving" }));
+    vi.mocked(deps.routeService.getActiveRoute).mockResolvedValueOnce(null);
+    emitRefresh();
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onActiveRouteCleared).toHaveBeenCalledTimes(1);
+    expect(store.getState().routeId).toBeNull();
+    unsub();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  });
 });
