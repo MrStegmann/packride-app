@@ -31,7 +31,7 @@ const restPoi: PoiDTO = {
 };
 
 describe("refuel-detector", () => {
-  it("triggers stop_completed and refuel_prompt after 15 s dwell within 25 m at < 10 km/h for an accepted fuel stop", () => {
+  it("triggers stop_completed and refuel_prompt after 15 s dwell within 100 m at < 10 km/h for an accepted fuel stop", () => {
     const state = createInitialDwellDetectorState();
     const s1 = evaluateDwellSample(state, {
       lat: 40.4168,
@@ -59,9 +59,10 @@ describe("refuel-detector", () => {
     expect(s2.station?.id).toBe(fuelPoi.id);
   });
 
-  it("never emits refuel_prompt for a fuel station not added as the accepted stop", () => {
+  it("emits refuel_prompt when dwelling <= 100 m near any known fuel station even if acceptedStopPoi is non-fuel", () => {
+    // ~55 m north of 40.4168 (within 100 m radius)
     const s1 = evaluateDwellSample(createInitialDwellDetectorState(), {
-      lat: 40.4168,
+      lat: 40.4173,
       lng: -3.7038,
       speedKmh: 0,
       nowMs: 1_000,
@@ -70,7 +71,7 @@ describe("refuel-detector", () => {
       isCopilot: false,
     });
     const s2 = evaluateDwellSample(s1.state, {
-      lat: 40.4168,
+      lat: 40.4173,
       lng: -3.7038,
       speedKmh: 0,
       nowMs: 20_000,
@@ -79,14 +80,14 @@ describe("refuel-detector", () => {
       isCopilot: false,
     });
     expect(s2.emitStopCompleted).toBe(true);
-    expect(s2.emitRefuelPrompt).toBe(false);
-    expect(s2.station).toBeNull();
+    expect(s2.emitRefuelPrompt).toBe(true);
+    expect(s2.station?.id).toBe(fuelPoi.id);
   });
 
-  it("does not emit refuel_prompt when more than 25 m away from the accepted fuel stop", () => {
-    // ~55 m north of 40.4168
+  it("does not emit refuel_prompt when more than 100 m away from any fuel stop", () => {
+    // ~133 m north of 40.4168 (> 100 m radius)
     const s1 = evaluateDwellSample(createInitialDwellDetectorState(), {
-      lat: 40.4173,
+      lat: 40.418,
       lng: -3.7038,
       speedKmh: 0,
       nowMs: 1_000,
@@ -95,7 +96,7 @@ describe("refuel-detector", () => {
       isCopilot: false,
     });
     const s2 = evaluateDwellSample(s1.state, {
-      lat: 40.4173,
+      lat: 40.418,
       lng: -3.7038,
       speedKmh: 0,
       nowMs: 20_000,

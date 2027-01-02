@@ -13,7 +13,6 @@ export interface ReminderBannerProps {
   onNo: () => void;
   onSnooze: () => void;
   onDismissNotice?: () => void;
-  onVoiceCommand?: (utterance: string) => void;
   noCandidateNotice?: boolean;
   isSolo?: boolean;
 }

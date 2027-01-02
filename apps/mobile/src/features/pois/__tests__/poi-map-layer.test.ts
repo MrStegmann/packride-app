@@ -95,6 +95,13 @@ describe("partitionPoisForMap", () => {
 });
 
 describe("POI_LAYER_VISUAL_STYLE hierarchy", () => {
+  it("matches FR-003 scale/opacity spec values for fuel vs other categories", () => {
+    expect(POI_LAYER_VISUAL_STYLE.fuelScale).toBe(1.25);
+    expect(POI_LAYER_VISUAL_STYLE.fuelOpacity).toBe(1.0);
+    expect(POI_LAYER_VISUAL_STYLE.otherScale).toBe(0.85);
+    expect(POI_LAYER_VISUAL_STYLE.otherOpacity).toBe(0.65);
+  });
+
   it("makes highlighted fuel stops more prominent than default and reduced fuel markers", () => {
     const defaultFuelRadius =
       POI_LAYER_VISUAL_STYLE.fuelRadius * POI_LAYER_VISUAL_STYLE.fuelScale;
@@ -106,11 +113,14 @@ describe("POI_LAYER_VISUAL_STYLE hierarchy", () => {
     expect(defaultFuelRadius).toBeGreaterThan(reducedFuelRadius);
 
     expect(POI_LAYER_VISUAL_STYLE.fuelStopOpacity).toBe(1);
-    expect(POI_LAYER_VISUAL_STYLE.fuelStopOpacity).toBeGreaterThan(
+    expect(POI_LAYER_VISUAL_STYLE.fuelStopOpacity).toBeGreaterThanOrEqual(
       POI_LAYER_VISUAL_STYLE.fuelOpacity,
     );
     expect(POI_LAYER_VISUAL_STYLE.fuelOpacity).toBeGreaterThan(
       POI_LAYER_VISUAL_STYLE.fuelReducedOpacity,
+    );
+    expect(POI_LAYER_VISUAL_STYLE.fuelOpacity).toBeGreaterThan(
+      POI_LAYER_VISUAL_STYLE.otherOpacity,
     );
 
     expect(POI_LAYER_VISUAL_STYLE.fuelStopHaloRadius).toBeGreaterThan(

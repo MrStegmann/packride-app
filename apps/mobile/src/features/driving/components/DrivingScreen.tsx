@@ -54,6 +54,10 @@ import {
 } from "../../pois/components/PoiMapLayer.tsx";
 import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
 import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
+import {
+  dispatchOfflineVoiceUtterance,
+  type OfflineVoiceInputAdapter,
+} from "../../pois/services/offline-voice-adapter.ts";
 import { NearestStopsWidget } from "../../pois/components/NearestStopsWidget.tsx";
 import type { PoisStoreState } from "../../pois/store/use-pois-store.ts";
 import type { StoreApi, UseBoundStore } from "zustand";
@@ -81,6 +85,7 @@ export interface DrivingScreenProps {
   onAddWaypoint?: (point: RoutePoint) => void;
   onRemoveWaypoint?: (waypointId: string) => void;
   usePoisStore?: UseBoundStore<StoreApi<PoisStoreState>>;
+  voiceInputAdapter?: OfflineVoiceInputAdapter;
   isCopilot?: boolean;
   isSoloRider?: boolean;
   onProposePoiStop?: (poi: PoiDTO) => void | Promise<void>;
@@ -265,6 +270,7 @@ export function DrivingScreen({
   onAddWaypoint,
   onRemoveWaypoint,
   usePoisStore: poisStoreHook,
+  voiceInputAdapter,
   isCopilot = false,
   isSoloRider = false,
   onProposePoiStop,
@@ -467,6 +473,34 @@ export function DrivingScreen({
 
   const effectiveCurrentDistanceKm =
     currentDistanceKm !== undefined ? currentDistanceKm : ownProgressSM / 1000;
+
+  useEffect(() => {
+    if (!voiceInputAdapter || !poisStoreHook) {
+      return;
+    }
+    return voiceInputAdapter.subscribe((utterance) => {
+      const store = poisStoreHook.getState();
+      void dispatchOfflineVoiceUtterance({
+        utterance,
+        reminderStatus: store.reminder.status,
+        onReminderVoice: (text) =>
+          store.handleReminderVoice(
+            text,
+            effectiveCurrentDistanceKm,
+            stopFrequencyKm,
+            effectiveRemainingRangeKm,
+          ),
+        onNearestStopVoice: (text) =>
+          store.handleNearestStopVoice(text, effectiveRemainingRangeKm),
+      });
+    });
+  }, [
+    effectiveCurrentDistanceKm,
+    effectiveRemainingRangeKm,
+    poisStoreHook,
+    stopFrequencyKm,
+    voiceInputAdapter,
+  ]);
   const effectiveCurrentFuelPct = useMemo(() => {
     if (currentFuelPct !== null) {
       return currentFuelPct;
@@ -1190,8 +1224,8 @@ export function DrivingScreen({
   const isPlanningFallback = gpsPermissionStatus === "denied";
   const isCentered = !isPlanningFallback && cameraMode === "follow";
   const canShowRouteOptions = Boolean(isLeader && routeOptions && onToggleExclusion);
-  const canShowTop3Filters = Boolean(hasPoisStore && nearestStopsResult);
-  const canShowOptionsModal = canShowRouteOptions || canShowTop3Filters;
+  const canShowNearestStopFilters = Boolean(hasPoisStore && nearestStopsResult);
+  const canShowOptionsModal = canShowRouteOptions || canShowNearestStopFilters;
   const activeRouteExclusionsCount = routeOptions
     ? Number(routeOptions.avoid_tolls) + Number(routeOptions.avoid_highways)
     : 0;
@@ -1239,7 +1273,7 @@ export function DrivingScreen({
             </View>
           ))
         : null}
-      {canShowTop3Filters && poisStoreHook ? (
+      {canShowNearestStopFilters && poisStoreHook ? (
         <>
           {canShowRouteOptions ? (
             <>
@@ -1620,15 +1654,6 @@ export function DrivingScreen({
               poisStoreHook
                 .getState()
                 .handleReminderSnooze(effectiveCurrentDistanceKm);
-            }}
-            onVoiceCommand={(utterance) => {
-              void poisStoreHook
-                .getState()
-                .handleReminderVoice(
-                  utterance,
-                  effectiveCurrentDistanceKm,
-                  stopFrequencyKm,
-                );
             }}
           />
         ) : null}

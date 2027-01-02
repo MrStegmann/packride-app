@@ -2,7 +2,7 @@ import { haversineDistanceMeters } from "@packride/geo-core";
 import type { PoiDTO } from "@packride/shared-types";
 
 export const REFUEL_DWELL_DEFAULTS = {
-  radiusM: 25,
+  radiusM: 100,
   maxSpeedKmh: 10,
   minDwellMs: 15_000,
 } as const;
@@ -43,9 +43,10 @@ export interface DwellDetectionResult {
 }
 
 /**
- * Monitors dwell (`<= 25 m`, `< 10 km/h`, `>= 15 s` continuous) after an accepted stop:
+ * Monitors dwell (`<= 100 m`, `< 10 km/h`, `>= 15 s` continuous) after an accepted stop:
  * - Emits `stop_completed` for any accepted stop POI (resets reminder snoozes).
- * - Emits `refuel_prompt` ONLY when the accepted stop itself is a `fuel` POI (disabled for copilots).
+ * - Emits `refuel_prompt` when dwelling within `100 m` of any known `fuel` POI
+ *   (even if `acceptedStopPoi.category !== "fuel"`), disabled for copilots.
  */
 export function evaluateDwellSample(
   state: DwellDetectorState,
@@ -85,24 +86,42 @@ export function evaluateDwellSample(
     stopCompletedEmitted = false;
   }
 
-  // Refuel prompt ONLY fires for the accepted fuel stop itself (never for copilots
-  // or unchosen nearby gas stations).
+  // Refuel prompt fires when dwelling <= 100 m near any known `fuel` POI
+  // after an accepted stop (even when acceptedStopPoi is another category),
+  // disabled for copilots.
   let nextRefuelStartedAtMs = state.refuelStartedAtMs;
   let refuelPromptEmitted = state.refuelPromptEmitted;
   let activeStation = state.activeStation;
   let emitRefuelPrompt = false;
 
-  const acceptedFuelStop =
-    !input.isCopilot &&
-    input.acceptedStopPoi.category === "fuel" &&
-    distToAcceptedStop <= REFUEL_DWELL_DEFAULTS.radiusM
-      ? input.acceptedStopPoi
-      : null;
+  let nearestFuelPoi: PoiDTO | null = null;
+  if (!input.isCopilot) {
+    let bestDist = Infinity;
+    const candidates: readonly PoiDTO[] =
+      input.acceptedStopPoi.category === "fuel" &&
+      !input.knownPois.some((p) => p.id === input.acceptedStopPoi!.id)
+        ? [input.acceptedStopPoi, ...input.knownPois]
+        : input.knownPois;
 
-  if (acceptedFuelStop) {
-    if (nextRefuelStartedAtMs === null || activeStation?.id !== acceptedFuelStop.id) {
+    for (const poi of candidates) {
+      if (poi.category !== "fuel") {
+        continue;
+      }
+      const dist = haversineDistanceMeters(
+        { lat: input.lat, lng: input.lng },
+        { lat: poi.lat, lng: poi.lng },
+      );
+      if (dist <= REFUEL_DWELL_DEFAULTS.radiusM && dist < bestDist) {
+        bestDist = dist;
+        nearestFuelPoi = poi;
+      }
+    }
+  }
+
+  if (nearestFuelPoi) {
+    if (nextRefuelStartedAtMs === null || activeStation?.id !== nearestFuelPoi.id) {
       nextRefuelStartedAtMs = input.nowMs;
-      activeStation = acceptedFuelStop;
+      activeStation = nearestFuelPoi;
       refuelPromptEmitted = false;
     } else if (
       !refuelPromptEmitted &&

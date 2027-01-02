@@ -5,9 +5,9 @@ import type { PoiDTO, RouteWaypointDTO } from "@packride/shared-types";
 export const FUEL_STOP_MATCH_RADIUS_M = 50;
 
 export const POI_LAYER_VISUAL_STYLE = {
-  // Default (no fuel stop added): compact and legible without cluttering roads
-  fuelScale: 0.9,
-  fuelOpacity: 0.88,
+  // Default (no fuel stop added): highlighted at 1.25x / full opacity per FR-003
+  fuelScale: 1.25,
+  fuelOpacity: 1.0,
   fuelRadius: 9.5,
   fuelIconSize: 0.12,
   fuelStrokeWidth: 1.5,
@@ -19,17 +19,17 @@ export const POI_LAYER_VISUAL_STYLE = {
   fuelReducedIconOpacity: 0.55,
   fuelReducedStrokeWidth: 1,
   // Highlighted fuel stop (added as a waypoint / accepted stop)
-  fuelStopRadius: 11,
-  fuelStopHaloRadius: 14.5,
+  fuelStopRadius: 13.5,
+  fuelStopHaloRadius: 17,
   fuelStopHaloOpacity: 0.25,
   fuelStopHaloStrokeWidth: 1.5,
   fuelStopHaloStrokeColor: "#FDBA74",
   fuelStopOpacity: 1.0,
   fuelStopIconSize: 0.155,
   fuelStopStrokeWidth: 2.5,
-  // Other POI categories
-  otherScale: 0.8,
-  otherOpacity: 0.5,
+  // Other POI categories (0.85x / 0.65 opacity per FR-003)
+  otherScale: 0.85,
+  otherOpacity: 0.65,
   otherRadius: 7,
   otherReducedScale: 0.72,
   otherReducedOpacity: 0.4,

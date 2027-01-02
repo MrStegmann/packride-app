@@ -459,8 +459,7 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
         ? Math.max(0, Math.round(detourDistanceM / safeSpeedMps))
         : poi.detour_duration_sec;
     const isOppositeOneway = hasHeadingCheck
-      ? poi.oneway_tag === "-1" ||
-        angularDifferenceDeg(poi.road_heading_deg!, proj.headingDeg) > 90
+      ? angularDifferenceDeg(poi.road_heading_deg!, proj.headingDeg) > 90
       : poi.oneway_opposite;
     return {
       ...poi,

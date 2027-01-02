@@ -199,3 +199,11 @@ T020: apps/mobile/src/features/pois/__tests__/nearest-stops-integration.test.ts
 - `[P]` tasks target different files with no incomplete dependencies.
 - `[Story]` label maps each task to its user story for traceability (`US1`–`US4`).
 - Stop at any checkpoint to validate a story independently.
+
+## Phase 8: Convergence
+
+- [X] T035 Restore `REFUEL_DWELL_DEFAULTS.radiusM` to `100` (from `25`) and trigger `refuel_prompt` when dwelling `<= 100 m` at `< 10 km/h` for `>= 15 s` near any `fuel` POI in `knownPois` (even when `acceptedStopPoi.category !== "fuel"`, still excluding copilots) in `apps/mobile/src/features/pois/services/refuel-detector.ts` and update `apps/mobile/src/features/pois/__tests__/refuel.test.ts` per FR-017, FR-014, SC-008 (contradicts)
+- [X] T036 Align `POI_LAYER_VISUAL_STYLE` in `apps/mobile/src/features/pois/components/poi-map-utils.ts` with the spec values (`fuelScale: 1.25`, `fuelOpacity: 1.0`, `otherScale: 0.85`, `otherOpacity: 0.65`) and update `apps/mobile/src/features/pois/__tests__/poi-map-layer.test.ts` per FR-003, US1/AC3 (contradicts)
+- [X] T037 Wire a decoupled offline voice-input adapter/hook in `apps/mobile/src/App.tsx` and `apps/mobile/src/features/driving/components/DrivingScreen.tsx` that feeds both `handleReminderVoice` (passing `effectiveRemainingRangeKm`) and `handleNearestStopVoice`, and wire or remove the unused `onVoiceCommand` prop in `apps/mobile/src/features/pois/components/ReminderBanner.tsx` per FR-013, FR-015, CONST-AI-001 (partial)
+- [X] T038 Rename obsolete `canShowTop3Filters` identifier in `apps/mobile/src/features/driving/components/DrivingScreen.tsx` to `canShowNearestStopFilters` per T032 (partial)
+- [X] T039 Clean up the unreachable `poi.oneway_tag === "-1"` check inside `hasHeadingCheck` in `projectPoisOntoRoute` in `packages/geo-core/src/pois.ts` per FR-005 (partial)

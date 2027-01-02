@@ -50,6 +50,7 @@ import { JoinConfirmationModal } from "./features/groups/components/JoinConfirma
 import { createSupabaseGroupRealtimeManager } from "./features/groups/services/group-realtime.ts";
 import { createSupabaseGroupService } from "./features/groups/services/group-service.ts";
 import { createGroupStore } from "./features/groups/store/use-group-store.ts";
+import { createOfflineVoiceInputAdapter } from "./features/pois/services/offline-voice-adapter.ts";
 import { createPoisProxyClient } from "./features/pois/services/pois-proxy-client.ts";
 import { createRefuelRepository } from "./features/pois/services/refuel-repository.ts";
 import { createReminderSpeaker } from "./features/pois/services/reminder-speaker.ts";
@@ -217,6 +218,7 @@ const poisProxyClient = createPoisProxyClient({
 const reminderSpeaker = createReminderSpeaker({
   isEnabled: () => useVehicleStore.getState().preferences.tts_feedback,
 });
+const offlineVoiceInputAdapter = createOfflineVoiceInputAdapter();
 
 function addWaypointAndRecalculate(point: RoutePoint): void {
   void getCurrentGpsPoint()
@@ -1595,6 +1597,7 @@ function DrivingRouteContainer({
         controller={getTelemetryMapController()}
         useDrivingStore={useDrivingStore}
         usePoisStore={usePoisStore}
+        voiceInputAdapter={offlineVoiceInputAdapter}
         isCopilot={isCopilot}
         isSoloRider={isSoloRider}
         stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
