@@ -123,4 +123,59 @@ describe("Top 3 anti-detour store integration", () => {
     store.getState().dismissNoCandidateNotice();
     expect(store.getState().noCandidateNotice).toBe(false);
   });
+
+  it("re-projects POIs when the route polyline is updated after adding a stop", () => {
+    const store = createPoisStore({
+      prefs: {
+        getPoiCategoryOverride: () => null,
+        setPoiCategoryOverride: () => undefined,
+      },
+    });
+    store.getState().initializeForGroup("g4", ["fuel"], "separated");
+
+    // Initial route starts ~34 km south of the stations
+    store.getState().setRoutePolyline([
+      { lat: 40.1, lng: -3.7 },
+      { lat: 40.5, lng: -3.7 },
+    ]);
+    store.getState().setPois([
+      makePoi({
+        id: "f-near-1",
+        lat: 40.41,
+        lng: -3.7,
+        exit_s_m: null,
+        detour_distance_m: null,
+        detour_duration_sec: null,
+      }),
+      makePoi({
+        id: "f-near-2",
+        lat: 40.42,
+        lng: -3.7,
+        exit_s_m: null,
+        detour_distance_m: null,
+        detour_duration_sec: null,
+      }),
+    ]);
+
+    const initialTop3 = store.getState().getTop3();
+    expect(initialTop3.layout).toBe("separated");
+    if (initialTop3.layout === "separated") {
+      expect(initialTop3.fuel[0]?.distance_to_exit_m).toBeGreaterThan(30_000);
+    }
+
+    // Adding a stop recalculates the route from the rider's current GPS position
+    store.getState().setRoutePolyline([
+      { lat: 40.4, lng: -3.7 },
+      { lat: 40.5, lng: -3.7 },
+    ]);
+    store.getState().setUserProgressM(0);
+
+    const updatedTop3 = store.getState().getTop3();
+    expect(updatedTop3.layout).toBe("separated");
+    if (updatedTop3.layout === "separated") {
+      expect(updatedTop3.fuel.map((c) => c.poi.id)).toEqual(["f-near-1", "f-near-2"]);
+      expect(updatedTop3.fuel[0]?.distance_to_exit_m).toBeLessThan(1_500);
+      expect(updatedTop3.fuel[1]?.distance_to_exit_m).toBeLessThan(2_500);
+    }
+  });
 });

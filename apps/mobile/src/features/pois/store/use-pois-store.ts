@@ -328,7 +328,9 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         cumulativeDistances: nextCum,
         pois:
           nextPolyline.length >= 2 && pois.length > 0
-            ? projectPoisOntoRoute(pois, nextPolyline, undefined, nextCum)
+            ? projectPoisOntoRoute(pois, nextPolyline, undefined, nextCum, {
+                forceReproject: true,
+              })
             : pois,
       });
     },

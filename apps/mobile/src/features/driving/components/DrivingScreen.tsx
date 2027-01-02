@@ -99,6 +99,10 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
 
 const EMPTY_POIS: PoiDTO[] = [];
 const EMPTY_POI_CATEGORIES: PoiCategory[] = [];
+const EMPTY_ROUTE_METRICS: Record<
+  string,
+  { distance_m: number | null; duration_sec: number | null }
+> = {};
 
 export const LONG_PRESS_MAX_MOVE_PX = 16;
 export const LONG_PRESS_REGION_COOLDOWN_MS = 300;
@@ -273,6 +277,9 @@ export function DrivingScreen({
 }: DrivingScreenProps) {
   const hasPoisStore = Boolean(poisStoreHook);
   const pois = poisStoreHook ? poisStoreHook((s) => s.pois) : EMPTY_POIS;
+  const routeMetricsByPoiId = poisStoreHook
+    ? poisStoreHook((s) => s.routeMetricsByPoiId)
+    : EMPTY_ROUTE_METRICS;
   const groupDefaultCategories = poisStoreHook
     ? poisStoreHook((s) => s.groupDefaultCategories)
     : EMPTY_POI_CATEGORIES;
@@ -313,13 +320,34 @@ export function DrivingScreen({
   }, [hasPoisStore, pois, effectivePoiCategories]);
   const top3Result = useMemo(() => {
     if (!hasPoisStore) return null;
+    const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
+    const poisForRanking = hasMetrics
+      ? pois.map((poi) => {
+          const metrics = routeMetricsByPoiId[poi.id];
+          if (!metrics) {
+            return poi;
+          }
+          return {
+            ...poi,
+            route_distance_m: metrics.distance_m,
+            route_duration_sec: metrics.duration_sec,
+          };
+        })
+      : pois;
     return evaluateTop3Candidates(
-      pois,
+      poisForRanking,
       poisUserProgressM,
       effectivePoiCategories,
       top3Layout,
     );
-  }, [hasPoisStore, pois, poisUserProgressM, effectivePoiCategories, top3Layout]);
+  }, [
+    hasPoisStore,
+    pois,
+    routeMetricsByPoiId,
+    poisUserProgressM,
+    effectivePoiCategories,
+    top3Layout,
+  ]);
   const waypointsKey = useMemo(
     () =>
       waypoints

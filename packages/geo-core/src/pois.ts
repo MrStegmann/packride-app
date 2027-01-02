@@ -313,10 +313,12 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
   routePolyline: readonly LatLng[],
   detourSpeedMps: number = POI_ANTI_DETOUR_DEFAULTS.defaultDetourSpeedMps,
   cumulativeDistances?: readonly number[],
+  options?: { forceReproject?: boolean },
 ): T[] {
   if (routePolyline.length < 2) {
     return [...pois];
   }
+  const forceReproject = Boolean(options?.forceReproject);
   const safeSpeedMps =
     Number.isFinite(detourSpeedMps) && detourSpeedMps > 0
       ? detourSpeedMps
@@ -328,14 +330,16 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
 
   return pois.map((poi) => {
     const needsProjection =
+      forceReproject ||
       poi.exit_s_m === null ||
       poi.detour_distance_m === null ||
       poi.detour_duration_sec === null;
-    const needsDirectionCheck =
-      !poi.oneway_opposite &&
+    const hasHeadingCheck =
       poi.oneway_tag === "yes" &&
       typeof poi.road_heading_deg === "number" &&
       Number.isFinite(poi.road_heading_deg);
+    const needsDirectionCheck =
+      hasHeadingCheck && (forceReproject || !poi.oneway_opposite);
 
     if (!needsProjection && !needsDirectionCheck) {
       return poi;
@@ -345,18 +349,23 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
       routePolyline,
       cumulative,
     );
-    const exitSM = poi.exit_s_m ?? Math.max(0, Math.round(proj.sMeters));
+    const exitSM =
+      forceReproject || poi.exit_s_m === null
+        ? Math.max(0, Math.round(proj.sMeters))
+        : poi.exit_s_m;
     const detourDistanceM =
-      poi.detour_distance_m ?? Math.max(0, Math.round(proj.lateralDistanceM * 2));
+      forceReproject || poi.detour_distance_m === null
+        ? Math.max(0, Math.round(proj.lateralDistanceM * 2))
+        : poi.detour_distance_m;
     const detourDurationSec =
-      poi.detour_duration_sec ??
-      Math.max(0, Math.round(detourDistanceM / safeSpeedMps));
+      forceReproject || poi.detour_duration_sec === null
+        ? Math.max(0, Math.round(detourDistanceM / safeSpeedMps))
+        : poi.detour_duration_sec;
     const isOppositeOneway =
-      poi.oneway_opposite ||
-      (poi.oneway_tag === "yes" &&
-        typeof poi.road_heading_deg === "number" &&
-        Number.isFinite(poi.road_heading_deg) &&
-        angularDifferenceDeg(poi.road_heading_deg, proj.headingDeg) > 90);
+      hasHeadingCheck
+        ? poi.oneway_tag === "-1" ||
+          angularDifferenceDeg(poi.road_heading_deg!, proj.headingDeg) > 90
+        : poi.oneway_opposite;
     return {
       ...poi,
       exit_s_m: exitSM,

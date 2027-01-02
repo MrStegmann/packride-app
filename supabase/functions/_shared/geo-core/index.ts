@@ -79,3 +79,13 @@ export {
   type Top3RefreshPolicy,
   type Top3Result,
 } from "./pois.ts";
+
+export {
+  WAYPOINT_TRACKING_DEFAULTS,
+  isHighwayRoadContext,
+  evaluatePassedWaypoints,
+  type TrackedWaypoint,
+  type HighwayContextInput,
+  type EvaluatePassedWaypointsInput,
+  type EvaluatePassedWaypointsResult,
+} from "./waypoint-tracking.ts";

@@ -204,6 +204,39 @@ describe("evaluateTop3Candidates", () => {
     expect(projected[1]?.oneway_opposite).toBe(true);
   });
 
+  it("re-projects existing POIs onto a new polyline when forceReproject is true", () => {
+    const oldRoute = [
+      { lat: 40.0, lng: -3.7 },
+      { lat: 40.42, lng: -3.7 },
+    ];
+    const newRoute = [
+      { lat: 40.4, lng: -3.7 },
+      { lat: 40.42, lng: -3.7 },
+    ];
+    const station = makePoi({
+      id: "station-1",
+      lat: 40.41,
+      lng: -3.7,
+      exit_s_m: null,
+      detour_distance_m: null,
+      detour_duration_sec: null,
+    });
+
+    const onOld = projectPoisOntoRoute([station], oldRoute);
+    expect(onOld[0]?.exit_s_m).toBeGreaterThan(40_000);
+
+    // Without forceReproject, stale exit_s_m is kept
+    const kept = projectPoisOntoRoute(onOld, newRoute);
+    expect(kept[0]?.exit_s_m).toBe(onOld[0]?.exit_s_m);
+
+    // With forceReproject, exit_s_m is recomputed relative to the new route origin
+    const reprojected = projectPoisOntoRoute(onOld, newRoute, undefined, undefined, {
+      forceReproject: true,
+    });
+    expect(reprojected[0]?.exit_s_m).toBeGreaterThan(900);
+    expect(reprojected[0]?.exit_s_m).toBeLessThan(1500);
+  });
+
   it("ranks Top 3 by route exit_s_m while displaying GPS route_distance_m when available", () => {
     const candidates: PoiCandidateInput[] = [
       makePoi({
