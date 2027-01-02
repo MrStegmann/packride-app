@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import type { PoiDTO } from "@packride/shared-types";
 import {
@@ -32,7 +32,7 @@ export interface PoiMapLayerProps {
  * remain unobstructed. Automatically dims and shrinks regular gas stations when
  * a gas station has been added as a route stop.
  */
-export function PoiMapLayer({
+export const PoiMapLayer = memo(function PoiMapLayer({
   pois,
   hasActiveFuelStop = false,
   onSelectPoi,
@@ -106,21 +106,24 @@ export function PoiMapLayer({
     [pois],
   );
 
-  const handlePress = (event: {
-    features?: Array<{ properties?: Record<string, unknown> | null }>;
-  }) => {
-    if (!onSelectPoi) {
-      return;
-    }
-    const poiId = event.features?.[0]?.properties?.id;
-    if (typeof poiId !== "string") {
-      return;
-    }
-    const matched = pois.find((p) => p.id === poiId);
-    if (matched) {
-      onSelectPoi(matched);
-    }
-  };
+  const handlePress = useCallback(
+    (event: {
+      features?: Array<{ properties?: Record<string, unknown> | null }>;
+    }) => {
+      if (!onSelectPoi) {
+        return;
+      }
+      const poiId = event.features?.[0]?.properties?.id;
+      if (typeof poiId !== "string") {
+        return;
+      }
+      const matched = pois.find((p) => p.id === poiId);
+      if (matched) {
+        onSelectPoi(matched);
+      }
+    },
+    [onSelectPoi, pois],
+  );
 
   return (
     <>
@@ -184,7 +187,7 @@ export function PoiMapLayer({
       </MapLibreGL.ShapeSource>
     </>
   );
-}
+});
 
 export interface FuelStopHighlightLayerProps {
   fuelStops: readonly PoiDTO[];
@@ -196,7 +199,7 @@ export interface FuelStopHighlightLayerProps {
  * Place above route/waypoint layers and below rider tracking layers so the
  * stop stands out cleanly without ever obscuring riders or roads.
  */
-export function FuelStopHighlightLayer({
+export const FuelStopHighlightLayer = memo(function FuelStopHighlightLayer({
   fuelStops,
   onSelectPoi,
 }: FuelStopHighlightLayerProps) {
@@ -222,21 +225,24 @@ export function FuelStopHighlightLayer({
     [fuelStops],
   );
 
-  const handlePress = (event: {
-    features?: Array<{ properties?: Record<string, unknown> | null }>;
-  }) => {
-    if (!onSelectPoi) {
-      return;
-    }
-    const poiId = event.features?.[0]?.properties?.id;
-    if (typeof poiId !== "string") {
-      return;
-    }
-    const matched = fuelStops.find((p) => p.id === poiId);
-    if (matched) {
-      onSelectPoi(matched);
-    }
-  };
+  const handlePress = useCallback(
+    (event: {
+      features?: Array<{ properties?: Record<string, unknown> | null }>;
+    }) => {
+      if (!onSelectPoi) {
+        return;
+      }
+      const poiId = event.features?.[0]?.properties?.id;
+      if (typeof poiId !== "string") {
+        return;
+      }
+      const matched = fuelStops.find((p) => p.id === poiId);
+      if (matched) {
+        onSelectPoi(matched);
+      }
+    },
+    [onSelectPoi, fuelStops],
+  );
 
   if (fuelStops.length === 0) {
     return null;
@@ -283,4 +289,4 @@ export function FuelStopHighlightLayer({
       />
     </MapLibreGL.ShapeSource>
   );
-}
+});

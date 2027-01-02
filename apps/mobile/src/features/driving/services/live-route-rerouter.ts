@@ -46,6 +46,7 @@ export class LiveRouteRerouter {
   private hasDestination = false;
   private routePolyline: readonly LatLng[] = [];
   private cumulativeDistances: number[] = [];
+  private lastSegmentIndex: number | undefined;
   private inFlight = false;
   private lastAttemptAtMs = 0;
   private consecutiveOffRouteCount = 0;
@@ -67,6 +68,7 @@ export class LiveRouteRerouter {
   public updateRoute(input: {
     destination: Pick<RoutePoint, "lat" | "lng"> | null;
     polyline: readonly LatLng[];
+    cumulativeDistances?: readonly number[];
     waypointsKey?: string;
   }): void {
     const nextKey = input.destination
@@ -83,7 +85,12 @@ export class LiveRouteRerouter {
 
     if (input.polyline !== this.routePolyline) {
       this.routePolyline = input.polyline;
-      this.cumulativeDistances = computeCumulativeDistances(input.polyline);
+      this.cumulativeDistances =
+        input.cumulativeDistances &&
+        input.cumulativeDistances.length === input.polyline.length
+          ? [...input.cumulativeDistances]
+          : computeCumulativeDistances(input.polyline);
+      this.lastSegmentIndex = undefined;
       this.consecutiveOffRouteCount = 0;
     }
   }
@@ -93,6 +100,7 @@ export class LiveRouteRerouter {
     this.hasDestination = false;
     this.routePolyline = [];
     this.cumulativeDistances = [];
+    this.lastSegmentIndex = undefined;
     this.lastAttemptAtMs = 0;
     this.consecutiveOffRouteCount = 0;
     this.version += 1;
@@ -148,7 +156,9 @@ export class LiveRouteRerouter {
         point,
         this.routePolyline,
         this.cumulativeDistances,
+        this.lastSegmentIndex,
       );
+      this.lastSegmentIndex = projection.segmentIndex;
       const evaluation = evaluateOffRoute({
         lateralDistanceM: projection.lateralDistanceM,
         routeHeadingDeg: projection.headingDeg,

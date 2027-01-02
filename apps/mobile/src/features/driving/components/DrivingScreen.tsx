@@ -59,6 +59,7 @@ import type { StoreApi, UseBoundStore } from "zustand";
 
 export interface DrivingScreenProps {
   routePolyline: readonly LatLng[];
+  cumulativeDistances?: readonly number[];
   waypoints?: readonly RouteWaypointDTO[];
   controller: TelemetryMapController;
   useDrivingStore: UseBoundStore<StoreApi<DrivingStore>>;
@@ -152,7 +153,7 @@ function serializeLayerSignature(collection: TelemetryFeatureCollection): string
 }
 
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
-const ROUTE_TRIM_MIN_MOVE_M = 5;
+const ROUTE_TRIM_MIN_MOVE_M = 15;
 const PORTRAIT_CAMERA_PADDING_TOP = 220;
 const MOTO_MARKER_IMAGE_NAME = "moto-marker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -227,6 +228,7 @@ function hasCameraTargetChanged(
  */
 export function DrivingScreen({
   routePolyline,
+  cumulativeDistances: cumulativeDistancesProp,
   waypoints = [],
   controller,
   useDrivingStore,
@@ -306,18 +308,39 @@ export function DrivingScreen({
       top3Layout,
     );
   }, [hasPoisStore, pois, poisUserProgressM, effectivePoiCategories, top3Layout]);
+  const waypointsKey = useMemo(
+    () =>
+      waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|"),
+    [waypoints],
+  );
+  const stableWaypointsRef = useRef<{ key: string; value: readonly RouteWaypointDTO[] }>({
+    key: waypointsKey,
+    value: waypoints,
+  });
+  if (stableWaypointsRef.current.key !== waypointsKey) {
+    stableWaypointsRef.current = { key: waypointsKey, value: waypoints };
+  }
+  const stableWaypoints = stableWaypointsRef.current.value;
   const {
     otherPois,
     regularFuelPois,
     activeFuelStopPois,
     matchedWaypointIds,
   } = useMemo(
-    () => partitionPoisForMap(visiblePois, waypoints, acceptedStopPoi),
-    [visiblePois, waypoints, acceptedStopPoi],
+    () => partitionPoisForMap(visiblePois, stableWaypoints, acceptedStopPoi),
+    [visiblePois, stableWaypoints, acceptedStopPoi],
   );
   const backgroundPois = useMemo(
     () => [...otherPois, ...regularFuelPois],
     [otherPois, regularFuelPois],
+  );
+  const handleSelectPoi = useCallback(
+    (poi: PoiDTO) => {
+      void onProposePoiStop?.(poi);
+    },
+    [onProposePoiStop],
   );
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
@@ -363,6 +386,8 @@ export function DrivingScreen({
   const lastLeaderSigRef = useRef<string | null>(null);
   const lastPeersSigRef = useRef<string | null>(null);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
+  const fallbackGpsUnsubRef = useRef<(() => void) | null>(null);
+  const lastTrimSegmentIndexRef = useRef<number | undefined>(undefined);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const lastTrimmedPosRef = useRef<LatLng | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
@@ -417,9 +442,17 @@ export function DrivingScreen({
   }, [currentFuelPct, activeVehicle, effectiveCurrentDistanceKm]);
 
   const cumulativeRouteDistances = useMemo(
-    () => computeCumulativeDistances(routePolyline),
-    [routePolyline],
+    () =>
+      cumulativeDistancesProp &&
+      cumulativeDistancesProp.length === routePolyline.length
+        ? cumulativeDistancesProp
+        : computeCumulativeDistances(routePolyline),
+    [cumulativeDistancesProp, routePolyline],
   );
+
+  useEffect(() => {
+    lastTrimSegmentIndexRef.current = undefined;
+  }, [routePolyline]);
 
   const routeLengthM =
     cumulativeRouteDistances[cumulativeRouteDistances.length - 1] ?? 0;
@@ -455,14 +488,19 @@ export function DrivingScreen({
   })();
 
   const routeGeoJson = useMemo(() => {
-    const basePoints =
-      selfPosition && routePolyline.length >= 2
-        ? slicePolylineFromPoint(
-            selfPosition,
-            routePolyline,
-            cumulativeRouteDistances,
-          ).remainingPoints
-        : routePolyline;
+    let basePoints: readonly LatLng[];
+    if (selfPosition && routePolyline.length >= 2) {
+      const sliced = slicePolylineFromPoint(
+        selfPosition,
+        routePolyline,
+        cumulativeRouteDistances,
+        lastTrimSegmentIndexRef.current,
+      );
+      lastTrimSegmentIndexRef.current = sliced.segmentIndex;
+      basePoints = sliced.remainingPoints;
+    } else {
+      basePoints = routePolyline;
+    }
     const coords = basePoints.map((p) => [p.lng, p.lat]);
     return {
       type: "Feature" as const,
@@ -959,11 +997,21 @@ export function DrivingScreen({
     });
   }, []);
 
-  // Continuously subscribe to device GPS fixes when entering driving mode so that
-  // we center immediately (and re-center if the pointer changes before telemetry starts),
-  // even after a cold restart where lastKnownLocation may initially be null.
+  // Subscribe to device GPS fixes as a cold-start fallback when entering driving mode.
+  // Automatically unsubscribes as soon as LocationService/telemetry provides the first
+  // self feature so only a single high-accuracy GPS watcher stays active while driving.
   useEffect(() => {
-    return subscribeToGpsLocation((point) => {
+    if (latestSelfFeatureRef.current) {
+      return;
+    }
+    const unsubscribe = subscribeToGpsLocation((point) => {
+      if (latestSelfFeatureRef.current) {
+        if (fallbackGpsUnsubRef.current) {
+          fallbackGpsUnsubRef.current();
+          fallbackGpsUnsubRef.current = null;
+        }
+        return;
+      }
       const coord: [number, number] = [point.lng, point.lat];
       deviceCoordRef.current = coord;
       if (!lastTrimmedPosRef.current) {
@@ -971,23 +1019,28 @@ export function DrivingScreen({
         lastTrimmedPosRef.current = initialPos;
         setSelfPosition(initialPos);
       }
-      if (!latestSelfFeatureRef.current) {
-        pushFallbackSelfMarker(coord);
-        if (canFollowCamera()) {
-          const force = !hasCenteredOnDeviceRef.current;
-          hasCenteredOnDeviceRef.current = true;
-          applyCameraTarget(
-            {
-              lat: coord[1],
-              lng: coord[0],
-              heading: 0,
-              zoom: BASE_DRIVING_ZOOM,
-            },
-            force,
-          );
-        }
+      pushFallbackSelfMarker(coord);
+      if (canFollowCamera()) {
+        const force = !hasCenteredOnDeviceRef.current;
+        hasCenteredOnDeviceRef.current = true;
+        applyCameraTarget(
+          {
+            lat: coord[1],
+            lng: coord[0],
+            heading: 0,
+            zoom: BASE_DRIVING_ZOOM,
+          },
+          force,
+        );
       }
     });
+    fallbackGpsUnsubRef.current = unsubscribe;
+    return () => {
+      unsubscribe();
+      if (fallbackGpsUnsubRef.current === unsubscribe) {
+        fallbackGpsUnsubRef.current = null;
+      }
+    };
   }, [applyCameraTarget, canFollowCamera, pushFallbackSelfMarker]);
 
   // Once the native map style/map finishes loading, immediately center on the latest
@@ -1055,6 +1108,10 @@ export function DrivingScreen({
 
       latestSelfFeatureRef.current = selfFeature;
       if (selfFeature) {
+        if (fallbackGpsUnsubRef.current) {
+          fallbackGpsUnsubRef.current();
+          fallbackGpsUnsubRef.current = null;
+        }
         const [selfLng, selfLat] = selfFeature.geometry.coordinates;
         const nextPos: LatLng = { lat: selfLat, lng: selfLng };
         const prevPos = lastTrimmedPosRef.current;
@@ -1285,9 +1342,7 @@ export function DrivingScreen({
           <PoiMapLayer
             pois={backgroundPois}
             hasActiveFuelStop={activeFuelStopPois.length > 0}
-            onSelectPoi={(poi) => {
-              void onProposePoiStop?.(poi);
-            }}
+            onSelectPoi={handleSelectPoi}
           />
         ) : null}
 
@@ -1346,9 +1401,7 @@ export function DrivingScreen({
         {hasPoisStore ? (
           <FuelStopHighlightLayer
             fuelStops={activeFuelStopPois}
-            onSelectPoi={(poi) => {
-              void onProposePoiStop?.(poi);
-            }}
+            onSelectPoi={handleSelectPoi}
           />
         ) : null}
 

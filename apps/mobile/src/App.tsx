@@ -562,28 +562,41 @@ export default function App() {
     () => (activeRoutePolyline ? decodePolyline6(activeRoutePolyline) : []),
     [activeRoutePolyline],
   );
+  const activeRouteCumulativeDistances = useMemo<number[]>(
+    () => computeCumulativeDistances(decodedActiveRoute),
+    [decodedActiveRoute],
+  );
 
   // Keep member directory & route polyline synchronized with the imperative telemetry controller
   // and dynamic GPS route rerouter.
   useEffect(() => {
     latestDecodedRoutePolyline = decodedActiveRoute;
-    latestCumulativeRouteDistances = computeCumulativeDistances(decodedActiveRoute);
+    latestCumulativeRouteDistances = activeRouteCumulativeDistances;
     telemetryMapController.setRoutePolyline(decodedActiveRoute, {
       distanceM: activeRouteDistanceM,
       etaSec: activeRouteEtaSec,
+      cumulativeDistances: activeRouteCumulativeDistances,
     });
-    locationService.updateRoute(decodedActiveRoute);
-    usePoisStore.getState().setRoutePolyline(decodedActiveRoute);
+    locationService.updateRoute(
+      decodedActiveRoute,
+      undefined,
+      activeRouteCumulativeDistances,
+    );
+    usePoisStore
+      .getState()
+      .setRoutePolyline(decodedActiveRoute, activeRouteCumulativeDistances);
     const waypointsKey = activeRouteWaypoints
       .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
       .join("|");
     liveRouteRerouter.updateRoute({
       destination: activeRouteDestination,
       polyline: decodedActiveRoute,
+      cumulativeDistances: activeRouteCumulativeDistances,
       waypointsKey,
     });
   }, [
     decodedActiveRoute,
+    activeRouteCumulativeDistances,
     activeRouteDestination,
     activeRouteWaypoints,
     activeRouteDistanceM,
@@ -1505,6 +1518,7 @@ export default function App() {
     content = (
       <DrivingScreen
         routePolyline={decodedActiveRoute}
+        cumulativeDistances={activeRouteCumulativeDistances}
         waypoints={activeRouteWaypoints}
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}

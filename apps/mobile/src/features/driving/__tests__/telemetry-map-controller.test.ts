@@ -289,4 +289,26 @@ describe("TelemetryMapController", () => {
     controller.clear();
     expect(subscriber).toHaveBeenCalledTimes(4); // stopped receiving after unsubscribe
   });
+
+  it("returns the cached layer reference on clean idle ticks and avoids redundant lagging alerts", () => {
+    const onLagging = vi.fn();
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      onLaggingAlertChange: onLagging,
+      scheduleFrame: (cb) => cb(),
+    });
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1000,
+    );
+    expect(onLagging).toHaveBeenCalledTimes(1);
+    expect(onLagging).toHaveBeenCalledWith(null);
+
+    const first = controller.tick(1250);
+    const second = controller.tick(1500);
+    expect(second).toBe(first);
+    expect(onLagging).toHaveBeenCalledTimes(1);
+  });
 });

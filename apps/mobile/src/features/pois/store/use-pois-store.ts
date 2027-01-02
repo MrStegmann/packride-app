@@ -69,6 +69,7 @@ export interface PoisStoreState {
   localCategoryOverride: PoiCategory[] | null;
   pois: PoiDTO[];
   routePolyline: LatLng[];
+  cumulativeDistances: number[];
   userProgressM: number;
   top3Layout: Top3Layout;
   isLoadingPois: boolean;
@@ -91,7 +92,10 @@ export interface PoisStoreState {
   setLocalCategoryOverride: (categories: PoiCategory[] | null) => void;
   toggleLocalCategory: (category: PoiCategory) => void;
   setPois: (pois: PoiDTO[]) => void;
-  setRoutePolyline: (polyline: readonly LatLng[]) => void;
+  setRoutePolyline: (
+    polyline: readonly LatLng[],
+    cumulativeDistances?: readonly number[],
+  ) => void;
   setUserProgressM: (progressM: number) => void;
   setTop3Layout: (layout: Top3Layout) => void;
   setAcceptedStopPoi: (poi: PoiDTO | null) => void;
@@ -188,6 +192,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     localCategoryOverride: null,
     pois: [],
     routePolyline: [],
+    cumulativeDistances: [],
     userProgressM: 0,
     top3Layout: "separated",
     isLoadingPois: false,
@@ -234,23 +239,33 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     setPois(pois) {
-      const { routePolyline } = get();
+      const { routePolyline, cumulativeDistances } = get();
       set({
         pois:
           routePolyline.length >= 2
-            ? projectPoisOntoRoute(pois, routePolyline)
+            ? projectPoisOntoRoute(
+                pois,
+                routePolyline,
+                undefined,
+                cumulativeDistances,
+              )
             : pois,
       });
     },
 
-    setRoutePolyline(polyline) {
+    setRoutePolyline(polyline, cumulativeDistances) {
       const nextPolyline = [...polyline];
+      const nextCum =
+        cumulativeDistances && cumulativeDistances.length === nextPolyline.length
+          ? [...cumulativeDistances]
+          : [];
       const { pois } = get();
       set({
         routePolyline: nextPolyline,
+        cumulativeDistances: nextCum,
         pois:
           nextPolyline.length >= 2 && pois.length > 0
-            ? projectPoisOntoRoute(pois, nextPolyline)
+            ? projectPoisOntoRoute(pois, nextPolyline, undefined, nextCum)
             : pois,
       });
     },
@@ -316,11 +331,16 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         result.errorCode !== null &&
         result.pois.length === 0 &&
         currentPois.length > 0;
-      const { routePolyline } = get();
+      const { routePolyline, cumulativeDistances } = get();
       const enrichedPois = shouldKeepExistingPois
         ? currentPois
         : routePolyline.length >= 2
-          ? projectPoisOntoRoute(result.pois, routePolyline)
+          ? projectPoisOntoRoute(
+              result.pois,
+              routePolyline,
+              undefined,
+              cumulativeDistances,
+            )
           : result.pois;
 
       set({

@@ -236,6 +236,7 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
   pois: readonly T[],
   routePolyline: readonly LatLng[],
   detourSpeedMps: number = POI_ANTI_DETOUR_DEFAULTS.defaultDetourSpeedMps,
+  cumulativeDistances?: readonly number[],
 ): T[] {
   if (routePolyline.length < 2) {
     return [...pois];
@@ -244,7 +245,10 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
     Number.isFinite(detourSpeedMps) && detourSpeedMps > 0
       ? detourSpeedMps
       : POI_ANTI_DETOUR_DEFAULTS.defaultDetourSpeedMps;
-  const cumulative = computeCumulativeDistances(routePolyline);
+  const cumulative =
+    cumulativeDistances && cumulativeDistances.length === routePolyline.length
+      ? cumulativeDistances
+      : computeCumulativeDistances(routePolyline);
 
   return pois.map((poi) => {
     const needsProjection =

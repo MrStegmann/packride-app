@@ -159,4 +159,28 @@ describe("linear-referencing", () => {
     expect(hard.isOffRoute).toBe(true);
     expect(hard.isHardOffRoute).toBe(true);
   });
+
+  it("supports hintSegmentIndex local window with full-scan fallback and slicePolylineFromPoint segmentIndex", () => {
+    const longRoute = Array.from({ length: 120 }, (_, i) => ({
+      lat: 36.5 + i * 0.001,
+      lng: -4.6,
+    }));
+    const cum = computeCumulativeDistances(longRoute);
+
+    // Near segment 60 using nearby hint 58 -> matches segment 60
+    const onRoute = { lat: 36.5 + 60.4 * 0.001, lng: -4.6 };
+    const hinted = projectPointOntoPolyline(onRoute, longRoute, cum, 58);
+    expect(hinted.segmentIndex).toBe(60);
+    expect(hinted.lateralDistanceM).toBeLessThan(1);
+
+    // Using a far stale hint (0) triggers fallback full scan and still finds segment 60
+    const fallback = projectPointOntoPolyline(onRoute, longRoute, cum, 0);
+    expect(fallback.segmentIndex).toBe(60);
+    expect(fallback.sMeters).toBeCloseTo(hinted.sMeters, 4);
+
+    // slicePolylineFromPoint returns segmentIndex and identical remaining vertices
+    const sliced = slicePolylineFromPoint(onRoute, longRoute, cum, 58);
+    expect(sliced.segmentIndex).toBe(60);
+    expect(sliced.remainingPoints.length).toBe(longRoute.length - 60);
+  });
 });

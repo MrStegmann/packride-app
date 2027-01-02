@@ -112,6 +112,7 @@ export class LocationService {
   private memberId: string | null = null;
   private routePolyline: readonly LatLng[] = [];
   private cumulativeDistances: number[] = [];
+  private lastSegmentIndex: number | undefined;
   private estimatedRangeKm: number | null = null;
   private roadMeta: LocationSampleMeta | undefined;
   private callbacks: LocationServiceCallbacks | null = null;
@@ -160,6 +161,7 @@ export class LocationService {
     this.memberId = options.memberId;
     this.routePolyline = options.routePolyline;
     this.cumulativeDistances = computeCumulativeDistances(options.routePolyline);
+    this.lastSegmentIndex = undefined;
     this.estimatedRangeKm = options.estimatedRangeKm ?? null;
     this.roadMeta = options.roadMeta;
     this.callbacks = options.callbacks;
@@ -242,9 +244,17 @@ export class LocationService {
         : null;
   }
 
-  public updateRoute(points: readonly LatLng[], roadMeta?: LocationSampleMeta) {
+  public updateRoute(
+    points: readonly LatLng[],
+    roadMeta?: LocationSampleMeta,
+    cumulativeDistances?: readonly number[],
+  ) {
     this.routePolyline = points;
-    this.cumulativeDistances = computeCumulativeDistances(points);
+    this.cumulativeDistances =
+      cumulativeDistances && cumulativeDistances.length === points.length
+        ? [...cumulativeDistances]
+        : computeCumulativeDistances(points);
+    this.lastSegmentIndex = undefined;
     if (roadMeta) {
       this.updateRoadMeta(roadMeta);
     }
@@ -609,7 +619,9 @@ export class LocationService {
       this.lastSampleCoords,
       this.routePolyline,
       this.cumulativeDistances,
+      this.lastSegmentIndex,
     );
+    this.lastSegmentIndex = projection.segmentIndex;
     this.lastProgressSM = projection.sMeters;
 
     const speedLimitKmh = this.resolveSpeedLimitKmh();
