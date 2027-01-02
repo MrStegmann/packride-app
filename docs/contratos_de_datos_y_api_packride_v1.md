@@ -117,7 +117,7 @@ export const MARKER_COLOR_PALETTE = {
 } as const;
 export type MarkerColorId = keyof typeof MARKER_COLOR_PALETTE;
 
-// Layout Widget Top 3
+// [DEPRECADO — sustituido por Próxima Parada Más Cercana por tipo + 2.ª gasolinera a <= 5 km]
 export type Top3Layout = 'separated' | 'unified';
 
 // Estado del viaje y propuestas
@@ -274,7 +274,7 @@ export type VoiceIntent =
 | **Telemetría GPS en vivo** | Realtime Broadcast `group:{id}:telemetry` | JWT miembro | Efímero (`seq` monotónico) | — | Cero escritura en Postgres. |
 | **Eventos críticos de grupo** | Realtime Postgres Changes (`group_routes`, `stop_proposals`, `group_members`) | JWT miembro (RLS) | — | `filter: group_id=eq.{id}` | Sincronización de estado persistente. |
 
-> **Filtro Anti-Desvío (`Top 3`):** El proxy de POIs + routing valida `oneway=yes` y descarta cualquier candidato con $\Delta d > 1.5\text{ km}$ o $\Delta t > 3\text{ min}$. El cliente expulsa el POI al cruzar $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$.
+> **Filtro Anti-Desvío (`Próxima Parada Más Cercana`):** El proxy de POIs + routing valida `oneway=yes` y descarta cualquier candidato con $\Delta d > 1.5\text{ km}$ o $\Delta t > 3\text{ min}$. El cliente muestra **únicamente 1 parada más cercana por tipo** con distancia determinista **siempre desde el conductor** (sin métricas comparativas): `fuel`, `restaurant` y `rest_area` (esta última solo si es puramente de descanso, sin prioridad sobre paradas específicas). Las paradas coincidentes o físicamente cercanas se unifican en **un único botón con sus iconos juntos** (ej. `rest_area` + `fuel`, `fuel` + `restaurant`). Para gasolineras añade un 2.º botón con la siguiente más cercana cuando la principal está a $\le 5.0\text{ km}$ o $\le 4\text{ min}$ de ETA (histéresis $> 5.5\text{ km}$ / $> 4.5\text{ min}$, pre-calentamiento desde $\le 6.0\text{ km}$ y resaltado ámbar opcional si excede autonomía restante). El cliente expulsa el POI al cruzar $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$.
 
 ---
 
@@ -315,7 +315,7 @@ Formato de error estándar para todas las Edge Functions:
 | `profiles`, `account-delete`, vinculación email | PRD US-01, ADR-005, SDD §3.1 |
 | `vehicles` + `updated_at` LWW + `is_active` | PRD US-01 (AC-01.4 offline), SDD §3.2, §7.1 |
 | `group_routes`, `routing-proxy`, `trip-complete` | PRD US-05, Q-02 (ADR-011), Q-03 (ADR-010) |
-| `pois-proxy`, filtro anti-desvío, `Top 3` | PRD US-07, Q-03 (ADR-010), Q-06 (ADR-010) |
+| `pois-proxy`, filtro anti-desvío, `Próxima Parada Más Cercana` (2.ª gasolinera a `<= 5 km`) | PRD US-07, Q-03 (ADR-010), Q-06 (ADR-010) |
 | `telemetry_frame` (Broadcast) + *Dead Reckoning* | PRD US-08, SDD §9.2 |
 | `stop_proposals`, `stop_votes`, consenso + juez | PRD US-09, Q-01 (ADR-008) |
 | `VoiceIntent` (`@packride/voice-intents`) | PRD US-10, Q-05 (ADR-012) |

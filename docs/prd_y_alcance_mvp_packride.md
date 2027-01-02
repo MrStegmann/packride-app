@@ -219,26 +219,28 @@ Las ambigüedades detectadas en el Documento de Diseño v1.7 quedan resueltas pa
   * **Cuando** el último miembro del grupo queda rezagado $> X\text{ km}$ (configurable; valor por defecto conservador `[SUPUESTO]`: $> 2\text{ km}$) o detenido $> 2\text{ minutos}$,
   * **Entonces** aparece una pastilla discreta en el borde inferior indicando nombre y distancia (ej. `▼ Carlos - 2.4 km atrás`).
 
-#### US-07: Capas de POIs, destacado de gasolineras y Widget "Top 3" anti-desvío
+#### US-07: Capas de POIs, destacado de gasolineras y Widget de "Próxima Parada Más Cercana" anti-desvío
 > **Como** conductor en ruta,  
-> **quiero** ver las 3 próximas gasolineras o áreas de interés realmente accesibles en mi sentido de marcha,  
-> **para** planificar paradas sin tomar salidas que impliquen rodeos innecesarios.
+> **quiero** ver únicamente la próxima gasolinera, restaurante y zona de descanso más cercana accesible en mi sentido de marcha (y la siguiente gasolinera al estar a $\le 5\text{ km}$),  
+> **para** planificar paradas sin rodeos innecesarios y con menor carga de recursos en el dispositivo.
 
 * **AC-07.1 (Categorías de POIs y herencia grupo/usuario):**
   * **Dado** el mapa con soporte para 5 categorías (Gasolineras, Áreas de descanso, Alojamiento, Restaurantes y Lugares turísticos),
   * **Cuando** un usuario visualiza el mapa,
-  * **Entonces** hereda la selección por defecto definida en el Lobby del grupo y puede activar/desactivar categorías individualmente (*override*), así como elegir el layout del widget entre **Top 3 separados** o **Top 3 unificado**.
+  * **Entonces** hereda la selección por defecto definida en el Lobby del grupo y puede activar/desactivar categorías individualmente (*override*). *(El selector de layout del antiguo Top 3 queda eliminado.)*
 * **AC-07.2 (Destacado de gasolineras en conducción):**
   * **Dado** que el viaje pasa a Modo Conducción,
   * **Cuando** hay POIs visibles en el mapa,
   * **Entonces** las gasolineras se renderizan a escala $1.25\times$ con mayor contraste, mientras el resto de POIs se atenúan a escala $0.85\times$ y $65\%$ de opacidad.
-* **AC-07.3 (Filtro anti-desvío, formato de distancia y expulsión tras salida):**
-  * **Dado** el Widget "Top 3" activo en conducción,
+* **AC-07.3 (Parada más cercana por tipo, umbral de $5\text{ km}$ en gasolineras, anti-desvío y expulsión tras salida):**
+  * **Dado** el Widget de "Próxima Parada Más Cercana" activo en conducción,
   * **Cuando** calcula y muestra los próximos POIs relevantes,
   * **Entonces**:
     1. Descarta POIs situados en sentido contrario de autovías (`oneway=yes`) y aquellos cuyo desvío real supere $\Delta d > 1.5\text{ km}$ o $\Delta t > 3\text{ min}$.
-    2. Muestra la distancia en km con 1 decimal si $\ge 1\text{ km}$ (ej. `4.2 km`) y en metros redondeados a $50\text{ m}$ si $< 1\text{ km}$ (ej. `650 m`).
-    3. En cuanto $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$, elimina automáticamente ese POI del Top 3 y asciende el siguiente.
+    2. Muestra **únicamente 1 parada más cercana por tipo** con **distancia determinista desde el conductor** (sin métricas comparativas) y botón de añadir parada: gasolinera (`fuel`), restaurante (`restaurant`) y zona de descanso únicamente si es **puramente de descanso** (no tiene prioridad sobre paradas específicas). Si una zona de descanso coincide o está próxima a otra parada (ej. `rest_area` + `fuel`, o `fuel` + `restaurant`), se unifican en **un único botón con todos sus iconos juntos**.
+    3. Cuando la gasolinera mostrada esté a **$\le 5.0\text{ km}$** (o **$\le 4\text{ min}$ de ETA**), añade un **segundo botón** con la siguiente gasolinera más cercana mostrando siempre su **distancia absoluta desde el conductor** (histéresis de ocultación en $> 5.5\text{ km}$ / $> 4.5\text{ min}$, pre-calentamiento de matriz en $\le 6.0\text{ km}$ y resaltado ámbar opcional si supera la autonomía restante).
+    4. Muestra la distancia en km con 1 decimal si $\ge 1\text{ km}$ (ej. `4.2 km`) y en metros redondeados a $50\text{ m}$ si $< 1\text{ km}$ (ej. `650 m`).
+    5. En cuanto $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$, elimina automáticamente ese POI del widget y asciende el siguiente válido.
 
 #### US-08: Telemetría vial y resiliencia Offline (*Dead Reckoning*)
 > **Como** conductor que atraviesa zonas sin cobertura móvil,  

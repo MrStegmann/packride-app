@@ -30,22 +30,26 @@ Precios oficiales vigentes por tipo de combustible (solo España, € / litro).
 | `oneway_opposite` | `boolean` | `true` si la vía es `oneway=yes` en sentido contrario |
 | `fuel_prices` | `FuelPrices \| null` | Solo para `category === 'fuel'` dentro de España |
 
-### `Top3CandidateDTO` (`src/pois.ts`)
+### `NearestStopCandidateDTO` *(sustituye a `Top3CandidateDTO`)* (`src/pois.ts`)
 
-Proyección de un `PoiDTO` válido tras aplicar el filtro anti-desvío.
+Proyección de un `PoiDTO` válido (o grupo unificado de POIs coincidentes/cercanos) tras aplicar el filtro anti-desvío para la parada más cercana o la 2.ª gasolinera.
 
 | Field | Type | Validation / Notes |
 | :--- | :--- | :--- |
-| `poi` | `PoiDTO` | Entidad POI base |
-| `distance_to_exit_m` | `number` | `max(0, exit_s_m - user_s_m)` |
+| `poi` | `PoiDTO` | Entidad POI principal (destino al pulsar añadir parada) |
+| `combined_categories` | `PoiCategory[]` | Iconos a mostrar juntos en el botón (1 categoría o varias cuando coinciden/están próximas, ej. `['rest_area', 'fuel']`, `['fuel', 'restaurant']`) |
+| `distance_to_exit_m` | `number` | Distancia determinista **siempre desde el conductor**: `max(0, exit_s_m - user_s_m)` o `route_distance_m` (sin métricas comparativas) |
 | `formatted_distance` | `string` | `< 975 m`: múltiplo de `50 m` (ej. `"650 m"`); `>= 975 m`: 1 decimal km (ej. `"1.0 km"`, `"4.2 km"`) |
+| `exceeds_remaining_range` | `boolean` | Opcional (`true` si `distance_to_exit_m > remainingRangeKm * 1000`, para resaltado ámbar en `next_fuel`) |
 
-### `Top3Result` (`@packride/geo-core`)
+### `NearestStopsResult` *(sustituye a `Top3Result` y elimina `Top3Layout`)* (`@packride/geo-core`)
 
-| Layout | Shape |
-| :--- | :--- |
-| `'separated'` | `{ layout: 'separated'; fuel: Top3CandidateDTO[]; other: Top3CandidateDTO[] }` (máx. 3 en cada sección) |
-| `'unified'` | `{ layout: 'unified'; items: Top3CandidateDTO[] }` (máx. 3 mezclados) |
+| Field | Type | Rule |
+| :--- | :--- | :--- |
+| `fuel` | `NearestStopCandidateDTO \| null` | Gasolinera más cercana válida (`fuel`); incluye iconos combinados si coincide/está cerca de `rest_area` o `restaurant` |
+| `next_fuel` | `NearestStopCandidateDTO \| null` | 2.ª gasolinera más cercana válida, **siempre con distancia absoluta desde el conductor**. Visible cuando `fuel.dist <= 5000 m` o `ETA <= 4 min` (histéresis de ocultación: `> 5500 m` y `ETA > 4.5 min`). Se pre-calienta en matriz desde `<= 6000 m` |
+| `restaurant` | `NearestStopCandidateDTO \| null` | Restaurante más cercano válido (`restaurant`); se unifica si coincide/está cerca de otra parada |
+| `rest_area` | `NearestStopCandidateDTO \| null` | Solo se activa cuando la parada más cercana es **puramente de descanso** (sin prioridad sobre paradas específicas). Si coincide/está cerca de `fuel` o `restaurant`, se unifican sus iconos en un único botón |
 
 ### `PoiProxyResponseDTO` (`src/pois.ts`)
 
