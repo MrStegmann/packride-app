@@ -2,7 +2,8 @@ import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } 
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
-import Svg, { Circle, Path, Polygon } from "react-native-svg";
+import Svg, { Circle, Path } from "react-native-svg";
+import { CompassButton, type CompassButtonHandle } from "./CompassButton.tsx";
 import {
   computeCumulativeDistances,
   evaluateTop3Candidates,
@@ -178,16 +179,6 @@ function BackIcon({ size = 20, color = "#F8FAFC" }: { size?: number; color?: str
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-    </Svg>
-  );
-}
-
-function CompassIcon({ size = 24 }: { size?: number }) {
-  return (
-    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Polygon points="12,2.5 15.5,12 12,10.5 8.5,12" fill="#EF4444" />
-      <Polygon points="12,21.5 15.5,12 12,13.5 8.5,12" fill="#CBD5E1" />
-      <Circle cx="12" cy="12" r="1.5" fill="#FFFFFF" />
     </Svg>
   );
 }
@@ -368,7 +359,7 @@ export function DrivingScreen({
   } | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
-  const [mapHeadingDeg, setMapHeadingDeg] = useState(0);
+  const compassRef = useRef<CompassButtonHandle | null>(null);
   const lastHeadingRef = useRef(0);
   const focusSeqRef = useRef(0);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
@@ -801,20 +792,23 @@ export function DrivingScreen({
     });
   }, [focusRequest]);
 
-  const syncMapHeading = useCallback((heading: unknown) => {
-    if (typeof heading !== "number" || !Number.isFinite(heading)) {
-      return;
-    }
-    const normalized = ((heading % 360) + 360) % 360;
-    const diff = Math.abs(
-      (((normalized - lastHeadingRef.current + 540) % 360) + 360) % 360 - 180,
-    );
-    if (diff < 1) {
-      return;
-    }
-    lastHeadingRef.current = normalized;
-    setMapHeadingDeg(normalized);
-  }, []);
+  const syncMapHeading = useCallback(
+    (heading: unknown, commitAccessibilityLabel = false) => {
+      if (typeof heading !== "number" || !Number.isFinite(heading)) {
+        return;
+      }
+      const normalized = ((heading % 360) + 360) % 360;
+      const diff = Math.abs(
+        (((normalized - lastHeadingRef.current + 540) % 360) + 360) % 360 - 180,
+      );
+      if (diff < 1 && !commitAccessibilityLabel) {
+        return;
+      }
+      lastHeadingRef.current = normalized;
+      compassRef.current?.setHeading(normalized, commitAccessibilityLabel);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (
@@ -1254,6 +1248,12 @@ export function DrivingScreen({
             touchLastPosRef.current = { x: pageX, y: pageY };
           }
           isUserTouchingRef.current = true;
+          if (
+            !isFollowingRef.current &&
+            useDrivingStore.getState().cameraMode === "free"
+          ) {
+            return;
+          }
           handleManualInteraction();
         }}
         onTouchEnd={() => {
@@ -1304,7 +1304,7 @@ export function DrivingScreen({
           }
         }}
         onRegionDidChange={(feature) => {
-          syncMapHeading(feature?.properties?.heading);
+          syncMapHeading(feature?.properties?.heading, true);
           if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
@@ -1451,7 +1451,7 @@ export function DrivingScreen({
               textColor: "#F8FAFC",
               textHaloColor: "rgba(15, 23, 42, 0.85)",
               textHaloWidth: 1.5,
-              textAllowOverlap: true,
+              textAllowOverlap: false,
             }}
           />
         </MapLibreGL.ShapeSource>
@@ -1735,15 +1735,7 @@ export function DrivingScreen({
           />
 
           <View style={styles.bottomActions}>
-            <View
-              accessibilityRole="image"
-              accessibilityLabel={`Brújula, rumbo ${Math.round(mapHeadingDeg)} grados`}
-              style={styles.compassButton}
-            >
-              <View style={{ transform: [{ rotate: `${-mapHeadingDeg}deg` }] }}>
-                <CompassIcon size={24} />
-              </View>
-            </View>
+            <CompassButton ref={compassRef} style={styles.compassButton} size={24} />
             {canShowOptionsModal ? (
               <ActionPressable
                 accessibilityRole="button"

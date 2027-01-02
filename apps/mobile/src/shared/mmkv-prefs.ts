@@ -88,6 +88,8 @@ export interface MmkvLike {
 const defaultStorage: MmkvLike = createMMKV({ id: "packride-ui-prefs" });
 
 export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
+  const poiCorridorMemoryCache = new Map<string, PoiCorridorCacheEntry | null>();
+
   return {
     getString(key: AllowedMmkvKey): string | undefined {
       assertSafePreferenceKey(key);
@@ -303,13 +305,18 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
 
     getPoiCorridorCache(groupId: string): PoiCorridorCacheEntry | null {
       assertSafeGroupId(groupId);
+      if (poiCorridorMemoryCache.has(groupId)) {
+        return poiCorridorMemoryCache.get(groupId) ?? null;
+      }
       const raw = storage.getString(buildPoiCorridorCacheKey(groupId));
       if (!raw) {
+        poiCorridorMemoryCache.set(groupId, null);
         return null;
       }
       try {
         const parsed = JSON.parse(raw) as Partial<PoiCorridorCacheEntry>;
         if (!Array.isArray(parsed.pois) || typeof parsed.saved_at !== "string") {
+          poiCorridorMemoryCache.set(groupId, null);
           return null;
         }
         const validPois: PoiDTO[] = [];
@@ -319,8 +326,14 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
             validPois.push(result.data);
           }
         }
-        return { pois: validPois, saved_at: parsed.saved_at };
+        const entry: PoiCorridorCacheEntry = {
+          pois: validPois,
+          saved_at: parsed.saved_at,
+        };
+        poiCorridorMemoryCache.set(groupId, entry);
+        return entry;
       } catch {
+        poiCorridorMemoryCache.set(groupId, null);
         return null;
       }
     },
@@ -328,16 +341,19 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
     setPoiCorridorCache(groupId: string, entry: PoiCorridorCacheEntry): void {
       assertSafeGroupId(groupId);
       const validated = entry.pois.map((poi) => PoiDTOSchema.parse(poi));
-      storage.set(
-        buildPoiCorridorCacheKey(groupId),
-        JSON.stringify({ pois: validated, saved_at: entry.saved_at }),
-      );
+      const normalized: PoiCorridorCacheEntry = {
+        pois: validated,
+        saved_at: entry.saved_at,
+      };
+      storage.set(buildPoiCorridorCacheKey(groupId), JSON.stringify(normalized));
+      poiCorridorMemoryCache.set(groupId, normalized);
     },
 
     clearUserUiPrefs(): void {
       for (const key of Object.values(USER_UI_PREF_KEYS)) {
         storage.remove(key);
       }
+      poiCorridorMemoryCache.clear();
     },
   };
 }

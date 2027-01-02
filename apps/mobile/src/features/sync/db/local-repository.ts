@@ -99,8 +99,17 @@ interface RawGroupMemberRow {
   initial_fuel_pct: number | null;
 }
 
+const SHOULD_VALIDATE_LOCAL_DTO =
+  typeof __DEV__ !== "undefined"
+    ? __DEV__
+    : typeof process !== "undefined" && process.env?.NODE_ENV !== "production";
+
+function parseLocalDto<T>(schema: { parse(input: unknown): T }, value: unknown): T {
+  return SHOULD_VALIDATE_LOCAL_DTO ? schema.parse(value) : (value as T);
+}
+
 function mapProfile(row: RawProfileRow): ProfileDTO {
-  return ProfileDTOSchema.parse({
+  return parseLocalDto(ProfileDTOSchema, {
     id: row.id,
     display_name: row.display_name,
     is_anonymous: row.is_anonymous === 1,
@@ -110,7 +119,7 @@ function mapProfile(row: RawProfileRow): ProfileDTO {
 }
 
 function mapVehicle(row: RawVehicleRow): VehicleProfileDTO {
-  return VehicleProfileDTOSchema.parse({
+  return parseLocalDto(VehicleProfileDTOSchema, {
     id: row.id,
     owner_id: row.owner_id,
     is_active: row.is_active === 1,
@@ -125,7 +134,7 @@ function mapVehicle(row: RawVehicleRow): VehicleProfileDTO {
 }
 
 function mapTripLog(row: RawTripLogRow): TripLogDTO {
-  return TripLogDTOSchema.parse({
+  return parseLocalDto(TripLogDTOSchema, {
     id: row.id,
     group_id: row.group_id,
     user_id: row.user_id,
@@ -138,7 +147,7 @@ function mapTripLog(row: RawTripLogRow): TripLogDTO {
 }
 
 function mapOutboxEvent(row: RawOutboxRow): OutboxEventDTO {
-  return OutboxEventDTOSchema.parse({
+  return parseLocalDto(OutboxEventDTOSchema, {
     id: row.id,
     entity_type: row.entity_type,
     entity_id: row.entity_id,
@@ -154,7 +163,7 @@ function mapOutboxEvent(row: RawOutboxRow): OutboxEventDTO {
 }
 
 function mapGroup(row: RawGroupRow): GroupDTO {
-  return GroupDTOSchema.parse({
+  return parseLocalDto(GroupDTOSchema, {
     id: row.id,
     name: row.name,
     status: row.status,
@@ -168,7 +177,7 @@ function mapGroup(row: RawGroupRow): GroupDTO {
 }
 
 function mapGroupLobbyMember(row: RawGroupMemberRow): GroupLobbyMemberDTO {
-  return GroupLobbyMemberDTOSchema.parse({
+  return parseLocalDto(GroupLobbyMemberDTOSchema, {
     id: row.id,
     group_id: row.group_id,
     user_id: row.user_id,
@@ -237,7 +246,7 @@ export class LocalRepository {
   }
 
   async upsertProfile(profile: ProfileDTO): Promise<void> {
-    const valid = ProfileDTOSchema.parse(profile);
+    const valid = parseLocalDto(ProfileDTOSchema, profile);
     await this.enqueue(() =>
       this.db.runAsync(
         `INSERT INTO profiles_cache (id, display_name, is_anonymous, created_at, updated_at)
@@ -267,7 +276,7 @@ export class LocalRepository {
   }
 
   private async upsertVehicleRaw(vehicle: VehicleProfileDTO): Promise<void> {
-    const valid = VehicleProfileDTOSchema.parse(vehicle);
+    const valid = parseLocalDto(VehicleProfileDTOSchema, vehicle);
     await this.db.runAsync(
       `INSERT INTO vehicles (
         id, owner_id, is_active, source, model_name, fuel_type,
@@ -331,7 +340,7 @@ export class LocalRepository {
   }
 
   private async upsertTripLogRaw(log: TripLogDTO): Promise<void> {
-    const valid = TripLogDTOSchema.parse(log);
+    const valid = parseLocalDto(TripLogDTOSchema, log);
     await this.db.runAsync(
       `INSERT INTO trip_logs (
         id, group_id, user_id, display_name, title, summary, completed_at, updated_at
@@ -407,7 +416,7 @@ export class LocalRepository {
   // --- Outbox queue ---
 
   async enqueueOutboxEvent(event: OutboxEventDTO): Promise<void> {
-    const valid = OutboxEventDTOSchema.parse(event);
+    const valid = parseLocalDto(OutboxEventDTOSchema, event);
     await this.enqueue(() =>
       this.db.runAsync(
         `INSERT INTO outbox (
@@ -471,7 +480,7 @@ export class LocalRepository {
   // --- Groups & Lobby cache (FEAT-003) ---
 
   private async upsertCachedGroupRaw(group: GroupDTO): Promise<void> {
-    const valid = GroupDTOSchema.parse(group);
+    const valid = parseLocalDto(GroupDTOSchema, group);
     await this.db.runAsync(
       `INSERT INTO groups_cache (
         id, name, status, created_by, leader_id, budget_note, settings, created_at, updated_at
@@ -498,7 +507,7 @@ export class LocalRepository {
   }
 
   private async upsertCachedLobbyMemberRaw(member: GroupLobbyMemberDTO): Promise<void> {
-    const valid = GroupLobbyMemberDTOSchema.parse(member);
+    const valid = parseLocalDto(GroupLobbyMemberDTOSchema, member);
     await this.db.runAsync(
       `INSERT INTO group_members_cache (
         id, group_id, user_id, vehicle_id, display_name, role, claim_status,

@@ -1,11 +1,12 @@
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   Modal,
-  ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type SectionListData,
 } from "react-native";
 import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import type { GroupDTO } from "@packride/shared-types";
@@ -27,6 +28,47 @@ const STATUS_LABEL: Record<GroupDTO["status"], string> = {
   driving: "En ruta",
   archived: "Archivado",
 };
+
+interface GroupSection {
+  title: string;
+  data: GroupDTO[];
+}
+
+interface GroupCardProps {
+  group: GroupDTO;
+  onOpenLobby: (groupId: string) => void;
+}
+
+const GroupCard = memo(function GroupCard({ group, onOpenLobby }: GroupCardProps) {
+  const handlePress = useCallback(() => {
+    onOpenLobby(group.id);
+  }, [group.id, onOpenLobby]);
+
+  const isArchived = group.status === "archived";
+
+  return (
+    <ActionPressable
+      style={[styles.groupCard, isArchived && styles.archivedCard]}
+      onPress={handlePress}
+      accessibilityRole="button"
+    >
+      <View style={styles.groupCardHeader}>
+        <Text style={styles.groupName}>{group.name}</Text>
+        <Text
+          style={[
+            styles.statusPill,
+            group.status === "driving" && styles.statusDriving,
+          ]}
+        >
+          {STATUS_LABEL[group.status]}
+        </Text>
+      </View>
+      {!isArchived && group.budget_note ? (
+        <Text style={styles.budgetNote}>{group.budget_note}</Text>
+      ) : null}
+    </ActionPressable>
+  );
+});
 
 /**
  * Home screen (FR-001, FR-002, FR-003, FR-020).
@@ -53,8 +95,65 @@ export function HomeGroupsScreen({
   const [leaderName, setLeaderName] = useState(defaultDisplayName);
   const [budgetNote, setBudgetNote] = useState("");
 
-  const activeGroups = groups.filter((g) => g.status === "planning" || g.status === "driving");
-  const archivedGroups = groups.filter((g) => g.status === "archived");
+  const sections = useMemo<GroupSection[]>(() => {
+    const active: GroupDTO[] = [];
+    const archived: GroupDTO[] = [];
+    for (const group of groups) {
+      if (group.status === "archived") {
+        archived.push(group);
+      } else {
+        active.push(group);
+      }
+    }
+    const result: GroupSection[] = [];
+    if (active.length > 0) {
+      result.push({ title: "Grupos activos", data: active });
+    }
+    if (archived.length > 0) {
+      result.push({ title: "Historial", data: archived });
+    }
+    return result;
+  }, [groups]);
+
+  const keyExtractor = useCallback((item: GroupDTO) => item.id, []);
+
+  const renderGroupItem = useCallback(
+    ({ item }: { item: GroupDTO }) => (
+      <GroupCard group={item} onOpenLobby={onOpenLobby} />
+    ),
+    [onOpenLobby],
+  );
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: SectionListData<GroupDTO, GroupSection> }) => (
+      <Text style={styles.sectionTitle}>{section.title}</Text>
+    ),
+    [],
+  );
+
+  const openCreateModal = useCallback(() => {
+    setShowCreateModal(true);
+  }, []);
+
+  const emptyComponent = useMemo(
+    () => (
+      <View style={styles.emptyState}>
+        <Text style={styles.emptyTitle}>Aún no tienes grupos</Text>
+        <Text style={styles.emptySubtitle}>
+          Crea una nueva sala para organizar tu salida o únete escaneando un QR.
+        </Text>
+        <ActionPressable
+          style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
+          disabled={isCreatingGroup}
+          onPress={openCreateModal}
+          accessibilityRole="button"
+        >
+          <Text style={styles.primaryButtonText}>Crear nuevo grupo</Text>
+        </ActionPressable>
+      </View>
+    ),
+    [isCreatingGroup, openCreateModal],
+  );
 
   const handleConfirmCreate = async () => {
     if (isCreatingGroup) {
@@ -145,74 +244,18 @@ export function HomeGroupsScreen({
         </ActionPressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.listContent}>
-        {groups.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>Aún no tienes grupos</Text>
-            <Text style={styles.emptySubtitle}>
-              Crea una nueva sala para organizar tu salida o únete escaneando un QR.
-            </Text>
-            <ActionPressable
-              style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
-              disabled={isCreatingGroup}
-              onPress={() => setShowCreateModal(true)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.primaryButtonText}>Crear nuevo grupo</Text>
-            </ActionPressable>
-          </View>
-        ) : (
-          <>
-            {activeGroups.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Grupos activos</Text>
-                {activeGroups.map((group) => (
-                  <ActionPressable
-                    key={group.id}
-                    style={styles.groupCard}
-                    onPress={() => onOpenLobby(group.id)}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.groupCardHeader}>
-                      <Text style={styles.groupName}>{group.name}</Text>
-                      <Text
-                        style={[
-                          styles.statusPill,
-                          group.status === "driving" && styles.statusDriving,
-                        ]}
-                      >
-                        {STATUS_LABEL[group.status]}
-                      </Text>
-                    </View>
-                    {group.budget_note ? (
-                      <Text style={styles.budgetNote}>{group.budget_note}</Text>
-                    ) : null}
-                  </ActionPressable>
-                ))}
-              </View>
-            ) : null}
-
-            {archivedGroups.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Historial</Text>
-                {archivedGroups.map((group) => (
-                  <ActionPressable
-                    key={group.id}
-                    style={[styles.groupCard, styles.archivedCard]}
-                    onPress={() => onOpenLobby(group.id)}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.groupCardHeader}>
-                      <Text style={styles.groupName}>{group.name}</Text>
-                      <Text style={styles.statusPill}>{STATUS_LABEL[group.status]}</Text>
-                    </View>
-                  </ActionPressable>
-                ))}
-              </View>
-            ) : null}
-          </>
-        )}
-      </ScrollView>
+      <SectionList
+        sections={sections}
+        keyExtractor={keyExtractor}
+        renderItem={renderGroupItem}
+        renderSectionHeader={renderSectionHeader}
+        ListEmptyComponent={emptyComponent}
+        stickySectionHeadersEnabled={false}
+        contentContainerStyle={styles.listContent}
+        initialNumToRender={10}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+      />
 
       <Modal
         visible={showCreateModal}
