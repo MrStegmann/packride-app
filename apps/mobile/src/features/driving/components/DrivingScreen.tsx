@@ -2,7 +2,7 @@ import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } 
 import MapLibreGL from "@maplibre/maplibre-react-native";
 import { StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
 import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
-import Svg, { Circle, Path } from "react-native-svg";
+import Svg, { Circle, Line, Path } from "react-native-svg";
 import { CompassButton, type CompassButtonHandle } from "./CompassButton.tsx";
 import {
   computeCumulativeDistances,
@@ -30,7 +30,6 @@ import {
 import { subscribeToGpsLocation } from "../../route-planning/services/current-location.ts";
 import { OPENFREEMAP_STYLE_URL } from "../../route-planning/services/offline-corridor.ts";
 import type { RouteProxyClient } from "../../route-planning/services/route-proxy-client.ts";
-import { USER_UI_PREF_KEYS, uiPrefs } from "../../../shared/mmkv-prefs.ts";
 import {
   applyDrivingOrientationLock,
   restorePortraitOrientation,
@@ -179,6 +178,27 @@ function BackIcon({ size = 20, color = "#F8FAFC" }: { size?: number; color?: str
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+    </Svg>
+  );
+}
+
+function CrosshairIcon({
+  size = 22,
+  color = "#CBD5E1",
+  showCenterDot = false,
+}: {
+  size?: number;
+  color?: string;
+  showCenterDot?: boolean;
+}) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx={12} cy={12} r={7} stroke={color} strokeWidth={2} />
+      <Line x1={12} y1={2} x2={12} y2={6.5} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={12} y1={17.5} x2={12} y2={22} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={2} y1={12} x2={6.5} y2={12} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={17.5} y1={12} x2={22} y2={12} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      {showCenterDot ? <Circle cx={12} cy={12} r={2.5} fill={color} /> : null}
     </Svg>
   );
 }
@@ -402,10 +422,8 @@ export function DrivingScreen({
   const laggingAlert = useDrivingStore((s) => s.laggingAlert);
   const gpsPermissionStatus = useDrivingStore((s) => s.gpsPermissionStatus);
   const isChannelConnected = useDrivingStore((s) => s.isChannelConnected);
-  const autoRotateEnabled = useDrivingStore((s) => s.autoRotateEnabled);
   const tripTotalDistanceM = useDrivingStore((s) => s.tripTotalDistanceM);
   const setCameraMode = useDrivingStore((s) => s.setCameraMode);
-  const setAutoRotateEnabled = useDrivingStore((s) => s.setAutoRotateEnabled);
   const setTripTotalDistanceM = useDrivingStore((s) => s.setTripTotalDistanceM);
 
   const effectiveCurrentDistanceKm =
@@ -838,38 +856,13 @@ export function DrivingScreen({
     hasInitialCameraMountedRef.current = true;
   }, []);
 
-  // Hydrate persisted auto-rotate preference when entering driving mode.
+  // Always detect device orientation while driving and restore portrait on exit.
   useEffect(() => {
-    try {
-      const saved = uiPrefs.getBoolean(USER_UI_PREF_KEYS.drivingAutoRotate);
-      if (typeof saved === "boolean") {
-        setAutoRotateEnabled(saved);
-      }
-    } catch {
-      // Ignore storage read errors and keep current store default.
-    }
-  }, [setAutoRotateEnabled]);
-
-  // Apply screen orientation lock while driving and restore portrait on exit.
-  useEffect(() => {
-    void applyDrivingOrientationLock(autoRotateEnabled);
-  }, [autoRotateEnabled]);
-
-  useEffect(() => {
+    void applyDrivingOrientationLock(true);
     return () => {
       void restorePortraitOrientation();
     };
   }, []);
-
-  const handleToggleAutoRotate = useCallback(() => {
-    const next = !useDrivingStore.getState().autoRotateEnabled;
-    setAutoRotateEnabled(next);
-    try {
-      uiPrefs.setBoolean(USER_UI_PREF_KEYS.drivingAutoRotate, next);
-    } catch {
-      // Ignore storage write errors while keeping runtime state updated.
-    }
-  }, [setAutoRotateEnabled, useDrivingStore]);
 
   // Always start in follow mode when opening the driving map (e.g. after app restart),
   // regardless of any previous cameraMode state.
@@ -1718,7 +1711,7 @@ export function DrivingScreen({
             isSpeeding={isSpeeding}
           />
 
-          <View style={styles.bottomActions}>
+          <View style={styles.bottomRightCluster} pointerEvents="box-none">
             {hasPoisStore && top3Result && poisStoreHook ? (
               <Top3Widget
                 top3={top3Result}
@@ -1731,118 +1724,79 @@ export function DrivingScreen({
                 }}
               />
             ) : null}
-            <CompassButton ref={compassRef} style={styles.compassButton} size={24} />
-            {canShowOptionsModal ? (
+
+            <View style={styles.bottomActions} pointerEvents="box-none">
+              <CompassButton ref={compassRef} style={styles.compassButton} size={24} />
+              {canShowOptionsModal ? (
+                <ActionPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Opciones de ruta"
+                  accessibilityState={{ expanded: showRouteOptions }}
+                  style={[
+                    styles.optionsButton,
+                    (showRouteOptions ||
+                      activeRouteExclusionsCount > 0 ||
+                      hasLocalPoiOverride) &&
+                      styles.optionsButtonActive,
+                  ]}
+                  onPress={() => setShowRouteOptions((prev) => !prev)}
+                >
+                  <GearIcon
+                    color={
+                      showRouteOptions ||
+                      activeRouteExclusionsCount > 0 ||
+                      hasLocalPoiOverride
+                        ? "#DBEAFE"
+                        : "#CBD5E1"
+                    }
+                    size={18}
+                  />
+                  {activeRouteExclusionsCount > 0 ? (
+                    <View style={styles.optionsBadge}>
+                      <Text style={styles.optionsBadgeText}>
+                        {activeRouteExclusionsCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </ActionPressable>
+              ) : null}
               <ActionPressable
                 accessibilityRole="button"
-                accessibilityLabel="Opciones de ruta"
-                accessibilityState={{ expanded: showRouteOptions }}
+                accessibilityLabel={
+                  isPlanningFallback
+                    ? "Sin GPS"
+                    : isCentered
+                      ? "Cámara centrada en GPS"
+                      : "Recentrar en GPS"
+                }
+                accessibilityState={{
+                  disabled: isPlanningFallback,
+                  selected: isCentered,
+                }}
+                disabled={isPlanningFallback}
                 style={[
-                  styles.optionsButton,
-                  (showRouteOptions ||
-                    activeRouteExclusionsCount > 0 ||
-                    hasLocalPoiOverride) &&
-                    styles.optionsButtonActive,
+                  styles.recenterButton,
+                  isPlanningFallback
+                    ? styles.recenterButtonDisabled
+                    : isCentered
+                      ? styles.recenterButtonFollowing
+                      : styles.recenterButtonFree,
                 ]}
-                onPress={() => setShowRouteOptions((prev) => !prev)}
+                onPress={recenterCamera}
               >
-                <GearIcon
+                <CrosshairIcon
+                  size={22}
+                  showCenterDot={isCentered}
                   color={
-                    showRouteOptions ||
-                    activeRouteExclusionsCount > 0 ||
-                    hasLocalPoiOverride
-                      ? "#DBEAFE"
-                      : "#CBD5E1"
+                    isPlanningFallback
+                      ? "#94A3B8"
+                      : isCentered
+                        ? "#4ADE80"
+                        : "#CBD5E1"
                   }
-                  size={18}
                 />
-                {activeRouteExclusionsCount > 0 ? (
-                  <View style={styles.optionsBadge}>
-                    <Text style={styles.optionsBadgeText}>
-                      {activeRouteExclusionsCount}
-                    </Text>
-                  </View>
-                ) : null}
               </ActionPressable>
-            ) : null}
-            <ActionPressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                autoRotateEnabled
-                  ? "Desactivar rotación automática"
-                  : "Activar rotación automática"
-              }
-              accessibilityState={{ selected: autoRotateEnabled }}
-              style={[
-                styles.orientationButton,
-                autoRotateEnabled
-                  ? styles.orientationButtonAuto
-                  : styles.orientationButtonLocked,
-              ]}
-              onPress={handleToggleAutoRotate}
-            >
-              <Text
-                style={[
-                  styles.orientationButtonText,
-                  autoRotateEnabled
-                    ? styles.orientationButtonTextAuto
-                    : styles.orientationButtonTextLocked,
-                ]}
-              >
-                {autoRotateEnabled ? "↻ Auto" : "↻ Vertical"}
-              </Text>
-            </ActionPressable>
-            <ActionPressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                isPlanningFallback
-                  ? "Sin GPS"
-                  : isCentered
-                    ? "Cámara centrada en GPS"
-                    : "Recentrar en GPS"
-              }
-              accessibilityState={{
-                disabled: isPlanningFallback,
-                selected: isCentered,
-              }}
-              disabled={isPlanningFallback}
-              style={[
-                styles.recenterButton,
-                isPlanningFallback
-                  ? styles.recenterButtonDisabled
-                  : isCentered
-                    ? styles.recenterButtonFollowing
-                    : styles.recenterButtonFree,
-              ]}
-              onPress={recenterCamera}
-            >
-              <View
-                style={[
-                  styles.recenterDot,
-                  isPlanningFallback
-                    ? styles.recenterDotDisabled
-                    : isCentered
-                      ? styles.recenterDotFollowing
-                      : styles.recenterDotFree,
-                ]}
-              />
-              <Text
-                style={[
-                  styles.recenterButtonText,
-                  isPlanningFallback
-                    ? styles.recenterButtonTextDisabled
-                    : isCentered
-                      ? styles.recenterButtonTextFollowing
-                      : styles.recenterButtonTextFree,
-                ]}
-              >
-                {isPlanningFallback
-                  ? "Sin GPS"
-                  : isCentered
-                    ? "Centrado"
-                    : "Recentrar"}
-              </Text>
-            </ActionPressable>
+            </View>
           </View>
         </View>
 
@@ -2107,6 +2061,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
   },
+  bottomRightCluster: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+  },
   bottomActions: {
     alignItems: "flex-end",
     gap: 8,
@@ -2208,42 +2167,12 @@ const styles = StyleSheet.create({
     flex: 1,
     marginRight: 10,
   },
-  orientationButton: {
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    shadowColor: "#000000",
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 6,
-  },
-  orientationButtonAuto: {
-    backgroundColor: "rgba(30, 64, 175, 0.92)",
-    borderColor: "#60A5FA",
-  },
-  orientationButtonLocked: {
-    backgroundColor: "rgba(30, 41, 59, 0.85)",
-    borderColor: "rgba(148, 163, 184, 0.45)",
-  },
-  orientationButtonText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  orientationButtonTextAuto: {
-    color: "#DBEAFE",
-  },
-  orientationButtonTextLocked: {
-    color: "#CBD5E1",
-  },
   recenterButton: {
-    flexDirection: "row",
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
-    gap: 6,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    justifyContent: "center",
     borderWidth: 1,
     shadowColor: "#000000",
     shadowOpacity: 0.25,
@@ -2262,33 +2191,6 @@ const styles = StyleSheet.create({
   recenterButtonDisabled: {
     backgroundColor: "rgba(30, 41, 59, 0.78)",
     borderColor: "rgba(148, 163, 184, 0.35)",
-  },
-  recenterDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  recenterDotFollowing: {
-    backgroundColor: "#4ADE80",
-  },
-  recenterDotFree: {
-    backgroundColor: "#64748B",
-  },
-  recenterDotDisabled: {
-    backgroundColor: "#94A3B8",
-  },
-  recenterButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  recenterButtonTextFollowing: {
-    color: "#DCFCE7",
-  },
-  recenterButtonTextFree: {
-    color: "#CBD5E1",
-  },
-  recenterButtonTextDisabled: {
-    color: "#94A3B8",
   },
   reroutingPill: {
     alignSelf: "center",

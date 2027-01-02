@@ -150,12 +150,13 @@ function CandidateRow({
 }) {
   return (
     <Pressable
-      style={styles.row}
+      style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
       onPress={onPress}
+      hitSlop={4}
       accessibilityRole="button"
       accessibilityLabel={`Proponer parada ${candidate.poi.name} a ${candidate.formatted_distance}`}
     >
-      <PoiCategoryIcon category={candidate.poi.category} size={14} />
+      <PoiCategoryIcon category={candidate.poi.category} size={20} />
       <Text style={styles.distance} numberOfLines={1}>
         {candidate.formatted_distance}
       </Text>
@@ -166,10 +167,10 @@ function CandidateRow({
 function EmptyRow() {
   return (
     <View
-      style={styles.row}
+      style={[styles.button, styles.buttonEmpty]}
       accessibilityLabel="Sin paradas cercanas en ruta"
     >
-      <PoiCategoryIcon category="fuel" size={14} color="#64748B" />
+      <PoiCategoryIcon category="fuel" size={20} color="#64748B" />
       <Text style={styles.emptyDistance}>—</Text>
     </View>
   );
@@ -178,10 +179,11 @@ function EmptyRow() {
 const REQUIRED_FUEL_SLOTS = 3;
 
 /**
- * Ultra-compact headerless Top 3 anti-detour widget.
- * Displays exclusively the category icon and remaining distance per stop.
- * In `separated` layout, always renders 3 gas station rows (using placeholder
- * rows when fewer than 3 candidates are currently available).
+ * Glove-friendly Top 3 anti-detour widget.
+ * Renders each candidate as an individual pressable button displaying
+ * the category icon and remaining distance.
+ * In `separated` layout, always renders 3 gas station slots (using placeholder
+ * buttons when fewer than 3 candidates are currently available).
  */
 export const Top3Widget = memo(function Top3Widget({
   top3,
@@ -239,40 +241,51 @@ export const Top3Widget = memo(function Top3Widget({
 
 const styles = StyleSheet.create({
   container: {
-    alignSelf: "flex-end",
-    backgroundColor: "rgba(15, 23, 42, 0.5)",
-    borderRadius: 10,
-    paddingHorizontal: 5,
-    paddingVertical: 4,
-    gap: 3,
-    borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.28)",
+    alignItems: "flex-end",
+    gap: 6,
   },
   divider: {
     height: StyleSheet.hairlineWidth,
+    width: "100%",
     backgroundColor: "rgba(148, 163, 184, 0.35)",
-    marginVertical: 1,
-    marginHorizontal: 2,
+    marginVertical: 2,
   },
-  row: {
+  button: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 6,
-    paddingVertical: 2,
-    paddingHorizontal: 5,
-    borderRadius: 6,
-    backgroundColor: "rgba(30, 41, 59, 0.5)",
+    minHeight: 42,
+    minWidth: 96,
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    backgroundColor: "rgba(30, 41, 59, 0.9)",
+    borderWidth: 1,
+    borderColor: "rgba(148, 163, 184, 0.45)",
+    shadowColor: "#000000",
+    shadowOpacity: 0.25,
+    shadowRadius: 6,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 6,
+  },
+  buttonPressed: {
+    backgroundColor: "rgba(51, 65, 85, 0.95)",
+    borderColor: "#60A5FA",
+  },
+  buttonEmpty: {
+    backgroundColor: "rgba(15, 23, 42, 0.65)",
+    borderColor: "rgba(148, 163, 184, 0.25)",
   },
   distance: {
     color: "#F8FAFC",
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
   },
   emptyDistance: {
     color: "#94A3B8",
-    fontSize: 11,
+    fontSize: 14,
     fontWeight: "700",
   },
 });
