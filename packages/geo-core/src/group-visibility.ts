@@ -22,7 +22,6 @@ export interface LaggingCandidate {
 export interface LaggingInput {
   members: readonly LaggingCandidate[];
   thresholdKm: number;
-  thresholdMin: number;
   selfMemberId?: string | null;
 }
 
@@ -62,7 +61,6 @@ export function filterVisiblePeers<T extends PeerVisibilityInput>(
  * Computes the single peripheral lagging alert (FR-012):
  * - Excludes copilots and hidden members.
  * - Omits distance-based check if the Leader is hidden or off-route.
- * - Prioritizes `stopped` over `distance` when different members match; returns `both` when same.
  */
 export function computeLaggingAlert(input: LaggingInput): LaggingAlertResult | null {
   const eligible = input.members.filter(
@@ -77,56 +75,25 @@ export function computeLaggingAlert(input: LaggingInput): LaggingAlertResult | n
 
   const leader = input.members.find((m) => m.role === "leader");
   const canEvaluateDistance = Boolean(leader && !leader.isHiddenOnMap && !leader.isOffRoute);
-  const leaderS = leader?.progressSM ?? 0;
-  const thresholdM = input.thresholdKm * 1000;
-  const thresholdSec = input.thresholdMin * 60;
-
-  let distanceCandidate: LaggingCandidate | null = null;
-  if (canEvaluateDistance) {
-    const sortedByProgress = [...eligible].sort((a, b) => a.progressSM - b.progressSM);
-    const trailing = sortedByProgress[0];
-    if (trailing && leaderS - trailing.progressSM > thresholdM) {
-      distanceCandidate = trailing;
-    }
-  }
-
-  const stoppedCandidates = eligible
-    .filter((m) => m.stoppedDurationSec > thresholdSec)
-    .sort((a, b) => a.progressSM - b.progressSM);
-  const stoppedCandidate = stoppedCandidates[0] ?? null;
-
-  if (!distanceCandidate && !stoppedCandidate) {
+  if (!canEvaluateDistance) {
     return null;
   }
 
-  if (distanceCandidate && stoppedCandidate && distanceCandidate.memberId === stoppedCandidate.memberId) {
-    return {
-      memberId: distanceCandidate.memberId,
-      displayName: distanceCandidate.displayName,
-      reason: "both",
-      distanceBehindLeaderM: Math.max(0, leaderS - distanceCandidate.progressSM),
-      stoppedDurationSec: stoppedCandidate.stoppedDurationSec,
-    };
-  }
+  const leaderS = leader?.progressSM ?? 0;
+  const thresholdM = input.thresholdKm * 1000;
 
-  if (stoppedCandidate) {
-    return {
-      memberId: stoppedCandidate.memberId,
-      displayName: stoppedCandidate.displayName,
-      reason: "stopped",
-      distanceBehindLeaderM: canEvaluateDistance
-        ? Math.max(0, leaderS - stoppedCandidate.progressSM)
-        : 0,
-      stoppedDurationSec: stoppedCandidate.stoppedDurationSec,
-    };
+  const sortedByProgress = [...eligible].sort((a, b) => a.progressSM - b.progressSM);
+  const trailing = sortedByProgress[0];
+  if (!trailing || leaderS - trailing.progressSM <= thresholdM) {
+    return null;
   }
 
   return {
-    memberId: distanceCandidate!.memberId,
-    displayName: distanceCandidate!.displayName,
+    memberId: trailing.memberId,
+    displayName: trailing.displayName,
     reason: "distance",
-    distanceBehindLeaderM: Math.max(0, leaderS - distanceCandidate!.progressSM),
-    stoppedDurationSec: distanceCandidate!.stoppedDurationSec,
+    distanceBehindLeaderM: Math.max(0, leaderS - trailing.progressSM),
+    stoppedDurationSec: trailing.stoppedDurationSec,
   };
 }
 

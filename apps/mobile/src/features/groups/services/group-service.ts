@@ -66,6 +66,7 @@ export interface GroupService {
     displayName: string;
     claimMemberId?: string | null;
     vehicleId?: string | null;
+    isCopilot?: boolean | null;
   }): Promise<JoinGroupResponse>;
   transferLeader(input: {
     groupId: string;
@@ -92,6 +93,7 @@ export interface GroupService {
     groupId: string;
     displayName: string;
     markerColor: MarkerColorHex;
+    isCopilot?: boolean;
   }): Promise<GroupMemberDTO>;
   deleteUnclaimedSeat(memberId: string): Promise<void>;
 }
@@ -249,6 +251,7 @@ export function createSupabaseGroupService(): GroupService {
         display_name: input.displayName,
         claim_member_id: input.claimMemberId ?? null,
         vehicle_id: input.vehicleId ?? null,
+        is_copilot: input.isCopilot ?? null,
       });
       const data = await invokeManage(req);
       return JoinGroupResponseSchema.parse(data);
@@ -397,7 +400,7 @@ export function createSupabaseGroupService(): GroupService {
           role: "member",
           claim_status: "unclaimed",
           user_id: null,
-          is_copilot: false,
+          is_copilot: input.isCopilot ?? false,
           marker_color: input.markerColor,
         })
         .select("*")

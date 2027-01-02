@@ -11,4 +11,17 @@
 -keep class com.swmansion.reanimated.** { *; }
 -keep class com.facebook.react.turbomodule.** { *; }
 
+# @maplibre/maplibre-react-native
+-keep class org.maplibre.** { *; }
+-keep class com.mapbox.mapboxsdk.** { *; }
+-dontwarn org.maplibre.**
+
+# react-native-mmkv & react-native-nitro-modules
+-keep class com.margelo.nitro.** { *; }
+-keep class com.mrousavy.mmkv.** { *; }
+
+# expo-sqlite & expo-secure-store
+-keep class expo.modules.sqlite.** { *; }
+-keep class expo.modules.securestore.** { *; }
+
 # Add any project specific keep options here:

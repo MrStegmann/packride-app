@@ -74,9 +74,6 @@ export const MarkerColorHexSchema = z.enum([
 ]);
 export type MarkerColorHex = z.infer<typeof MarkerColorHexSchema>;
 
-export const Top3LayoutSchema = z.enum(["separated", "unified"]);
-export type Top3Layout = z.infer<typeof Top3LayoutSchema>;
-
 export const TripStatusSchema = z.enum(["planning", "driving", "completed"]);
 export type TripStatus = z.infer<typeof TripStatusSchema>;
 

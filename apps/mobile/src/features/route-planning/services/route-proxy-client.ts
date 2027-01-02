@@ -1,10 +1,14 @@
 import {
   ErrorResponseSchema,
   GeocodingProxyResponseSchema,
+  RoutingMatrixRequestSchema,
+  RoutingMatrixResponseSchema,
   RoutingProxyRequestSchema,
   RoutingProxyResponseSchema,
   type ErrorCode,
   type GeocodingProxyResponse,
+  type RoutingMatrixRequest,
+  type RoutingMatrixResponse,
   type RoutingProxyRequest,
   type RoutingProxyResponse,
 } from "@packride/shared-types";
@@ -47,6 +51,10 @@ export interface RouteProxyClient {
     payload: RoutingProxyRequest,
     signal?: AbortSignal,
   ): Promise<RoutingProxyResponse>;
+  calculateRouteDistances(
+    payload: RoutingMatrixRequest,
+    signal?: AbortSignal,
+  ): Promise<RoutingMatrixResponse>;
   searchPlaces(
     params: GeocodingRequestParams,
     signal?: AbortSignal,
@@ -119,6 +127,29 @@ export function createRouteProxyClient(deps: RouteProxyClientDeps): RouteProxyCl
 
       const json = await res.json();
       return RoutingProxyResponseSchema.parse(json);
+    },
+
+    async calculateRouteDistances(payload, signal) {
+      const validatedReq = RoutingMatrixRequestSchema.parse(payload);
+      const authHeaders = await requireAuthHeaders();
+      const url = `${deps.getFunctionsBaseUrl().replace(/\/$/, "")}/routing-proxy`;
+
+      const res = await fetchImpl(url, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify(validatedReq),
+        signal,
+      });
+
+      if (!res.ok) {
+        throw await parseErrorResponse(res);
+      }
+
+      const json = await res.json();
+      return RoutingMatrixResponseSchema.parse(json);
     },
 
     async searchPlaces(params, signal) {

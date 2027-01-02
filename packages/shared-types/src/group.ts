@@ -12,14 +12,12 @@ export const DEFAULT_GROUP_SETTINGS = {
   stop_frequency_km: 100,
   auto_suggest_fuel_on_limit: true,
   snooze_interval_km: 15,
-  snooze_interval_min: 15,
   max_snoozes: 3,
   lagging_threshold_km: 2,
-  lagging_threshold_min: 2,
   off_route_leader_alert_km: 3,
   vote_timeout_sec: 10,
   peer_marker_opacity: 0.75,
-  default_poi_categories: ["fuel", "rest_area"] as const,
+  default_poi_categories: ["fuel"] as const,
 } as const;
 
 export const GroupSettingsDTOSchema = z.object({
@@ -32,20 +30,11 @@ export const GroupSettingsDTOSchema = z.object({
     .int()
     .positive()
     .default(DEFAULT_GROUP_SETTINGS.snooze_interval_km),
-  snooze_interval_min: z
-    .number()
-    .int()
-    .positive()
-    .default(DEFAULT_GROUP_SETTINGS.snooze_interval_min),
   max_snoozes: z.number().int().min(0).default(DEFAULT_GROUP_SETTINGS.max_snoozes),
   lagging_threshold_km: z
     .number()
     .positive()
     .default(DEFAULT_GROUP_SETTINGS.lagging_threshold_km),
-  lagging_threshold_min: z
-    .number()
-    .positive()
-    .default(DEFAULT_GROUP_SETTINGS.lagging_threshold_min),
   off_route_leader_alert_km: z
     .number()
     .positive()
@@ -112,6 +101,7 @@ export const UnclaimedSeatPreviewSchema = z.object({
   id: UuidV4Schema,
   display_name: z.string().trim().min(1).max(80),
   marker_color: MarkerColorHexSchema,
+  is_copilot: z.boolean().default(false),
 });
 
 export type UnclaimedSeatPreview = z.infer<typeof UnclaimedSeatPreviewSchema>;
@@ -280,6 +270,7 @@ export const JoinGroupRequestSchema = z.object({
   display_name: z.string().trim().min(1).max(80),
   claim_member_id: UuidV4Schema.nullable().optional().default(null),
   vehicle_id: UuidV4Schema.nullable().optional().default(null),
+  is_copilot: z.boolean().nullable().optional().default(null),
 });
 
 export const TransferLeaderRequestSchema = z.object({

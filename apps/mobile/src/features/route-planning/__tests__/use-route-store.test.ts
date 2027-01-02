@@ -49,6 +49,16 @@ function makeDeps() {
       unapplied_exclusions: [],
       cache_hit: false,
     })),
+    calculateRouteDistances: vi.fn(async (payload: { targets: Array<{ id: string }> }) => ({
+      results: payload.targets.map((t) => ({
+        id: t.id,
+        distance_m: 1000,
+        duration_sec: 90,
+      })),
+      provider: "valhalla" as const,
+      degraded: false,
+      cache_hit: false,
+    })),
     searchPlaces: vi.fn(async () => ({ results: [], cache_hit: false })),
   };
   const routeService: GroupRouteService = {

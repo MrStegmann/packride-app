@@ -9,6 +9,7 @@ export interface PolylineProjectionResult {
   lateralDistanceM: number;
   projectedPoint: LatLng;
   headingDeg: number;
+  segmentIndex: number;
 }
 
 export interface PolylinePointResult {
@@ -68,15 +69,23 @@ export function computeCumulativeDistances(points: readonly LatLng[]): number[] 
   return cumulative;
 }
 
+const LOCAL_HINT_BACK_SEGMENTS = 5;
+const LOCAL_HINT_FORWARD_SEGMENTS = 30;
+const LOCAL_HINT_FALLBACK_LATERAL_M = 50;
+
 /**
  * Projects a WGS84 point onto the nearest segment of a polyline using a local equirectangular
  * projection. Returns accumulated linear progress `sMeters`, lateral distance to the centerline,
- * projected point, and segment heading in degrees `[0, 360)`.
+ * projected point, segment heading in degrees `[0, 360)`, and matched `segmentIndex`.
+ *
+ * When `hintSegmentIndex` is provided, searches a local window around the hint first and falls
+ * back to a full scan if the closest point in the window is farther than 50 m laterally.
  */
 export function projectPointOntoPolyline(
   point: LatLng,
   points: readonly LatLng[],
   cumulativeDistances?: readonly number[],
+  hintSegmentIndex?: number,
 ): PolylineProjectionResult {
   if (points.length === 0) {
     return {
@@ -84,6 +93,7 @@ export function projectPointOntoPolyline(
       lateralDistanceM: 0,
       projectedPoint: { ...point },
       headingDeg: 0,
+      segmentIndex: 0,
     };
   }
 
@@ -94,6 +104,7 @@ export function projectPointOntoPolyline(
       lateralDistanceM: haversineDistanceMeters(point, only),
       projectedPoint: { ...only },
       headingDeg: 0,
+      segmentIndex: 0,
     };
   }
 
@@ -103,53 +114,79 @@ export function projectPointOntoPolyline(
       : computeCumulativeDistances(points);
 
   const cosRefLat = Math.cos(point.lat * DEG_TO_RAD);
+  const maxSegIdx = points.length - 2;
 
-  let bestLateralM = Number.POSITIVE_INFINITY;
-  let bestSMeters = 0;
-  let bestProjected: LatLng = { ...points[0]! };
-  let bestHeadingDeg = 0;
+  const scanRange = (startIdx: number, endIdx: number): PolylineProjectionResult => {
+    let bestLateralM = Number.POSITIVE_INFINITY;
+    let bestSMeters = 0;
+    let bestProjected: LatLng = { ...points[0]! };
+    let bestHeadingDeg = 0;
+    let bestSegIdx = startIdx;
+    let bestA: LatLng = points[startIdx]!;
+    let bestB: LatLng = points[startIdx + 1]!;
 
-  for (let i = 0; i < points.length - 1; i++) {
-    const a = points[i]!;
-    const b = points[i + 1]!;
+    for (let i = startIdx; i <= endIdx; i++) {
+      const a = points[i]!;
+      const b = points[i + 1]!;
 
-    const ax = (a.lng - point.lng) * DEG_TO_RAD * EARTH_RADIUS_M * cosRefLat;
-    const ay = (a.lat - point.lat) * DEG_TO_RAD * EARTH_RADIUS_M;
-    const bx = (b.lng - point.lng) * DEG_TO_RAD * EARTH_RADIUS_M * cosRefLat;
-    const by = (b.lat - point.lat) * DEG_TO_RAD * EARTH_RADIUS_M;
+      const ax = (a.lng - point.lng) * DEG_TO_RAD * EARTH_RADIUS_M * cosRefLat;
+      const ay = (a.lat - point.lat) * DEG_TO_RAD * EARTH_RADIUS_M;
+      const bx = (b.lng - point.lng) * DEG_TO_RAD * EARTH_RADIUS_M * cosRefLat;
+      const by = (b.lat - point.lat) * DEG_TO_RAD * EARTH_RADIUS_M;
 
-    const abx = bx - ax;
-    const aby = by - ay;
-    const abLenSq = abx * abx + aby * aby;
+      const abx = bx - ax;
+      const aby = by - ay;
+      const abLenSq = abx * abx + aby * aby;
 
-    let t = 0;
-    if (abLenSq > 0) {
-      t = (-(ax * abx + ay * aby)) / abLenSq;
-      t = Math.max(0, Math.min(1, t));
+      let t = 0;
+      if (abLenSq > 0) {
+        t = (-(ax * abx + ay * aby)) / abLenSq;
+        t = Math.max(0, Math.min(1, t));
+      }
+
+      const px = ax + t * abx;
+      const py = ay + t * aby;
+      const distM = Math.hypot(px, py);
+
+      if (distM < bestLateralM) {
+        const segLengthM = (cum[i + 1] ?? 0) - (cum[i] ?? 0);
+        bestLateralM = distM;
+        bestSMeters = (cum[i] ?? 0) + t * segLengthM;
+        bestProjected = {
+          lat: a.lat + t * (b.lat - a.lat),
+          lng: a.lng + t * (b.lng - a.lng),
+        };
+        bestSegIdx = i;
+        bestA = a;
+        bestB = b;
+      }
     }
 
-    const px = ax + t * abx;
-    const py = ay + t * aby;
-    const distM = Math.hypot(px, py);
+    bestHeadingDeg = computeBearingDeg(bestA, bestB);
+    return {
+      sMeters: bestSMeters,
+      lateralDistanceM: bestLateralM,
+      projectedPoint: bestProjected,
+      headingDeg: bestHeadingDeg,
+      segmentIndex: bestSegIdx,
+    };
+  };
 
-    if (distM < bestLateralM) {
-      const segLengthM = (cum[i + 1] ?? 0) - (cum[i] ?? 0);
-      bestLateralM = distM;
-      bestSMeters = (cum[i] ?? 0) + t * segLengthM;
-      bestProjected = {
-        lat: a.lat + t * (b.lat - a.lat),
-        lng: a.lng + t * (b.lng - a.lng),
-      };
-      bestHeadingDeg = computeBearingDeg(a, b);
+  if (
+    typeof hintSegmentIndex === "number" &&
+    Number.isInteger(hintSegmentIndex) &&
+    hintSegmentIndex >= 0 &&
+    hintSegmentIndex <= maxSegIdx
+  ) {
+    const startIdx = Math.max(0, hintSegmentIndex - LOCAL_HINT_BACK_SEGMENTS);
+    const endIdx = Math.min(maxSegIdx, hintSegmentIndex + LOCAL_HINT_FORWARD_SEGMENTS);
+    const localBest = scanRange(startIdx, endIdx);
+    if (localBest.lateralDistanceM <= LOCAL_HINT_FALLBACK_LATERAL_M) {
+      return localBest;
     }
   }
 
-  return {
-    sMeters: bestSMeters,
-    lateralDistanceM: bestLateralM,
-    projectedPoint: bestProjected,
-    headingDeg: bestHeadingDeg,
-  };
+  return scanRange(0, maxSegIdx);
 }
 
 /**
@@ -228,6 +265,7 @@ export interface SlicedPolylineResult {
   sMeters: number;
   lateralDistanceM: number;
   projectedPoint: LatLng;
+  segmentIndex: number;
 }
 
 /**
@@ -239,6 +277,7 @@ export function slicePolylineFromPoint(
   point: LatLng,
   points: readonly LatLng[],
   cumulativeDistances?: readonly number[],
+  hintSegmentIndex?: number,
 ): SlicedPolylineResult {
   if (points.length === 0) {
     return {
@@ -246,6 +285,7 @@ export function slicePolylineFromPoint(
       sMeters: 0,
       lateralDistanceM: 0,
       projectedPoint: { ...point },
+      segmentIndex: 0,
     };
   }
 
@@ -256,6 +296,7 @@ export function slicePolylineFromPoint(
       sMeters: 0,
       lateralDistanceM: haversineDistanceMeters(point, only),
       projectedPoint: { ...only },
+      segmentIndex: 0,
     };
   }
 
@@ -264,10 +305,11 @@ export function slicePolylineFromPoint(
       ? cumulativeDistances
       : computeCumulativeDistances(points);
 
-  const projection = projectPointOntoPolyline(point, points, cum);
+  const projection = projectPointOntoPolyline(point, points, cum, hintSegmentIndex);
   const remaining: LatLng[] = [projection.projectedPoint];
 
-  for (let i = 0; i < points.length; i++) {
+  const startVertexIdx = Math.max(0, projection.segmentIndex + 1);
+  for (let i = startVertexIdx; i < points.length; i++) {
     if ((cum[i] ?? 0) > projection.sMeters + 0.01) {
       remaining.push(points[i]!);
     }
@@ -283,6 +325,7 @@ export function slicePolylineFromPoint(
     sMeters: projection.sMeters,
     lateralDistanceM: projection.lateralDistanceM,
     projectedPoint: projection.projectedPoint,
+    segmentIndex: projection.segmentIndex,
   };
 }
 

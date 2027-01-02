@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import {
   Modal,
-  Pressable,
-  ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
   View,
+  type SectionListData,
 } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import type { GroupDTO } from "@packride/shared-types";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { GroupStoreState } from "../store/use-group-store.ts";
@@ -27,6 +28,47 @@ const STATUS_LABEL: Record<GroupDTO["status"], string> = {
   driving: "En ruta",
   archived: "Archivado",
 };
+
+interface GroupSection {
+  title: string;
+  data: GroupDTO[];
+}
+
+interface GroupCardProps {
+  group: GroupDTO;
+  onOpenLobby: (groupId: string) => void;
+}
+
+const GroupCard = memo(function GroupCard({ group, onOpenLobby }: GroupCardProps) {
+  const handlePress = useCallback(() => {
+    onOpenLobby(group.id);
+  }, [group.id, onOpenLobby]);
+
+  const isArchived = group.status === "archived";
+
+  return (
+    <ActionPressable
+      style={[styles.groupCard, isArchived && styles.archivedCard]}
+      onPress={handlePress}
+      accessibilityRole="button"
+    >
+      <View style={styles.groupCardHeader}>
+        <Text style={styles.groupName}>{group.name}</Text>
+        <Text
+          style={[
+            styles.statusPill,
+            group.status === "driving" && styles.statusDriving,
+          ]}
+        >
+          {STATUS_LABEL[group.status]}
+        </Text>
+      </View>
+      {!isArchived && group.budget_note ? (
+        <Text style={styles.budgetNote}>{group.budget_note}</Text>
+      ) : null}
+    </ActionPressable>
+  );
+});
 
 /**
  * Home screen (FR-001, FR-002, FR-003, FR-020).
@@ -53,8 +95,65 @@ export function HomeGroupsScreen({
   const [leaderName, setLeaderName] = useState(defaultDisplayName);
   const [budgetNote, setBudgetNote] = useState("");
 
-  const activeGroups = groups.filter((g) => g.status === "planning" || g.status === "driving");
-  const archivedGroups = groups.filter((g) => g.status === "archived");
+  const sections = useMemo<GroupSection[]>(() => {
+    const active: GroupDTO[] = [];
+    const archived: GroupDTO[] = [];
+    for (const group of groups) {
+      if (group.status === "archived") {
+        archived.push(group);
+      } else {
+        active.push(group);
+      }
+    }
+    const result: GroupSection[] = [];
+    if (active.length > 0) {
+      result.push({ title: "Grupos activos", data: active });
+    }
+    if (archived.length > 0) {
+      result.push({ title: "Historial", data: archived });
+    }
+    return result;
+  }, [groups]);
+
+  const keyExtractor = useCallback((item: GroupDTO) => item.id, []);
+
+  const renderGroupItem = useCallback(
+    ({ item }: { item: GroupDTO }) => (
+      <GroupCard group={item} onOpenLobby={onOpenLobby} />
+    ),
+    [onOpenLobby],
+  );
+
+  const renderSectionHeader = useCallback(
+    ({ section }: { section: SectionListData<GroupDTO, GroupSection> }) => (
+      <Text style={styles.sectionTitle}>{section.title}</Text>
+    ),
+    [],
+  );
+
+  const openCreateModal = useCallback(() => {
+    setShowCreateModal(true);
+  }, []);
+
+  const emptyComponent = useMemo(
+    () => (
+      <View style={styles.emptyState}>
+        <Text style={styles.emptyTitle}>Aún no tienes grupos</Text>
+        <Text style={styles.emptySubtitle}>
+          Crea una nueva sala para organizar tu salida o únete escaneando un QR.
+        </Text>
+        <ActionPressable
+          style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
+          disabled={isCreatingGroup}
+          onPress={openCreateModal}
+          accessibilityRole="button"
+        >
+          <Text style={styles.primaryButtonText}>Crear nuevo grupo</Text>
+        </ActionPressable>
+      </View>
+    ),
+    [isCreatingGroup, openCreateModal],
+  );
 
   const handleConfirmCreate = async () => {
     if (isCreatingGroup) {
@@ -84,14 +183,14 @@ export function HomeGroupsScreen({
     <View style={styles.container}>
       <View style={styles.header}>
         <Text style={styles.brand}>PackRide</Text>
-        <Pressable
+        <ActionPressable
           style={styles.settingsLink}
           onPress={onOpenSettings}
           accessibilityRole="button"
           accessibilityLabel="Perfil y configuración"
         >
           <Text style={styles.settingsLinkText}>Perfil</Text>
-        </Pressable>
+        </ActionPressable>
       </View>
 
       {isOffline ? (
@@ -108,9 +207,9 @@ export function HomeGroupsScreen({
             Tu sesión anónima anterior expiró, pero tus datos locales están intactos.
           </Text>
           {onDismissExpiredNotice ? (
-            <Pressable onPress={onDismissExpiredNotice} accessibilityRole="button">
+            <ActionPressable onPress={onDismissExpiredNotice} accessibilityRole="button">
               <Text style={styles.noticeAction}>Entendido</Text>
-            </Pressable>
+            </ActionPressable>
           ) : null}
         </View>
       ) : null}
@@ -118,14 +217,14 @@ export function HomeGroupsScreen({
       {lastError ? (
         <View style={styles.errorBanner}>
           <Text style={styles.errorText}>{lastError.message}</Text>
-          <Pressable onPress={clearError}>
+          <ActionPressable onPress={clearError}>
             <Text style={styles.errorDismiss}>Cerrar</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       ) : null}
 
       <View style={styles.actionsRow}>
-        <Pressable
+        <ActionPressable
           style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
           disabled={isCreatingGroup}
           onPress={() => setShowCreateModal(true)}
@@ -134,85 +233,29 @@ export function HomeGroupsScreen({
           <Text style={styles.primaryButtonText}>
             {isCreatingGroup ? "Creando..." : "Crear nuevo grupo"}
           </Text>
-        </Pressable>
+        </ActionPressable>
 
-        <Pressable
+        <ActionPressable
           style={styles.secondaryButton}
           onPress={onOpenScanner}
           accessibilityRole="button"
         >
           <Text style={styles.secondaryButtonText}>Escanear QR</Text>
-        </Pressable>
+        </ActionPressable>
       </View>
 
-      <ScrollView contentContainerStyle={styles.listContent}>
-        {groups.length === 0 ? (
-          <View style={styles.emptyState}>
-            <Text style={styles.emptyTitle}>Aún no tienes grupos</Text>
-            <Text style={styles.emptySubtitle}>
-              Crea una nueva sala para organizar tu salida o únete escaneando un QR.
-            </Text>
-            <Pressable
-              style={[styles.primaryButton, isCreatingGroup && styles.buttonDisabled]}
-              disabled={isCreatingGroup}
-              onPress={() => setShowCreateModal(true)}
-              accessibilityRole="button"
-            >
-              <Text style={styles.primaryButtonText}>Crear nuevo grupo</Text>
-            </Pressable>
-          </View>
-        ) : (
-          <>
-            {activeGroups.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Grupos activos</Text>
-                {activeGroups.map((group) => (
-                  <Pressable
-                    key={group.id}
-                    style={styles.groupCard}
-                    onPress={() => onOpenLobby(group.id)}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.groupCardHeader}>
-                      <Text style={styles.groupName}>{group.name}</Text>
-                      <Text
-                        style={[
-                          styles.statusPill,
-                          group.status === "driving" && styles.statusDriving,
-                        ]}
-                      >
-                        {STATUS_LABEL[group.status]}
-                      </Text>
-                    </View>
-                    {group.budget_note ? (
-                      <Text style={styles.budgetNote}>{group.budget_note}</Text>
-                    ) : null}
-                  </Pressable>
-                ))}
-              </View>
-            ) : null}
-
-            {archivedGroups.length > 0 ? (
-              <View style={styles.section}>
-                <Text style={styles.sectionTitle}>Historial</Text>
-                {archivedGroups.map((group) => (
-                  <Pressable
-                    key={group.id}
-                    style={[styles.groupCard, styles.archivedCard]}
-                    onPress={() => onOpenLobby(group.id)}
-                    accessibilityRole="button"
-                  >
-                    <View style={styles.groupCardHeader}>
-                      <Text style={styles.groupName}>{group.name}</Text>
-                      <Text style={styles.statusPill}>{STATUS_LABEL[group.status]}</Text>
-                    </View>
-                  </Pressable>
-                ))}
-              </View>
-            ) : null}
-          </>
-        )}
-      </ScrollView>
+      <SectionList
+        sections={sections}
+        keyExtractor={keyExtractor}
+        renderItem={renderGroupItem}
+        renderSectionHeader={renderSectionHeader}
+        ListEmptyComponent={emptyComponent}
+        stickySectionHeadersEnabled={false}
+        contentContainerStyle={styles.listContent}
+        initialNumToRender={10}
+        maxToRenderPerBatch={10}
+        windowSize={5}
+      />
 
       <Modal
         visible={showCreateModal}
@@ -231,9 +274,9 @@ export function HomeGroupsScreen({
             {lastError ? (
               <View style={styles.errorBanner}>
                 <Text style={styles.errorText}>{lastError.message}</Text>
-                <Pressable onPress={clearError}>
+                <ActionPressable onPress={clearError}>
                   <Text style={styles.errorDismiss}>Cerrar</Text>
-                </Pressable>
+                </ActionPressable>
               </View>
             ) : null}
 
@@ -268,15 +311,15 @@ export function HomeGroupsScreen({
             <Text style={styles.charCount}>{budgetNote.length}/60</Text>
 
             <View style={styles.modalActions}>
-              <Pressable
+              <ActionPressable
                 style={styles.secondaryButton}
                 disabled={isCreatingGroup}
                 onPress={() => setShowCreateModal(false)}
                 accessibilityRole="button"
               >
                 <Text style={styles.secondaryButtonText}>Cancelar</Text>
-              </Pressable>
-              <Pressable
+              </ActionPressable>
+              <ActionPressable
                 style={[
                   styles.primaryButton,
                   (isCreatingGroup || groupName.trim().length === 0) &&
@@ -289,7 +332,7 @@ export function HomeGroupsScreen({
                 <Text style={styles.primaryButtonText}>
                   {isCreatingGroup ? "Creando..." : "Crear sala"}
                 </Text>
-              </Pressable>
+              </ActionPressable>
             </View>
           </View>
         </View>

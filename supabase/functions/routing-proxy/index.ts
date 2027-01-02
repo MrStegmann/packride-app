@@ -4,11 +4,15 @@ import {
   type LatLng,
 } from "@packride/geo-core";
 import {
+  RoutingMatrixRequestSchema,
+  RoutingMatrixResponseSchema,
   RoutingProxyRequestSchema,
   RoutingProxyResponseSchema,
   type ExclusionKey,
   type RouteOptions,
   type RoutePoint,
+  type RoutingMatrixRequest,
+  type RoutingMatrixResponse,
   type RoutingProxyRequest,
   type RoutingProxyResponse,
 } from "@packride/shared-types";
@@ -470,6 +474,283 @@ async function resolveHedgedDetourRoute(
   });
 }
 
+function buildRoutingMatrixCachePayload(req: RoutingMatrixRequest) {
+  const options = normalizeOptions(req.options);
+  const targets = [...req.targets]
+    .sort((a, b) => a.id.localeCompare(b.id))
+    .map((t) => ({ id: t.id, lat: roundCoord(t.lat), lng: roundCoord(t.lng) }));
+  return {
+    kind: "matrix",
+    origin: normalizePointForCache({ ...req.origin, label: req.origin.label ?? "origin" }),
+    origin_heading_deg: quantizeHeadingForCache(req.origin_heading_deg),
+    targets,
+    options: {
+      avoid_highways: options.avoid_highways,
+      avoid_tolls: options.avoid_tolls,
+    },
+  };
+}
+
+async function callValhallaMatrix(
+  req: RoutingMatrixRequest,
+  baseUrl: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Omit<RoutingMatrixResponse, "cache_hit">> {
+  const options = normalizeOptions(req.options);
+  const originHeading = normalizeHeadingDeg(req.origin_heading_deg);
+  const source: {
+    lat: number;
+    lon: number;
+    heading?: number;
+    heading_tolerance?: number;
+  } = { lat: req.origin.lat, lon: req.origin.lng };
+  if (originHeading !== undefined) {
+    source.heading = originHeading;
+    source.heading_tolerance = ORIGIN_HEADING_TOLERANCE_DEG;
+  }
+
+  const motorcycleOptions: Record<string, number> = {};
+  if (options.avoid_tolls) {
+    motorcycleOptions.use_tolls = 0;
+  }
+  if (options.avoid_highways) {
+    motorcycleOptions.use_highways = 0;
+  }
+
+  const body = {
+    sources: [source],
+    targets: req.targets.map((t) => ({ lat: t.lat, lon: t.lng })),
+    costing: "motorcycle",
+    costing_options: {
+      motorcycle: motorcycleOptions,
+    },
+    units: "kilometers",
+  };
+
+  const res = await fetchWithTimeoutAndSignal(
+    `${baseUrl.replace(/\/$/, "")}/sources_to_targets`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+    timeoutMs,
+    fetchImpl,
+    signal,
+  );
+
+  if (!res.ok) {
+    throw new Error(`Valhalla matrix HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    sources_to_targets?: Array<Array<{ distance?: number | null; time?: number | null }>>;
+  };
+
+  const row = data.sources_to_targets?.[0];
+  if (!Array.isArray(row) || row.length !== req.targets.length) {
+    throw new Error("Invalid Valhalla matrix response structure");
+  }
+
+  return {
+    results: req.targets.map((target, idx) => {
+      const cell = row[idx];
+      const distKm = cell?.distance;
+      const timeSec = cell?.time;
+      return {
+        id: target.id,
+        distance_m:
+          typeof distKm === "number" && Number.isFinite(distKm) && distKm >= 0
+            ? Math.max(0, Math.round(distKm * 1000))
+            : null,
+        duration_sec:
+          typeof timeSec === "number" && Number.isFinite(timeSec) && timeSec >= 0
+            ? Math.max(0, Math.round(timeSec))
+            : null,
+      };
+    }),
+    provider: "valhalla",
+    degraded: false,
+  };
+}
+
+async function callOsrmMatrix(
+  req: RoutingMatrixRequest,
+  baseUrl: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+  signal?: AbortSignal,
+): Promise<Omit<RoutingMatrixResponse, "cache_hit">> {
+  const coords = [req.origin, ...req.targets]
+    .map((pt) => `${pt.lng},${pt.lat}`)
+    .join(";");
+  const destinations = req.targets.map((_, i) => String(i + 1)).join(";");
+
+  const params = new URLSearchParams({
+    sources: "0",
+    destinations,
+    annotations: "distance,duration",
+  });
+  const originHeading = normalizeHeadingDeg(req.origin_heading_deg);
+  if (originHeading !== undefined) {
+    const roundedHeading = Math.round(originHeading) % 360;
+    const bearings = [
+      `${roundedHeading},${ORIGIN_HEADING_TOLERANCE_DEG}`,
+      ...Array.from({ length: req.targets.length }, () => ""),
+    ].join(";");
+    params.set("bearings", bearings);
+  }
+
+  const url = `${baseUrl.replace(/\/$/, "")}/table/v1/driving/${coords}?${params.toString()}`;
+  const res = await fetchWithTimeoutAndSignal(
+    url,
+    { method: "GET" },
+    timeoutMs,
+    fetchImpl,
+    signal,
+  );
+
+  if (!res.ok) {
+    throw new Error(`OSRM matrix HTTP ${res.status}`);
+  }
+
+  const data = (await res.json()) as {
+    code?: string;
+    distances?: Array<Array<number | null>>;
+    durations?: Array<Array<number | null>>;
+  };
+
+  const distRow = data.distances?.[0];
+  const durRow = data.durations?.[0];
+  if (
+    data.code !== "Ok" ||
+    !Array.isArray(distRow) ||
+    !Array.isArray(durRow) ||
+    distRow.length !== req.targets.length ||
+    durRow.length !== req.targets.length
+  ) {
+    throw new Error("Invalid OSRM matrix response structure");
+  }
+
+  return {
+    results: req.targets.map((target, idx) => {
+      const distM = distRow[idx];
+      const durSec = durRow[idx];
+      return {
+        id: target.id,
+        distance_m:
+          typeof distM === "number" && Number.isFinite(distM) && distM >= 0
+            ? Math.max(0, Math.round(distM))
+            : null,
+        duration_sec:
+          typeof durSec === "number" && Number.isFinite(durSec) && durSec >= 0
+            ? Math.max(0, Math.round(durSec))
+            : null,
+      };
+    }),
+    provider: "osrm",
+    degraded: true,
+  };
+}
+
+async function handleMatrixRequest(
+  req: RoutingMatrixRequest,
+  userId: string,
+  deps: RoutingProxyDeps,
+  logger: ReturnType<typeof createSafeLogger>,
+): Promise<Response> {
+  const cacheKey = await buildCacheKey(
+    "routing",
+    buildRoutingMatrixCachePayload(req),
+  );
+
+  const [rateLimit, cached] = await Promise.all([
+    deps.checkRateLimit(userId, "routing", ROUTING_RATE_LIMIT_PER_MIN),
+    deps.getCache(cacheKey),
+  ]);
+
+  if (!rateLimit.allowed) {
+    logger.warn("routing_proxy_rate_limited", {
+      current_count: rateLimit.current_count,
+      limit: rateLimit.limit,
+      kind: "matrix",
+    });
+    return errorJson(
+      "RATE_LIMITED",
+      "Se ha superado el límite de cálculo de rutas por minuto.",
+      { retry_after_sec: rateLimit.retry_after_sec },
+      { "Retry-After": String(rateLimit.retry_after_sec) },
+    );
+  }
+
+  if (cached) {
+    const cachedParsed = RoutingMatrixResponseSchema.safeParse({
+      ...(cached as Record<string, unknown>),
+      cache_hit: true,
+    });
+    if (cachedParsed.success) {
+      logger.info("routing_proxy_matrix_cache_hit", {
+        provider: cachedParsed.data.provider,
+        targets: req.targets.length,
+      });
+      return jsonResponse(cachedParsed.data, 200, { "X-Cache": "HIT" });
+    }
+  }
+
+  const fetchImpl = deps.fetchImpl ?? fetch;
+  const valhallaBaseUrl = deps.valhallaBaseUrl ?? "https://valhalla1.openstreetmap.de";
+  const osrmBaseUrl = deps.osrmBaseUrl ?? "https://router.project-osrm.org";
+  const timeoutMs = deps.timeoutMs ?? UPSTREAM_TIMEOUT_MS;
+
+  let result: Omit<RoutingMatrixResponse, "cache_hit"> | null = null;
+  try {
+    result = await callValhallaMatrix(req, valhallaBaseUrl, timeoutMs, fetchImpl);
+  } catch (err) {
+    logger.warn("routing_proxy_matrix_valhalla_failed_falling_back", {
+      reason: err instanceof Error ? err.message : "unknown_error",
+    });
+  }
+
+  if (!result) {
+    try {
+      result = await callOsrmMatrix(req, osrmBaseUrl, timeoutMs, fetchImpl);
+    } catch (err) {
+      logger.error("routing_proxy_matrix_all_upstreams_failed", {
+        reason: err instanceof Error ? err.message : "unknown_error",
+      });
+    }
+  }
+
+  if (!result) {
+    return errorJson(
+      "UPSTREAM_ROUTING_ERROR",
+      "Los proveedores de rutas no están disponibles temporalmente.",
+    );
+  }
+
+  const responsePayload = RoutingMatrixResponseSchema.parse({
+    ...result,
+    cache_hit: false,
+  });
+
+  scheduleBackgroundTask(
+    deps.setCache(cacheKey, "routing", responsePayload, ROUTING_CACHE_TTL_SECONDS),
+    deps.runInBackground,
+    logger,
+    "routing_proxy_matrix_cache_write_failed",
+  );
+
+  logger.info("routing_proxy_matrix_completed", {
+    provider: responsePayload.provider,
+    degraded: responsePayload.degraded,
+    targets: req.targets.length,
+  });
+
+  return jsonResponse(responsePayload, 200, { "X-Cache": "MISS" });
+}
+
 export async function handleRoutingProxy(
   req: Request,
   deps: RoutingProxyDeps,
@@ -506,6 +787,23 @@ export async function handleRoutingProxy(
 
   if (!bodyResult.ok) {
     return errorJson("VALIDATION_ERROR", "Invalid JSON body.");
+  }
+
+  if (
+    bodyResult.value !== null &&
+    typeof bodyResult.value === "object" &&
+    "targets" in bodyResult.value
+  ) {
+    const matrixParsed = RoutingMatrixRequestSchema.safeParse(bodyResult.value);
+    if (!matrixParsed.success) {
+      return errorJson("VALIDATION_ERROR", "Invalid routing matrix payload.", {
+        issues: matrixParsed.error.issues.map((i) => ({
+          path: i.path.join("."),
+          message: i.message,
+        })),
+      });
+    }
+    return handleMatrixRequest(matrixParsed.data, userId, deps, logger);
   }
 
   const parsed = RoutingProxyRequestSchema.safeParse(bodyResult.value);

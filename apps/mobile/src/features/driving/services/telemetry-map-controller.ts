@@ -82,8 +82,8 @@ export interface TelemetryMapControllerOptions {
   selfMemberId: string | null;
   peerOpacity?: number;
   laggingThresholdKm?: number;
-  laggingThresholdMin?: number;
   routePolyline?: readonly LatLng[];
+  cumulativeDistances?: readonly number[];
   routeDistanceM?: number | null;
   routeEtaSec?: number | null;
   onRenderLayers?: (layers: RenderedTelemetryLayers) => void;
@@ -116,6 +116,23 @@ function statusLabelFor(
   return "";
 }
 
+function serializeCollection(collection: TelemetryFeatureCollection): string {
+  if (collection.features.length === 0) {
+    return "";
+  }
+  let out = "";
+  for (const f of collection.features) {
+    const p = f.properties;
+    const [lng, lat] = f.geometry.coordinates;
+    out += `${p.memberId}:${lat.toFixed(6)},${lng.toFixed(6)},${p.headingDeg.toFixed(1)},${p.opacity.toFixed(2)},${p.connectivityState},${p.isOffRoute ? 1 : 0};`;
+  }
+  return out;
+}
+
+function buildLayersSignature(layers: RenderedTelemetryLayers): string {
+  return `${serializeCollection(layers.self)}|${serializeCollection(layers.leader)}|${serializeCollection(layers.peers)}`;
+}
+
 /**
  * Imperative high-frequency telemetry controller kept completely outside React render state
  * (`CONST-ARCH-002`). Maintains `Map<string, LiveMemberTrack>`, monotonic `lastSeqByMember`,
@@ -130,7 +147,6 @@ export class TelemetryMapController {
   private selfMemberId: string | null;
   private peerOpacity: number;
   private laggingThresholdKm: number;
-  private laggingThresholdMin: number;
   private routePolyline: readonly LatLng[];
   private cumulativeDistances: number[];
   private routeDistanceM: number | null;
@@ -138,10 +154,21 @@ export class TelemetryMapController {
 
   private readonly onRenderLayers?: (layers: RenderedTelemetryLayers) => void;
   private readonly onLaggingAlertChange?: (alert: LaggingAlert | null) => void;
+  private readonly layerListeners = new Set<
+    (layers: RenderedTelemetryLayers) => void
+  >();
   private readonly scheduleFrame: (cb: () => void) => void;
   private readonly now: () => number;
 
   private renderPending = false;
+  private dirty = true;
+  private lastRenderedLayers: RenderedTelemetryLayers = {
+    self: EMPTY_COLLECTION,
+    leader: EMPTY_COLLECTION,
+    peers: EMPTY_COLLECTION,
+  };
+  private lastLaggingAlertKey: string | null | undefined = undefined;
+  private lastEmittedSignature: string | null = null;
   private droppedOutOfOrderCount = 0;
   private droppedInvalidCount = 0;
 
@@ -149,9 +176,12 @@ export class TelemetryMapController {
     this.selfMemberId = options.selfMemberId;
     this.peerOpacity = options.peerOpacity ?? TELEMETRY_DEFAULTS.defaultPeerOpacity;
     this.laggingThresholdKm = options.laggingThresholdKm ?? 2;
-    this.laggingThresholdMin = options.laggingThresholdMin ?? 2;
     this.routePolyline = options.routePolyline ?? [];
-    this.cumulativeDistances = computeCumulativeDistances(this.routePolyline);
+    this.cumulativeDistances =
+      options.cumulativeDistances &&
+      options.cumulativeDistances.length === this.routePolyline.length
+        ? [...options.cumulativeDistances]
+        : computeCumulativeDistances(this.routePolyline);
     this.routeDistanceM = options.routeDistanceM ?? null;
     this.routeEtaSec = options.routeEtaSec ?? null;
     this.onRenderLayers = options.onRenderLayers;
@@ -169,35 +199,51 @@ export class TelemetryMapController {
   }
 
   public setSelfMemberId(memberId: string | null) {
-    this.selfMemberId = memberId;
+    if (this.selfMemberId !== memberId) {
+      this.selfMemberId = memberId;
+      this.dirty = true;
+    }
   }
 
   public setGroupSettings(settings: {
     peerOpacity?: number;
     laggingThresholdKm?: number;
-    laggingThresholdMin?: number;
   }) {
-    if (settings.peerOpacity !== undefined) {
+    let changed = false;
+    if (settings.peerOpacity !== undefined && settings.peerOpacity !== this.peerOpacity) {
       this.peerOpacity = settings.peerOpacity;
+      changed = true;
     }
-    if (settings.laggingThresholdKm !== undefined) {
+    if (
+      settings.laggingThresholdKm !== undefined &&
+      settings.laggingThresholdKm !== this.laggingThresholdKm
+    ) {
       this.laggingThresholdKm = settings.laggingThresholdKm;
+      changed = true;
     }
-    if (settings.laggingThresholdMin !== undefined) {
-      this.laggingThresholdMin = settings.laggingThresholdMin;
+    if (changed) {
+      this.dirty = true;
     }
   }
 
   public setRoutePolyline(
     points: readonly LatLng[],
-    meta?: { distanceM?: number | null; etaSec?: number | null },
+    meta?: {
+      distanceM?: number | null;
+      etaSec?: number | null;
+      cumulativeDistances?: readonly number[];
+    },
   ) {
     this.routePolyline = points;
-    this.cumulativeDistances = computeCumulativeDistances(points);
+    this.cumulativeDistances =
+      meta?.cumulativeDistances && meta.cumulativeDistances.length === points.length
+        ? [...meta.cumulativeDistances]
+        : computeCumulativeDistances(points);
     if (meta) {
       this.routeDistanceM = meta.distanceM ?? null;
       this.routeEtaSec = meta.etaSec ?? null;
     }
+    this.dirty = true;
   }
 
   public setMemberDirectory(members: readonly MemberMetadata[]) {
@@ -213,6 +259,7 @@ export class TelemetryMapController {
         existing.markerColor = member.markerColor;
       }
     }
+    this.dirty = true;
   }
 
   public getTrack(memberId: string): LiveMemberTrack | undefined {
@@ -327,18 +374,85 @@ export class TelemetryMapController {
       recoveryTransition,
     });
 
+    this.dirty = true;
     this.requestRender(receivedAtMs);
     return true;
   }
 
+  public subscribeRenderLayers(
+    listener: (layers: RenderedTelemetryLayers) => void,
+  ): () => void {
+    this.layerListeners.add(listener);
+    return () => {
+      this.layerListeners.delete(listener);
+    };
+  }
+
+  public hasActiveAnimations(nowMs?: number): boolean {
+    const currentMs = nowMs ?? this.now();
+    for (const track of this.tracks.values()) {
+      if (track.recoveryTransition !== null) {
+        return true;
+      }
+      if (track.memberId !== this.selfMemberId) {
+        const elapsedMs = currentMs - track.lastReceivedAtMs;
+        if (
+          elapsedMs >= TELEMETRY_DEFAULTS.deadReckoningStartMs &&
+          elapsedMs < TELEMETRY_DEFAULTS.deadReckoningMaxMs
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public hasRemoteTracks(): boolean {
+    for (const track of this.tracks.values()) {
+      if (track.memberId !== this.selfMemberId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Advances Dead Reckoning projections and active reconnect interpolations.
+   * Emits to listeners only when rendered layer content actually changes.
+   * Short-circuits and returns the cached layer reference when clean with no
+   * active animations or remote peers.
    */
   public tick(nowMs?: number): RenderedTelemetryLayers {
     const currentMs = nowMs ?? this.now();
+    if (!this.dirty && !this.hasActiveAnimations(currentMs) && !this.hasRemoteTracks()) {
+      return this.lastRenderedLayers;
+    }
     const layers = this.buildLayers(currentMs);
-    this.onRenderLayers?.(layers);
+    this.dirty = false;
+    this.lastRenderedLayers = layers;
+    const signature = buildLayersSignature(layers);
+    if (signature !== this.lastEmittedSignature) {
+      this.lastEmittedSignature = signature;
+      this.emitLayers(layers);
+    }
     return layers;
+  }
+
+  private emitLayers(layers: RenderedTelemetryLayers) {
+    this.onRenderLayers?.(layers);
+    for (const listener of this.layerListeners) {
+      listener(layers);
+    }
+  }
+
+  private notifyLaggingAlert(alert: LaggingAlert | null) {
+    const key = alert
+      ? `${alert.memberId}:${alert.reason}:${Math.round(alert.distanceBehindLeaderM)}:${Math.round(alert.stoppedDurationSec)}`
+      : null;
+    if (key !== this.lastLaggingAlertKey) {
+      this.lastLaggingAlertKey = key;
+      this.onLaggingAlertChange?.(alert);
+    }
   }
 
   private requestRender(explicitNowMs?: number) {
@@ -349,7 +463,10 @@ export class TelemetryMapController {
     this.scheduleFrame(() => {
       this.renderPending = false;
       const layers = this.buildLayers(explicitNowMs ?? this.now());
-      this.onRenderLayers?.(layers);
+      this.dirty = false;
+      this.lastRenderedLayers = layers;
+      this.lastEmittedSignature = buildLayersSignature(layers);
+      this.emitLayers(layers);
     });
   }
 
@@ -437,24 +554,6 @@ export class TelemetryMapController {
       }
     }
 
-    const visibleRemotes = filterVisiblePeers(
-      selfProgressSM,
-      remoteTracks.map((t) => ({
-        ...t,
-        progressSM: t.displayProgressSM,
-        isOffRoute: t.lastRealFrame.is_off_route,
-      })),
-    );
-
-    const offsets = computeAntiOverlapOffsets(
-      visibleRemotes.map((t) => ({
-        memberId: t.memberId,
-        lat: t.displayLat,
-        lng: t.displayLng,
-      })),
-      selfPoint,
-    );
-
     // 4. Build separated GeoJSON FeatureCollections: self (top), leader (mid), peers (bottom).
     const selfFeatures: TelemetryPointFeature[] = selfTrack
       ? [
@@ -484,68 +583,93 @@ export class TelemetryMapController {
 
     const leaderFeatures: TelemetryPointFeature[] = [];
     const peerFeatures: TelemetryPointFeature[] = [];
+    let lagging: LaggingAlert | null = null;
 
-    for (const track of visibleRemotes) {
-      const [offsetX, offsetY] = offsets.get(track.memberId) ?? [0, 0];
-      const baseOpacity = track.role === "leader" ? 1 : this.peerOpacity;
-      const effectiveOpacity =
-        track.connectivityState === "online" ? baseOpacity : Math.min(baseOpacity, 0.5);
+    if (remoteTracks.length > 0) {
+      const visibleRemotes = filterVisiblePeers(
+        selfProgressSM,
+        remoteTracks.map((t) => ({
+          ...t,
+          progressSM: t.displayProgressSM,
+          isOffRoute: t.lastRealFrame.is_off_route,
+        })),
+      );
 
-      const latOffsetDeg =
-        offsetY === 0 ? 0 : (offsetY * ANTI_OVERLAP_METERS_PER_PX) / METERS_PER_DEG_LAT;
-      const cosLat = Math.max(0.01, Math.cos((track.displayLat * Math.PI) / 180));
-      const lngOffsetDeg =
-        offsetX === 0
-          ? 0
-          : (offsetX * ANTI_OVERLAP_METERS_PER_PX) / (METERS_PER_DEG_LAT * cosLat);
+      const offsets = computeAntiOverlapOffsets(
+        visibleRemotes.map((t) => ({
+          memberId: t.memberId,
+          lat: t.displayLat,
+          lng: t.displayLng,
+        })),
+        selfPoint,
+      );
 
-      const feature: TelemetryPointFeature = {
-        type: "Feature",
-        geometry: {
-          type: "Point",
-          coordinates: [track.displayLng + lngOffsetDeg, track.displayLat + latOffsetDeg],
-        },
-        properties: {
-          memberId: track.memberId,
-          displayName: track.displayName,
-          role: track.role,
-          markerColor: track.markerColor,
-          headingDeg: track.displayHeadingDeg,
-          opacity: effectiveOpacity,
-          offsetX,
-          offsetY,
-          translate: [offsetX, offsetY],
-          connectivityState: track.connectivityState,
-          statusLabel: statusLabelFor(track.connectivityState),
-          isOffRoute: track.isOffRoute,
-        },
-      };
+      for (const track of visibleRemotes) {
+        const [offsetX, offsetY] = offsets.get(track.memberId) ?? [0, 0];
+        const baseOpacity = track.role === "leader" ? 1 : this.peerOpacity;
+        const effectiveOpacity =
+          track.connectivityState === "online" ? baseOpacity : Math.min(baseOpacity, 0.5);
 
-      if (track.role === "leader") {
-        leaderFeatures.push(feature);
-      } else {
-        peerFeatures.push(feature);
+        const latOffsetDeg =
+          offsetY === 0 ? 0 : (offsetY * ANTI_OVERLAP_METERS_PER_PX) / METERS_PER_DEG_LAT;
+        const cosLat = Math.max(0.01, Math.cos((track.displayLat * Math.PI) / 180));
+        const lngOffsetDeg =
+          offsetX === 0
+            ? 0
+            : (offsetX * ANTI_OVERLAP_METERS_PER_PX) / (METERS_PER_DEG_LAT * cosLat);
+
+        const feature: TelemetryPointFeature = {
+          type: "Feature",
+          geometry: {
+            type: "Point",
+            coordinates: [track.displayLng + lngOffsetDeg, track.displayLat + latOffsetDeg],
+          },
+          properties: {
+            memberId: track.memberId,
+            displayName: track.displayName,
+            role: track.role,
+            markerColor: track.markerColor,
+            headingDeg: track.displayHeadingDeg,
+            opacity: effectiveOpacity,
+            offsetX,
+            offsetY,
+            translate: [offsetX, offsetY],
+            connectivityState: track.connectivityState,
+            statusLabel: statusLabelFor(track.connectivityState),
+            isOffRoute: track.isOffRoute,
+          },
+        };
+
+        if (track.role === "leader") {
+          leaderFeatures.push(feature);
+        } else {
+          peerFeatures.push(feature);
+        }
       }
+
+      // 5. Compute peripheral lagging alert across all eligible drivers (FR-012).
+      const laggingMembers = [];
+      for (const t of this.tracks.values()) {
+        laggingMembers.push({
+          memberId: t.memberId,
+          displayName: t.displayName,
+          role: t.role,
+          isCopilot: t.isCopilot,
+          isHiddenOnMap: t.isHiddenOnMap,
+          isOffRoute: t.lastRealFrame.is_off_route,
+          progressSM: t.displayProgressSM,
+          stoppedDurationSec:
+            t.stoppedSinceMs !== null ? Math.max(0, (nowMs - t.stoppedSinceMs) / 1000) : 0,
+        });
+      }
+      lagging = computeLaggingAlert({
+        members: laggingMembers,
+        thresholdKm: this.laggingThresholdKm,
+        selfMemberId: this.selfMemberId,
+      });
     }
 
-    // 5. Compute peripheral lagging alert across all eligible drivers (FR-012).
-    const lagging = computeLaggingAlert({
-      members: Array.from(this.tracks.values()).map((t) => ({
-        memberId: t.memberId,
-        displayName: t.displayName,
-        role: t.role,
-        isCopilot: t.isCopilot,
-        isHiddenOnMap: t.isHiddenOnMap,
-        isOffRoute: t.lastRealFrame.is_off_route,
-        progressSM: t.displayProgressSM,
-        stoppedDurationSec:
-          t.stoppedSinceMs !== null ? Math.max(0, (nowMs - t.stoppedSinceMs) / 1000) : 0,
-      })),
-      thresholdKm: this.laggingThresholdKm,
-      thresholdMin: this.laggingThresholdMin,
-      selfMemberId: this.selfMemberId,
-    });
-    this.onLaggingAlertChange?.(lagging);
+    this.notifyLaggingAlert(lagging);
 
     return {
       self: selfFeatures.length > 0 ? { type: "FeatureCollection", features: selfFeatures } : EMPTY_COLLECTION,
@@ -563,11 +687,15 @@ export class TelemetryMapController {
   public clear() {
     this.tracks.clear();
     this.lastSeqByMember.clear();
-    this.onRenderLayers?.({
+    this.lastEmittedSignature = null;
+    this.lastLaggingAlertKey = null;
+    this.dirty = false;
+    this.lastRenderedLayers = {
       self: EMPTY_COLLECTION,
       leader: EMPTY_COLLECTION,
       peers: EMPTY_COLLECTION,
-    });
+    };
+    this.emitLayers(this.lastRenderedLayers);
     this.onLaggingAlertChange?.(null);
   }
 }

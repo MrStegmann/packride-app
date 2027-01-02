@@ -14,7 +14,6 @@ import {
   MemberRoleSchema,
   PoiCategorySchema,
   ProposalStatusSchema,
-  Top3LayoutSchema,
   TripStatusSchema,
   UuidV4Schema,
   VoiceIntentSchema,
@@ -167,7 +166,6 @@ describe("domain enums and marker color palette", () => {
       "diesel",
       "electrico",
     ]);
-    expect(Top3LayoutSchema.options).toEqual(["separated", "unified"]);
     expect(TripStatusSchema.options).toEqual([
       "planning",
       "driving",

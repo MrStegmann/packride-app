@@ -1,9 +1,12 @@
 import { type ComponentRef, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import MapLibreGL from "@maplibre/maplibre-react-native";
-import { Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import Svg, { Circle, Path, Polygon } from "react-native-svg";
+import { StyleSheet, Switch, Text, View, useWindowDimensions } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
+import Svg, { Circle, Line, Path } from "react-native-svg";
+import { CompassButton, type CompassButtonHandle } from "./CompassButton.tsx";
 import {
   computeCumulativeDistances,
+  evaluateNearestStops,
   haversineDistanceMeters,
   slicePolylineFromPoint,
   type LatLng,
@@ -11,10 +14,14 @@ import {
 import {
   TELEMETRY_DEFAULTS,
   type ExclusionKey,
+  type PoiCategory,
+  type PoiDTO,
   type RouteOptions,
   type RoutePoint,
   type RouteWaypointDTO,
+  type VehicleProfileDTO,
 } from "@packride/shared-types";
+import { calculateEstimatedRangeKm } from "@packride/vehicle-catalog";
 import { PlaceSearchBar } from "../../route-planning/components/PlaceSearchBar.tsx";
 import {
   EXCLUSION_LABELS,
@@ -23,7 +30,6 @@ import {
 import { subscribeToGpsLocation } from "../../route-planning/services/current-location.ts";
 import { OPENFREEMAP_STYLE_URL } from "../../route-planning/services/offline-corridor.ts";
 import type { RouteProxyClient } from "../../route-planning/services/route-proxy-client.ts";
-import { USER_UI_PREF_KEYS, uiPrefs } from "../../../shared/mmkv-prefs.ts";
 import {
   applyDrivingOrientationLock,
   restorePortraitOrientation,
@@ -38,10 +44,27 @@ import { GpsPermissionBanner } from "./GpsPermissionBanner.tsx";
 import { LaggingPill } from "./LaggingPill.tsx";
 import { SpeedLimitBadge } from "./SpeedLimitBadge.tsx";
 import { TripSummaryPanel } from "./TripSummaryPanel.tsx";
+import { PoiCategoryPicker } from "../../pois/components/PoiCategoryPicker.tsx";
+import {
+  FUEL_MARKER_ASSET,
+  FUEL_MARKER_IMAGE_NAME,
+  FuelStopHighlightLayer,
+  PoiMapLayer,
+  partitionPoisForMap,
+} from "../../pois/components/PoiMapLayer.tsx";
+import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
+import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
+import {
+  dispatchOfflineVoiceUtterance,
+  type OfflineVoiceInputAdapter,
+} from "../../pois/services/offline-voice-adapter.ts";
+import { NearestStopsWidget } from "../../pois/components/NearestStopsWidget.tsx";
+import type { PoisStoreState } from "../../pois/store/use-pois-store.ts";
 import type { StoreApi, UseBoundStore } from "zustand";
 
 export interface DrivingScreenProps {
   routePolyline: readonly LatLng[];
+  cumulativeDistances?: readonly number[];
   waypoints?: readonly RouteWaypointDTO[];
   controller: TelemetryMapController;
   useDrivingStore: UseBoundStore<StoreApi<DrivingStore>>;
@@ -49,6 +72,7 @@ export interface DrivingScreenProps {
   onEndTrip?: () => void;
   isLeader?: boolean;
   isRerouting?: boolean;
+  destination?: RoutePoint | null;
   destinationLabel?: string | null;
   totalDistanceM?: number | null;
   etaSec?: number | null;
@@ -59,6 +83,18 @@ export interface DrivingScreenProps {
   onToggleExclusion?: (key: ExclusionKey) => void;
   onChangeDestination?: (point: RoutePoint) => void;
   onAddWaypoint?: (point: RoutePoint) => void;
+  onRemoveWaypoint?: (waypointId: string) => void;
+  usePoisStore?: UseBoundStore<StoreApi<PoisStoreState>>;
+  voiceInputAdapter?: OfflineVoiceInputAdapter;
+  isCopilot?: boolean;
+  isSoloRider?: boolean;
+  onProposePoiStop?: (poi: PoiDTO) => void | Promise<void>;
+  currentDistanceKm?: number;
+  stopFrequencyKm?: number;
+  vehicleId?: string | null;
+  tankCapacityL?: number | null;
+  currentFuelPct?: number | null;
+  activeVehicle?: VehicleProfileDTO | null;
 }
 
 const EMPTY_GEOJSON: TelemetryFeatureCollection = {
@@ -66,8 +102,68 @@ const EMPTY_GEOJSON: TelemetryFeatureCollection = {
   features: [],
 };
 
+const EMPTY_POIS: PoiDTO[] = [];
+const EMPTY_POI_CATEGORIES: PoiCategory[] = [];
+const EMPTY_ROUTE_METRICS: Record<
+  string,
+  { distance_m: number | null; duration_sec: number | null }
+> = {};
+
+export const LONG_PRESS_MAX_MOVE_PX = 16;
+export const LONG_PRESS_REGION_COOLDOWN_MS = 300;
+
+export function shouldIgnoreLongPressAfterPan(input: {
+  touchStart: { x: number; y: number } | null;
+  touchLast: { x: number; y: number } | null;
+  lastRegionChangeAtMs: number;
+  nowMs: number;
+  maxMovePx?: number;
+  regionCooldownMs?: number;
+}): boolean {
+  const maxMovePx = input.maxMovePx ?? LONG_PRESS_MAX_MOVE_PX;
+  const regionCooldownMs = input.regionCooldownMs ?? LONG_PRESS_REGION_COOLDOWN_MS;
+  if (
+    input.lastRegionChangeAtMs > 0 &&
+    input.nowMs - input.lastRegionChangeAtMs < regionCooldownMs
+  ) {
+    return true;
+  }
+  if (input.touchStart && input.touchLast) {
+    const dx = input.touchLast.x - input.touchStart.x;
+    const dy = input.touchLast.y - input.touchStart.y;
+    if (Math.hypot(dx, dy) > maxMovePx) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function shouldTransitionToFreeCamera(state: {
+  gpsPermissionStatus: string;
+  isFollowing: boolean;
+  cameraMode: string;
+}): boolean {
+  if (state.gpsPermissionStatus === "denied") {
+    return false;
+  }
+  return state.isFollowing || state.cameraMode !== "free";
+}
+
+function serializeLayerSignature(collection: TelemetryFeatureCollection): string {
+  if (collection.features.length === 0) {
+    return "";
+  }
+  let out = "";
+  for (const f of collection.features) {
+    const p = f.properties;
+    const [lng, lat] = f.geometry.coordinates;
+    out += `${p.memberId}:${lat.toFixed(6)},${lng.toFixed(6)},${p.headingDeg.toFixed(1)},${p.opacity.toFixed(2)},${p.connectivityState},${p.isOffRoute ? 1 : 0};`;
+  }
+  return out;
+}
+
 const DEFAULT_CENTER: [number, number] = [-4.4214, 36.7213];
-const ROUTE_TRIM_MIN_MOVE_M = 5;
+const ROUTE_TRIM_MIN_MOVE_M = 15;
 const PORTRAIT_CAMERA_PADDING_TOP = 220;
 const MOTO_MARKER_IMAGE_NAME = "moto-marker";
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -95,12 +191,23 @@ function BackIcon({ size = 20, color = "#F8FAFC" }: { size?: number; color?: str
   );
 }
 
-function CompassIcon({ size = 24 }: { size?: number }) {
+function CrosshairIcon({
+  size = 22,
+  color = "#CBD5E1",
+  showCenterDot = false,
+}: {
+  size?: number;
+  color?: string;
+  showCenterDot?: boolean;
+}) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-      <Polygon points="12,2.5 15.5,12 12,10.5 8.5,12" fill="#EF4444" />
-      <Polygon points="12,21.5 15.5,12 12,13.5 8.5,12" fill="#CBD5E1" />
-      <Circle cx="12" cy="12" r="1.5" fill="#FFFFFF" />
+      <Circle cx={12} cy={12} r={7} stroke={color} strokeWidth={2} />
+      <Line x1={12} y1={2} x2={12} y2={6.5} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={12} y1={17.5} x2={12} y2={22} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={2} y1={12} x2={6.5} y2={12} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      <Line x1={17.5} y1={12} x2={22} y2={12} stroke={color} strokeWidth={2} strokeLinecap="round" />
+      {showCenterDot ? <Circle cx={12} cy={12} r={2.5} fill={color} /> : null}
     </Svg>
   );
 }
@@ -128,7 +235,7 @@ function hasCameraTargetChanged(
   const lngDiff = Math.abs(next.lng - prev.lng);
   const zoomDiff = Math.abs(next.zoom - prev.zoom);
   const headingDiff = Math.abs((((next.heading - prev.heading + 540) % 360) + 360) % 360 - 180);
-  return latDiff > 1e-5 || lngDiff > 1e-5 || zoomDiff >= 0.05 || headingDiff >= 2;
+  return latDiff > 2e-5 || lngDiff > 2e-5 || zoomDiff >= 0.1 || headingDiff >= 3;
 }
 
 /**
@@ -142,6 +249,7 @@ function hasCameraTargetChanged(
  */
 export function DrivingScreen({
   routePolyline,
+  cumulativeDistances: cumulativeDistancesProp,
   waypoints = [],
   controller,
   useDrivingStore,
@@ -149,6 +257,7 @@ export function DrivingScreen({
   onEndTrip,
   isLeader = false,
   isRerouting = false,
+  destination = null,
   destinationLabel = null,
   totalDistanceM = null,
   etaSec = null,
@@ -159,7 +268,137 @@ export function DrivingScreen({
   onToggleExclusion,
   onChangeDestination,
   onAddWaypoint,
+  onRemoveWaypoint,
+  usePoisStore: poisStoreHook,
+  voiceInputAdapter,
+  isCopilot = false,
+  isSoloRider = false,
+  onProposePoiStop,
+  currentDistanceKm,
+  stopFrequencyKm,
+  vehicleId = null,
+  tankCapacityL = null,
+  currentFuelPct = null,
+  activeVehicle = null,
 }: DrivingScreenProps) {
+  const hasPoisStore = Boolean(poisStoreHook);
+  const pois = poisStoreHook ? poisStoreHook((s) => s.pois) : EMPTY_POIS;
+  const routeMetricsByPoiId = poisStoreHook
+    ? poisStoreHook((s) => s.routeMetricsByPoiId)
+    : EMPTY_ROUTE_METRICS;
+  const groupDefaultCategories = poisStoreHook
+    ? poisStoreHook((s) => s.groupDefaultCategories)
+    : EMPTY_POI_CATEGORIES;
+  const localCategoryOverride = poisStoreHook
+    ? poisStoreHook((s) => s.localCategoryOverride)
+    : null;
+  const poisUserProgressM = poisStoreHook
+    ? poisStoreHook((s) => s.userProgressM)
+    : 0;
+  const wasNextFuelVisible = poisStoreHook
+    ? poisStoreHook((s) => s.wasNextFuelVisible)
+    : false;
+  const acceptedStopPoi = poisStoreHook
+    ? poisStoreHook((s) => s.acceptedStopPoi)
+    : null;
+  const pricesOutOfCoverage = poisStoreHook
+    ? poisStoreHook((s) => s.pricesOutOfCoverage)
+    : false;
+  const reminder = poisStoreHook ? poisStoreHook((s) => s.reminder) : null;
+  const noCandidateNotice = poisStoreHook
+    ? poisStoreHook((s) => s.noCandidateNotice)
+    : false;
+  const refuelPromptVisible = poisStoreHook
+    ? poisStoreHook((s) => s.refuelPromptVisible)
+    : false;
+  const refuelPromptStation = poisStoreHook
+    ? poisStoreHook((s) => s.refuelPromptStation)
+    : null;
+
+  const effectivePoiCategories = useMemo(
+    () => localCategoryOverride ?? groupDefaultCategories,
+    [localCategoryOverride, groupDefaultCategories],
+  );
+  const visiblePois = useMemo(() => {
+    if (!hasPoisStore) return EMPTY_POIS;
+    const activeSet = new Set(effectivePoiCategories);
+    return pois.filter((poi) => activeSet.has(poi.category));
+  }, [hasPoisStore, pois, effectivePoiCategories]);
+  const effectiveRemainingRangeKm = useMemo(
+    () =>
+      activeVehicle
+        ? calculateEstimatedRangeKm(activeVehicle, currentDistanceKm ?? 0)
+        : null,
+    [activeVehicle, currentDistanceKm],
+  );
+  const nearestStopsResult = useMemo(() => {
+    if (!hasPoisStore) return null;
+    const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
+    const poisForRanking = hasMetrics
+      ? pois.map((poi) => {
+          const metrics = routeMetricsByPoiId[poi.id];
+          if (!metrics) {
+            return poi;
+          }
+          return {
+            ...poi,
+            route_distance_m: metrics.distance_m,
+            route_duration_sec: metrics.duration_sec,
+          };
+        })
+      : pois;
+    return evaluateNearestStops(
+      poisForRanking,
+      poisUserProgressM,
+      effectivePoiCategories,
+      {
+        remainingRangeKm: effectiveRemainingRangeKm,
+        wasNextFuelVisible,
+      },
+    );
+  }, [
+    hasPoisStore,
+    pois,
+    routeMetricsByPoiId,
+    poisUserProgressM,
+    effectivePoiCategories,
+    effectiveRemainingRangeKm,
+    wasNextFuelVisible,
+  ]);
+  const waypointsKey = useMemo(
+    () =>
+      waypoints
+        .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
+        .join("|"),
+    [waypoints],
+  );
+  const stableWaypointsRef = useRef<{ key: string; value: readonly RouteWaypointDTO[] }>({
+    key: waypointsKey,
+    value: waypoints,
+  });
+  if (stableWaypointsRef.current.key !== waypointsKey) {
+    stableWaypointsRef.current = { key: waypointsKey, value: waypoints };
+  }
+  const stableWaypoints = stableWaypointsRef.current.value;
+  const {
+    otherPois,
+    regularFuelPois,
+    activeFuelStopPois,
+    matchedWaypointIds,
+  } = useMemo(
+    () => partitionPoisForMap(visiblePois, stableWaypoints, acceptedStopPoi),
+    [visiblePois, stableWaypoints, acceptedStopPoi],
+  );
+  const backgroundPois = useMemo(
+    () => [...otherPois, ...regularFuelPois],
+    [otherPois, regularFuelPois],
+  );
+  const handleSelectPoi = useCallback(
+    (poi: PoiDTO) => {
+      void onProposePoiStop?.(poi);
+    },
+    [onProposePoiStop],
+  );
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const isLandscape = windowWidth > windowHeight;
   const followCameraPadding = useMemo(
@@ -178,10 +417,16 @@ export function DrivingScreen({
 
   const [selectedPlace, setSelectedPlace] = useState<RoutePoint | null>(null);
   const [showRouteOptions, setShowRouteOptions] = useState(false);
+  const [focusRequest, setFocusRequest] = useState<{
+    lat: number;
+    lng: number;
+    seq: number;
+  } | null>(null);
   const [isMapReady, setIsMapReady] = useState(false);
   const [selfPosition, setSelfPosition] = useState<LatLng | null>(null);
-  const [mapHeadingDeg, setMapHeadingDeg] = useState(0);
+  const compassRef = useRef<CompassButtonHandle | null>(null);
   const lastHeadingRef = useRef(0);
+  const focusSeqRef = useRef(0);
   const cameraRef = useRef<ComponentRef<typeof MapLibreGL.Camera>>(null);
   const selfSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
   const leaderSourceRef = useRef<ComponentRef<typeof MapLibreGL.ShapeSource>>(null);
@@ -191,7 +436,15 @@ export function DrivingScreen({
   const isFollowingRef = useRef(true);
   const isUserTouchingRef = useRef(false);
   const userInteractionLockUntilRef = useRef(0);
+  const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
+  const touchLastPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastRegionChangeAtRef = useRef(0);
+  const lastSelfSigRef = useRef<string | null>(null);
+  const lastLeaderSigRef = useRef<string | null>(null);
+  const lastPeersSigRef = useRef<string | null>(null);
   const latestSelfFeatureRef = useRef<TelemetryFeatureCollection["features"][number] | null>(null);
+  const fallbackGpsUnsubRef = useRef<(() => void) | null>(null);
+  const lastTrimSegmentIndexRef = useRef<number | undefined>(undefined);
   const deviceCoordRef = useRef<[number, number] | null>(null);
   const lastTrimmedPosRef = useRef<LatLng | null>(null);
   const hasCenteredOnDeviceRef = useRef(false);
@@ -214,16 +467,75 @@ export function DrivingScreen({
   const laggingAlert = useDrivingStore((s) => s.laggingAlert);
   const gpsPermissionStatus = useDrivingStore((s) => s.gpsPermissionStatus);
   const isChannelConnected = useDrivingStore((s) => s.isChannelConnected);
-  const autoRotateEnabled = useDrivingStore((s) => s.autoRotateEnabled);
   const tripTotalDistanceM = useDrivingStore((s) => s.tripTotalDistanceM);
   const setCameraMode = useDrivingStore((s) => s.setCameraMode);
-  const setAutoRotateEnabled = useDrivingStore((s) => s.setAutoRotateEnabled);
   const setTripTotalDistanceM = useDrivingStore((s) => s.setTripTotalDistanceM);
 
+  const effectiveCurrentDistanceKm =
+    currentDistanceKm !== undefined ? currentDistanceKm : ownProgressSM / 1000;
+
+  useEffect(() => {
+    if (!voiceInputAdapter || !poisStoreHook) {
+      return;
+    }
+    return voiceInputAdapter.subscribe((utterance) => {
+      const store = poisStoreHook.getState();
+      void dispatchOfflineVoiceUtterance({
+        utterance,
+        reminderStatus: store.reminder.status,
+        onReminderVoice: (text) =>
+          store.handleReminderVoice(
+            text,
+            effectiveCurrentDistanceKm,
+            stopFrequencyKm,
+            effectiveRemainingRangeKm,
+          ),
+        onNearestStopVoice: (text) =>
+          store.handleNearestStopVoice(text, effectiveRemainingRangeKm),
+      });
+    });
+  }, [
+    effectiveCurrentDistanceKm,
+    effectiveRemainingRangeKm,
+    poisStoreHook,
+    stopFrequencyKm,
+    voiceInputAdapter,
+  ]);
+  const effectiveCurrentFuelPct = useMemo(() => {
+    if (currentFuelPct !== null) {
+      return currentFuelPct;
+    }
+    if (!activeVehicle) {
+      return null;
+    }
+    const fullRangeKm =
+      activeVehicle.tank_capacity_l && activeVehicle.avg_consumption_l_100km
+        ? (activeVehicle.tank_capacity_l /
+            activeVehicle.avg_consumption_l_100km) *
+          100
+        : null;
+    const estRangeKm = calculateEstimatedRangeKm(
+      activeVehicle,
+      effectiveCurrentDistanceKm,
+    );
+    if (estRangeKm === null || fullRangeKm === null || fullRangeKm <= 0) {
+      return null;
+    }
+    return Math.min(100, Math.max(0, (estRangeKm / fullRangeKm) * 100));
+  }, [currentFuelPct, activeVehicle, effectiveCurrentDistanceKm]);
+
   const cumulativeRouteDistances = useMemo(
-    () => computeCumulativeDistances(routePolyline),
-    [routePolyline],
+    () =>
+      cumulativeDistancesProp &&
+      cumulativeDistancesProp.length === routePolyline.length
+        ? cumulativeDistancesProp
+        : computeCumulativeDistances(routePolyline),
+    [cumulativeDistancesProp, routePolyline],
   );
+
+  useEffect(() => {
+    lastTrimSegmentIndexRef.current = undefined;
+  }, [routePolyline]);
 
   const routeLengthM =
     cumulativeRouteDistances[cumulativeRouteDistances.length - 1] ?? 0;
@@ -259,14 +571,19 @@ export function DrivingScreen({
   })();
 
   const routeGeoJson = useMemo(() => {
-    const basePoints =
-      selfPosition && routePolyline.length >= 2
-        ? slicePolylineFromPoint(
-            selfPosition,
-            routePolyline,
-            cumulativeRouteDistances,
-          ).remainingPoints
-        : routePolyline;
+    let basePoints: readonly LatLng[];
+    if (selfPosition && routePolyline.length >= 2) {
+      const sliced = slicePolylineFromPoint(
+        selfPosition,
+        routePolyline,
+        cumulativeRouteDistances,
+        lastTrimSegmentIndexRef.current,
+      );
+      lastTrimSegmentIndexRef.current = sliced.segmentIndex;
+      basePoints = sliced.remainingPoints;
+    } else {
+      basePoints = routePolyline;
+    }
     const coords = basePoints.map((p) => [p.lng, p.lat]);
     return {
       type: "Feature" as const,
@@ -281,20 +598,22 @@ export function DrivingScreen({
   const waypointsGeoJson = useMemo(
     () => ({
       type: "FeatureCollection" as const,
-      features: waypoints.map((wp) => ({
-        type: "Feature" as const,
-        geometry: {
-          type: "Point" as const,
-          coordinates: [wp.lng, wp.lat],
-        },
-        properties: {
-          id: wp.id,
-          order: wp.order,
-          label: wp.label,
-        },
-      })),
+      features: waypoints
+        .filter((wp) => !matchedWaypointIds.has(wp.id))
+        .map((wp) => ({
+          type: "Feature" as const,
+          geometry: {
+            type: "Point" as const,
+            coordinates: [wp.lng, wp.lat],
+          },
+          properties: {
+            id: wp.id,
+            order: wp.order,
+            label: wp.label,
+          },
+        })),
     }),
-    [waypoints],
+    [waypoints, matchedWaypointIds],
   );
 
   const selectedPlaceGeoJson = useMemo(() => {
@@ -321,6 +640,16 @@ export function DrivingScreen({
   const handleMapLongPress = useCallback(
     (feature: GeoJSON.Feature) => {
       if (!isLeader || (!onAddWaypoint && !onChangeDestination)) {
+        return;
+      }
+      if (
+        shouldIgnoreLongPressAfterPan({
+          touchStart: touchStartPosRef.current,
+          touchLast: touchLastPosRef.current,
+          lastRegionChangeAtMs: lastRegionChangeAtRef.current,
+          nowMs: Date.now(),
+        })
+      ) {
         return;
       }
       if (feature.geometry.type !== "Point") {
@@ -376,7 +705,7 @@ export function DrivingScreen({
         pitch: TELEMETRY_DEFAULTS.cameraPitchDeg,
         zoomLevel: target.zoom,
         padding: followCameraPaddingRef.current,
-        animationDuration: 200,
+        animationDuration: 850,
         animationMode: "easeTo",
       });
     },
@@ -410,6 +739,7 @@ export function DrivingScreen({
     userInteractionLockUntilRef.current = 0;
     isFollowingRef.current = true;
     lastCameraTargetRef.current = null;
+    setFocusRequest(null);
     if (!cameraRef.current) {
       // Camera is unmounted in "free" mode to clear Fabric's stale `stop` prop.
       // Center once it remounts after `setCameraMode("follow")`.
@@ -495,13 +825,25 @@ export function DrivingScreen({
   }, [clearRecenterTimer, recenterCamera, useDrivingStore]);
 
   const handleManualInteraction = useCallback(() => {
-    if (useDrivingStore.getState().gpsPermissionStatus === "denied") {
+    const state = useDrivingStore.getState();
+    if (state.gpsPermissionStatus === "denied") {
+      return;
+    }
+    userInteractionLockUntilRef.current =
+      Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
+    if (
+      !shouldTransitionToFreeCamera({
+        gpsPermissionStatus: state.gpsPermissionStatus,
+        isFollowing: isFollowingRef.current,
+        cameraMode: state.cameraMode,
+      })
+    ) {
+      setFocusRequest((prev) => (prev === null ? prev : null));
       return;
     }
     isFollowingRef.current = false;
-    userInteractionLockUntilRef.current =
-      Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
     lastCameraTargetRef.current = null;
+    setFocusRequest(null);
     clearRecenterTimer();
     setCameraMode("free");
     if (!isUserTouchingRef.current) {
@@ -509,20 +851,56 @@ export function DrivingScreen({
     }
   }, [clearRecenterTimer, scheduleAutoRecenter, setCameraMode, useDrivingStore]);
 
-  const syncMapHeading = useCallback((heading: unknown) => {
-    if (typeof heading !== "number" || !Number.isFinite(heading)) {
+  const handleFocusPoint = useCallback(
+    (point: { lat: number; lng: number }) => {
+      clearRecenterTimer();
+      isFollowingRef.current = false;
+      isUserTouchingRef.current = false;
+      lastCameraTargetRef.current = null;
+      userInteractionLockUntilRef.current =
+        Date.now() + TELEMETRY_DEFAULTS.cameraRecenterTimeoutMs;
+      setCameraMode("free");
+      focusSeqRef.current += 1;
+      setFocusRequest({
+        lat: point.lat,
+        lng: point.lng,
+        seq: focusSeqRef.current,
+      });
+    },
+    [clearRecenterTimer, setCameraMode],
+  );
+
+  useEffect(() => {
+    if (!focusRequest || !cameraRef.current) {
       return;
     }
-    const normalized = ((heading % 360) + 360) % 360;
-    const diff = Math.abs(
-      (((normalized - lastHeadingRef.current + 540) % 360) + 360) % 360 - 180,
-    );
-    if (diff < 1) {
-      return;
-    }
-    lastHeadingRef.current = normalized;
-    setMapHeadingDeg(normalized);
-  }, []);
+    cameraRef.current.setCamera({
+      centerCoordinate: [focusRequest.lng, focusRequest.lat],
+      zoomLevel: 15,
+      pitch: 0,
+      heading: 0,
+      animationDuration: 500,
+      animationMode: "flyTo",
+    });
+  }, [focusRequest]);
+
+  const syncMapHeading = useCallback(
+    (heading: unknown, commitAccessibilityLabel = false) => {
+      if (typeof heading !== "number" || !Number.isFinite(heading)) {
+        return;
+      }
+      const normalized = ((heading % 360) + 360) % 360;
+      const diff = Math.abs(
+        (((normalized - lastHeadingRef.current + 540) % 360) + 360) % 360 - 180,
+      );
+      if (diff < 1 && !commitAccessibilityLabel) {
+        return;
+      }
+      lastHeadingRef.current = normalized;
+      compassRef.current?.setHeading(normalized, commitAccessibilityLabel);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (
@@ -552,38 +930,13 @@ export function DrivingScreen({
     hasInitialCameraMountedRef.current = true;
   }, []);
 
-  // Hydrate persisted auto-rotate preference when entering driving mode.
+  // Always detect device orientation while driving and restore portrait on exit.
   useEffect(() => {
-    try {
-      const saved = uiPrefs.getBoolean(USER_UI_PREF_KEYS.drivingAutoRotate);
-      if (typeof saved === "boolean") {
-        setAutoRotateEnabled(saved);
-      }
-    } catch {
-      // Ignore storage read errors and keep current store default.
-    }
-  }, [setAutoRotateEnabled]);
-
-  // Apply screen orientation lock while driving and restore portrait on exit.
-  useEffect(() => {
-    void applyDrivingOrientationLock(autoRotateEnabled);
-  }, [autoRotateEnabled]);
-
-  useEffect(() => {
+    void applyDrivingOrientationLock(true);
     return () => {
       void restorePortraitOrientation();
     };
   }, []);
-
-  const handleToggleAutoRotate = useCallback(() => {
-    const next = !useDrivingStore.getState().autoRotateEnabled;
-    setAutoRotateEnabled(next);
-    try {
-      uiPrefs.setBoolean(USER_UI_PREF_KEYS.drivingAutoRotate, next);
-    } catch {
-      // Ignore storage write errors while keeping runtime state updated.
-    }
-  }, [setAutoRotateEnabled, useDrivingStore]);
 
   // Always start in follow mode when opening the driving map (e.g. after app restart),
   // regardless of any previous cameraMode state.
@@ -706,11 +1059,21 @@ export function DrivingScreen({
     });
   }, []);
 
-  // Continuously subscribe to device GPS fixes when entering driving mode so that
-  // we center immediately (and re-center if the pointer changes before telemetry starts),
-  // even after a cold restart where lastKnownLocation may initially be null.
+  // Subscribe to device GPS fixes as a cold-start fallback when entering driving mode.
+  // Automatically unsubscribes as soon as LocationService/telemetry provides the first
+  // self feature so only a single high-accuracy GPS watcher stays active while driving.
   useEffect(() => {
-    return subscribeToGpsLocation((point) => {
+    if (latestSelfFeatureRef.current) {
+      return;
+    }
+    const unsubscribe = subscribeToGpsLocation((point) => {
+      if (latestSelfFeatureRef.current) {
+        if (fallbackGpsUnsubRef.current) {
+          fallbackGpsUnsubRef.current();
+          fallbackGpsUnsubRef.current = null;
+        }
+        return;
+      }
       const coord: [number, number] = [point.lng, point.lat];
       deviceCoordRef.current = coord;
       if (!lastTrimmedPosRef.current) {
@@ -718,23 +1081,28 @@ export function DrivingScreen({
         lastTrimmedPosRef.current = initialPos;
         setSelfPosition(initialPos);
       }
-      if (!latestSelfFeatureRef.current) {
-        pushFallbackSelfMarker(coord);
-        if (canFollowCamera()) {
-          const force = !hasCenteredOnDeviceRef.current;
-          hasCenteredOnDeviceRef.current = true;
-          applyCameraTarget(
-            {
-              lat: coord[1],
-              lng: coord[0],
-              heading: 0,
-              zoom: BASE_DRIVING_ZOOM,
-            },
-            force,
-          );
-        }
+      pushFallbackSelfMarker(coord);
+      if (canFollowCamera()) {
+        const force = !hasCenteredOnDeviceRef.current;
+        hasCenteredOnDeviceRef.current = true;
+        applyCameraTarget(
+          {
+            lat: coord[1],
+            lng: coord[0],
+            heading: 0,
+            zoom: BASE_DRIVING_ZOOM,
+          },
+          force,
+        );
       }
     });
+    fallbackGpsUnsubRef.current = unsubscribe;
+    return () => {
+      unsubscribe();
+      if (fallbackGpsUnsubRef.current === unsubscribe) {
+        fallbackGpsUnsubRef.current = null;
+      }
+    };
   }, [applyCameraTarget, canFollowCamera, pushFallbackSelfMarker]);
 
   // Once the native map style/map finishes loading, immediately center on the latest
@@ -752,20 +1120,60 @@ export function DrivingScreen({
   // Imperatively push GeoJSON FeatureCollections directly to MapLibre ShapeSources
   // without triggering React re-renders per GPS frame.
   useEffect(() => {
+    let animationInterval: ReturnType<typeof setInterval> | null = null;
+
+    const stopAnimationLoop = () => {
+      if (animationInterval !== null) {
+        clearInterval(animationInterval);
+        animationInterval = null;
+      }
+    };
+
+    const ensureAnimationLoop = () => {
+      if (animationInterval !== null || !controller.hasActiveAnimations()) {
+        return;
+      }
+      animationInterval = setInterval(() => {
+        if (!controller.hasActiveAnimations()) {
+          stopAnimationLoop();
+          return;
+        }
+        controller.tick();
+      }, 250);
+    };
+
     const applyLayers = (layers: RenderedTelemetryLayers) => {
       const selfFeature = layers.self.features[0] ?? null;
-      if (selfFeature) {
-        selfSourceRef.current?.setNativeProps?.({ shape: layers.self });
-      } else if (deviceCoordRef.current) {
-        pushFallbackSelfMarker(deviceCoordRef.current);
-      } else {
-        selfSourceRef.current?.setNativeProps?.({ shape: layers.self });
+      const selfSig = serializeLayerSignature(layers.self);
+      if (selfSig !== lastSelfSigRef.current) {
+        lastSelfSigRef.current = selfSig;
+        if (selfFeature) {
+          selfSourceRef.current?.setNativeProps?.({ shape: layers.self });
+        } else if (deviceCoordRef.current) {
+          pushFallbackSelfMarker(deviceCoordRef.current);
+        } else {
+          selfSourceRef.current?.setNativeProps?.({ shape: layers.self });
+        }
       }
-      leaderSourceRef.current?.setNativeProps?.({ shape: layers.leader });
-      peersSourceRef.current?.setNativeProps?.({ shape: layers.peers });
+
+      const leaderSig = serializeLayerSignature(layers.leader);
+      if (leaderSig !== lastLeaderSigRef.current) {
+        lastLeaderSigRef.current = leaderSig;
+        leaderSourceRef.current?.setNativeProps?.({ shape: layers.leader });
+      }
+
+      const peersSig = serializeLayerSignature(layers.peers);
+      if (peersSig !== lastPeersSigRef.current) {
+        lastPeersSigRef.current = peersSig;
+        peersSourceRef.current?.setNativeProps?.({ shape: layers.peers });
+      }
 
       latestSelfFeatureRef.current = selfFeature;
       if (selfFeature) {
+        if (fallbackGpsUnsubRef.current) {
+          fallbackGpsUnsubRef.current();
+          fallbackGpsUnsubRef.current = null;
+        }
         const [selfLng, selfLat] = selfFeature.geometry.coordinates;
         const nextPos: LatLng = { lat: selfLat, lng: selfLng };
         const prevPos = lastTrimmedPosRef.current;
@@ -783,32 +1191,136 @@ export function DrivingScreen({
         hasCenteredOnSelfRef.current = true;
         moveCameraToSelf(selfFeature, force);
       }
+
+      if (controller.hasActiveAnimations()) {
+        ensureAnimationLoop();
+      } else {
+        stopAnimationLoop();
+      }
     };
 
-    // Initial push + periodic tick for smooth self interpolation, Dead Reckoning, and reconnect easing.
+    const unsubscribe = controller.subscribeRenderLayers(applyLayers);
+    // Initial push; subsequent pushes arrive via controller.subscribeRenderLayers
+    // when frames arrive or while animations / Dead Reckoning are active.
     applyLayers(controller.tick());
-    const interval = setInterval(() => {
-      applyLayers(controller.tick());
-    }, 250);
+
+    // Low-frequency watchdog to transition silent remote peers into Dead Reckoning.
+    const remoteWatchdog = setInterval(() => {
+      if (!controller.hasRemoteTracks()) {
+        return;
+      }
+      controller.tick();
+      if (controller.hasActiveAnimations()) {
+        ensureAnimationLoop();
+      }
+    }, 2000);
 
     return () => {
-      clearInterval(interval);
+      unsubscribe();
+      stopAnimationLoop();
+      clearInterval(remoteWatchdog);
     };
   }, [canFollowCamera, controller, moveCameraToSelf, pushFallbackSelfMarker]);
 
   const isPlanningFallback = gpsPermissionStatus === "denied";
   const isCentered = !isPlanningFallback && cameraMode === "follow";
+  const canShowRouteOptions = Boolean(isLeader && routeOptions && onToggleExclusion);
+  const canShowNearestStopFilters = Boolean(hasPoisStore && nearestStopsResult);
+  const canShowOptionsModal = canShowRouteOptions || canShowNearestStopFilters;
+  const activeRouteExclusionsCount = routeOptions
+    ? Number(routeOptions.avoid_tolls) + Number(routeOptions.avoid_highways)
+    : 0;
+  const hasLocalPoiOverride = Boolean(hasPoisStore && localCategoryOverride !== null);
+
+  const renderOptionsCardContent = () => (
+    <>
+      <View style={styles.optionsCardHeader}>
+        <Text style={styles.optionsCardTitle}>
+          {canShowRouteOptions ? "Preferencias de ruta" : "Paradas más próximas"}
+        </Text>
+        <ActionPressable
+          style={styles.dismissCardBtn}
+          onPress={() => setShowRouteOptions(false)}
+          hitSlop={8}
+          accessibilityRole="button"
+          accessibilityLabel="Cerrar opciones de ruta"
+        >
+          <Text style={styles.dismissCardText}>✕</Text>
+        </ActionPressable>
+      </View>
+      {canShowRouteOptions && routeOptions && onToggleExclusion
+        ? (Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
+            <View
+              key={key}
+              style={[
+                styles.optionToggleRow,
+                isCalculatingRoute && styles.optionToggleRowDisabled,
+              ]}
+            >
+              <Text style={styles.optionToggleLabel}>
+                {EXCLUSION_LABELS[key]}
+              </Text>
+              <Switch
+                value={routeOptions[key]}
+                onValueChange={() => onToggleExclusion(key)}
+                disabled={isCalculatingRoute}
+                trackColor={{
+                  false: "#475569",
+                  true: "#2563EB",
+                }}
+                thumbColor="#F8FAFC"
+                accessibilityLabel={EXCLUSION_LABELS[key]}
+              />
+            </View>
+          ))
+        : null}
+      {canShowNearestStopFilters && poisStoreHook ? (
+        <>
+          {canShowRouteOptions ? (
+            <>
+              <View style={styles.optionsSectionDivider} />
+              <Text style={styles.optionsCardTitle}>Paradas más próximas</Text>
+            </>
+          ) : null}
+          <PoiCategoryPicker
+            activeCategories={effectivePoiCategories}
+            hasLocalOverride={localCategoryOverride !== null}
+            onToggleCategory={(cat) => poisStoreHook.getState().toggleLocalCategory(cat)}
+            onResetToGroupDefaults={() =>
+              poisStoreHook.getState().setLocalCategoryOverride(null)
+            }
+          />
+        </>
+      ) : null}
+    </>
+  );
 
   return (
     <View style={styles.container}>
       <View
         style={styles.map}
-        onTouchStart={() => {
+        onTouchStart={(e) => {
+          const { pageX, pageY } = e.nativeEvent;
+          if (typeof pageX === "number" && typeof pageY === "number") {
+            const point = { x: pageX, y: pageY };
+            touchStartPosRef.current = point;
+            touchLastPosRef.current = point;
+          }
           isUserTouchingRef.current = true;
           handleManualInteraction();
         }}
-        onTouchMove={() => {
+        onTouchMove={(e) => {
+          const { pageX, pageY } = e.nativeEvent;
+          if (typeof pageX === "number" && typeof pageY === "number") {
+            touchLastPosRef.current = { x: pageX, y: pageY };
+          }
           isUserTouchingRef.current = true;
+          if (
+            !isFollowingRef.current &&
+            useDrivingStore.getState().cameraMode === "free"
+          ) {
+            return;
+          }
           handleManualInteraction();
         }}
         onTouchEnd={() => {
@@ -852,19 +1364,20 @@ export function DrivingScreen({
           }
         }}
         onRegionIsChanging={(feature) => {
+          lastRegionChangeAtRef.current = Date.now();
           syncMapHeading(feature?.properties?.heading);
           if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
         onRegionDidChange={(feature) => {
-          syncMapHeading(feature?.properties?.heading);
+          syncMapHeading(feature?.properties?.heading, true);
           if (isUserTouchingRef.current || isGenuineUserGesture(feature?.properties)) {
             handleManualInteraction();
           }
         }}
       >
-        {cameraMode === "follow" ? (
+        {cameraMode === "follow" || focusRequest !== null ? (
           <MapLibreGL.Camera
             ref={cameraRef}
             defaultSettings={
@@ -887,8 +1400,21 @@ export function DrivingScreen({
               source: MOTO_MARKER_ASSET,
               sdf: true,
             },
+            [FUEL_MARKER_IMAGE_NAME]: {
+              source: FUEL_MARKER_ASSET,
+              sdf: true,
+            },
           }}
         />
+
+        {/* Background (non-stop) POIs stay below route and tracking layers */}
+        {hasPoisStore ? (
+          <PoiMapLayer
+            pois={backgroundPois}
+            hasActiveFuelStop={activeFuelStopPois.length > 0}
+            onSelectPoi={handleSelectPoi}
+          />
+        ) : null}
 
         {/* Active route polyline */}
         <MapLibreGL.ShapeSource id="driving-route-source" shape={routeGeoJson}>
@@ -941,6 +1467,14 @@ export function DrivingScreen({
           />
         </MapLibreGL.ShapeSource>
 
+        {/* Highlighted fuel station(s) added as a route stop (below tracking layers) */}
+        {hasPoisStore ? (
+          <FuelStopHighlightLayer
+            fuelStops={activeFuelStopPois}
+            onSelectPoi={handleSelectPoi}
+          />
+        ) : null}
+
         {/* Layer 1 (Bottom): Remote peers with configurable opacity and Dead Reckoning labels */}
         <MapLibreGL.ShapeSource
           ref={peersSourceRef}
@@ -986,7 +1520,7 @@ export function DrivingScreen({
               textColor: "#F8FAFC",
               textHaloColor: "rgba(15, 23, 42, 0.85)",
               textHaloWidth: 1.5,
-              textAllowOverlap: true,
+              textAllowOverlap: false,
             }}
           />
         </MapLibreGL.ShapeSource>
@@ -1075,13 +1609,60 @@ export function DrivingScreen({
       </MapLibreGL.MapView>
       </View>
 
+      {hasPoisStore && nearestStopsResult && reminder && poisStoreHook && !isCopilot ? (
+        <RefuelPromptModal
+          visible={refuelPromptVisible}
+          stationName={refuelPromptStation?.name ?? null}
+          onDismiss={() => poisStoreHook.getState().dismissRefuelPrompt()}
+          onConfirm={(payload) =>
+            poisStoreHook.getState().confirmRefuel({
+              ...payload,
+              vehicleId,
+              tankCapacityL,
+              avgConsumptionL100km: activeVehicle?.avg_consumption_l_100km ?? null,
+              currentFuelPct: effectiveCurrentFuelPct,
+            })
+          }
+        />
+      ) : null}
+
       {/* Top HUD */}
       <View
         style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
         pointerEvents="box-none"
       >
+        {hasPoisStore && nearestStopsResult && reminder && poisStoreHook && !isCopilot ? (
+          <ReminderBanner
+            reminder={reminder}
+            noCandidateNotice={noCandidateNotice}
+            isSolo={isSoloRider}
+            onDismissNotice={() => {
+              poisStoreHook.getState().dismissNoCandidateNotice();
+            }}
+            onYes={() => {
+              void poisStoreHook
+                .getState()
+                .handleReminderYes(
+                  effectiveCurrentDistanceKm,
+                  stopFrequencyKm,
+                  effectiveRemainingRangeKm,
+                );
+            }}
+            onNo={() => {
+              poisStoreHook
+                .getState()
+                .handleReminderNo(effectiveCurrentDistanceKm, stopFrequencyKm);
+            }}
+            onSnooze={() => {
+              poisStoreHook
+                .getState()
+                .handleReminderSnooze(effectiveCurrentDistanceKm);
+            }}
+          />
+        ) : null}
+
         <View style={styles.topRow}>
-          <Pressable
+          <ActionPressable
             accessibilityRole="button"
             accessibilityLabel="Volver al Lobby"
             hitSlop={8}
@@ -1089,7 +1670,7 @@ export function DrivingScreen({
             onPress={onBackToLobby}
           >
             <BackIcon size={20} />
-          </Pressable>
+          </ActionPressable>
 
           {proxyClient && isLeader ? (
             <>
@@ -1149,7 +1730,7 @@ export function DrivingScreen({
                   {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
                 </Text>
               </View>
-              <Pressable
+              <ActionPressable
                 style={styles.dismissCardBtn}
                 onPress={() => setSelectedPlace(null)}
                 hitSlop={8}
@@ -1157,12 +1738,12 @@ export function DrivingScreen({
                 accessibilityLabel="Cerrar lugar"
               >
                 <Text style={styles.dismissCardText}>✕</Text>
-              </Pressable>
+              </ActionPressable>
             </View>
 
             <View style={styles.placeActionsRow}>
               {onChangeDestination ? (
-                <Pressable
+                <ActionPressable
                   style={styles.changeDestBtn}
                   onPress={() => {
                     onChangeDestination(selectedPlace);
@@ -1171,10 +1752,10 @@ export function DrivingScreen({
                   accessibilityRole="button"
                 >
                   <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
-                </Pressable>
+                </ActionPressable>
               ) : null}
               {onAddWaypoint ? (
-                <Pressable
+                <ActionPressable
                   style={styles.addStopBtn}
                   onPress={() => {
                     onAddWaypoint(selectedPlace);
@@ -1183,67 +1764,15 @@ export function DrivingScreen({
                   accessibilityRole="button"
                 >
                   <Text style={styles.addStopBtnText}>Añadir parada</Text>
-                </Pressable>
+                </ActionPressable>
               ) : null}
             </View>
           </View>
         ) : null}
 
-        {!isLandscape && isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+        {!isLandscape && canShowOptionsModal && showRouteOptions ? (
           <View style={styles.optionsCard} accessibilityRole="menu">
-            <View style={styles.optionsCardHeader}>
-              <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
-              <Pressable
-                style={styles.dismissCardBtn}
-                onPress={() => setShowRouteOptions(false)}
-                hitSlop={8}
-                accessibilityRole="button"
-                accessibilityLabel="Cerrar opciones de ruta"
-              >
-                <Text style={styles.dismissCardText}>✕</Text>
-              </Pressable>
-            </View>
-            {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
-              <Pressable
-                key={key}
-                style={[
-                  styles.optionToggleRow,
-                  routeOptions[key] && styles.optionToggleRowActive,
-                  isCalculatingRoute && styles.optionToggleRowDisabled,
-                ]}
-                onPress={() => onToggleExclusion(key)}
-                disabled={isCalculatingRoute}
-                accessibilityRole="switch"
-                accessibilityState={{
-                  checked: routeOptions[key],
-                  disabled: isCalculatingRoute,
-                }}
-                accessibilityLabel={EXCLUSION_LABELS[key]}
-              >
-                <Text style={styles.optionToggleLabel}>
-                  {EXCLUSION_LABELS[key]}
-                </Text>
-                <View
-                  style={[
-                    styles.optionPill,
-                    routeOptions[key]
-                      ? styles.optionPillOn
-                      : styles.optionPillOff,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.optionPillText,
-                      routeOptions[key]
-                        ? styles.optionPillTextOn
-                        : styles.optionPillTextOff,
-                    ]}
-                  >
-                    {routeOptions[key] ? "Evitar" : "Permitir"}
-                  </Text>
-                </View>
-              </Pressable>
-            ))}
+            {renderOptionsCardContent()}
           </View>
         ) : null}
 
@@ -1254,138 +1783,111 @@ export function DrivingScreen({
             isSpeeding={isSpeeding}
           />
 
-          <View style={styles.bottomActions}>
-            <View
-              accessibilityRole="image"
-              accessibilityLabel={`Brújula, rumbo ${Math.round(mapHeadingDeg)} grados`}
-              style={styles.compassButton}
-            >
-              <View style={{ transform: [{ rotate: `${-mapHeadingDeg}deg` }] }}>
-                <CompassIcon size={24} />
-              </View>
-            </View>
-            {isLeader && routeOptions && onToggleExclusion ? (
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Opciones de ruta"
-                accessibilityState={{ expanded: showRouteOptions }}
-                style={[
-                  styles.optionsButton,
-                  (showRouteOptions ||
-                    routeOptions.avoid_tolls ||
-                    routeOptions.avoid_highways) &&
-                    styles.optionsButtonActive,
-                ]}
-                onPress={() => setShowRouteOptions((prev) => !prev)}
-              >
-                <GearIcon
-                  color={
-                    showRouteOptions ||
-                    routeOptions.avoid_tolls ||
-                    routeOptions.avoid_highways
-                      ? "#DBEAFE"
-                      : "#CBD5E1"
-                  }
-                  size={18}
-                />
-                {Number(routeOptions.avoid_tolls) +
-                  Number(routeOptions.avoid_highways) >
-                0 ? (
-                  <View style={styles.optionsBadge}>
-                    <Text style={styles.optionsBadgeText}>
-                      {Number(routeOptions.avoid_tolls) +
-                        Number(routeOptions.avoid_highways)}
-                    </Text>
-                  </View>
-                ) : null}
-              </Pressable>
-            ) : null}
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                autoRotateEnabled
-                  ? "Desactivar rotación automática"
-                  : "Activar rotación automática"
-              }
-              accessibilityState={{ selected: autoRotateEnabled }}
-              style={[
-                styles.orientationButton,
-                autoRotateEnabled
-                  ? styles.orientationButtonAuto
-                  : styles.orientationButtonLocked,
-              ]}
-              onPress={handleToggleAutoRotate}
-            >
-              <Text
-                style={[
-                  styles.orientationButtonText,
-                  autoRotateEnabled
-                    ? styles.orientationButtonTextAuto
-                    : styles.orientationButtonTextLocked,
-                ]}
-              >
-                {autoRotateEnabled ? "↻ Auto" : "↻ Vertical"}
-              </Text>
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
-              accessibilityLabel={
-                isPlanningFallback
-                  ? "Sin GPS"
-                  : isCentered
-                    ? "Cámara centrada en GPS"
-                    : "Recentrar en GPS"
-              }
-              accessibilityState={{
-                disabled: isPlanningFallback,
-                selected: isCentered,
-              }}
-              disabled={isPlanningFallback}
-              style={[
-                styles.recenterButton,
-                isPlanningFallback
-                  ? styles.recenterButtonDisabled
-                  : isCentered
-                    ? styles.recenterButtonFollowing
-                    : styles.recenterButtonFree,
-              ]}
-              onPress={recenterCamera}
-            >
-              <View
-                style={[
-                  styles.recenterDot,
-                  isPlanningFallback
-                    ? styles.recenterDotDisabled
-                    : isCentered
-                      ? styles.recenterDotFollowing
-                      : styles.recenterDotFree,
-                ]}
+          <View style={styles.bottomRightCluster} pointerEvents="box-none">
+            {hasPoisStore && nearestStopsResult && poisStoreHook ? (
+              <NearestStopsWidget
+                nearestStops={nearestStopsResult}
+                pricesOutOfCoverage={pricesOutOfCoverage}
+                onSelectCandidate={(poi) => {
+                  void onProposePoiStop?.(poi);
+                }}
               />
-              <Text
-                style={[
-                  styles.recenterButtonText,
+            ) : null}
+
+            <View style={styles.bottomActions} pointerEvents="box-none">
+              <CompassButton ref={compassRef} style={styles.compassButton} size={24} />
+              {canShowOptionsModal ? (
+                <ActionPressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Opciones de ruta"
+                  accessibilityState={{ expanded: showRouteOptions }}
+                  style={[
+                    styles.optionsButton,
+                    (showRouteOptions ||
+                      activeRouteExclusionsCount > 0 ||
+                      hasLocalPoiOverride) &&
+                      styles.optionsButtonActive,
+                  ]}
+                  onPress={() => setShowRouteOptions((prev) => !prev)}
+                >
+                  <GearIcon
+                    color={
+                      showRouteOptions ||
+                      activeRouteExclusionsCount > 0 ||
+                      hasLocalPoiOverride
+                        ? "#DBEAFE"
+                        : "#CBD5E1"
+                    }
+                    size={18}
+                  />
+                  {activeRouteExclusionsCount > 0 ? (
+                    <View style={styles.optionsBadge}>
+                      <Text style={styles.optionsBadgeText}>
+                        {activeRouteExclusionsCount}
+                      </Text>
+                    </View>
+                  ) : null}
+                </ActionPressable>
+              ) : null}
+              <ActionPressable
+                accessibilityRole="button"
+                accessibilityLabel={
                   isPlanningFallback
-                    ? styles.recenterButtonTextDisabled
+                    ? "Sin GPS"
                     : isCentered
-                      ? styles.recenterButtonTextFollowing
-                      : styles.recenterButtonTextFree,
+                      ? "Cámara centrada en GPS"
+                      : "Recentrar en GPS"
+                }
+                accessibilityState={{
+                  disabled: isPlanningFallback,
+                  selected: isCentered,
+                }}
+                disabled={isPlanningFallback}
+                style={[
+                  styles.recenterButton,
+                  isPlanningFallback
+                    ? styles.recenterButtonDisabled
+                    : isCentered
+                      ? styles.recenterButtonFollowing
+                      : styles.recenterButtonFree,
                 ]}
+                onPress={recenterCamera}
               >
-                {isPlanningFallback
-                  ? "Sin GPS"
-                  : isCentered
-                    ? "Centrado"
-                    : "Recentrar"}
-              </Text>
-            </Pressable>
+                <CrosshairIcon
+                  size={22}
+                  showCenterDot={isCentered}
+                  color={
+                    isPlanningFallback
+                      ? "#94A3B8"
+                      : isCentered
+                        ? "#4ADE80"
+                        : "#CBD5E1"
+                  }
+                />
+              </ActionPressable>
+            </View>
           </View>
         </View>
 
         <TripSummaryPanel
           destinationLabel={destinationLabel}
-          remainingDistanceM={remainingDistanceM}
+          destination={destination}
+          remainingDistanceM={
+            remainingDistanceM !== null
+              ? Math.round(remainingDistanceM / 50) * 50
+              : null
+          }
           totalDistanceM={effectiveTotalDistanceM}
-          remainingEtaSec={remainingEtaSec}
+          remainingEtaSec={
+            remainingEtaSec !== null
+              ? Math.round(remainingEtaSec / 60) * 60
+              : null
+          }
+          stopCount={waypoints.length}
+          waypoints={waypoints}
+          onFocusWaypoint={handleFocusPoint}
+          onRemoveWaypoint={onRemoveWaypoint}
+          onFocusDestination={handleFocusPoint}
           onCancelTrip={isLeader && onEndTrip ? onEndTrip : undefined}
           compact={isLandscape}
         />
@@ -1394,7 +1896,7 @@ export function DrivingScreen({
       {/* Landscape floating cards anchored below the top bar so they never overflow off-screen */}
       {isLandscape &&
       ((selectedPlace && isLeader) ||
-        (isLeader && routeOptions && onToggleExclusion && showRouteOptions)) ? (
+        (canShowOptionsModal && showRouteOptions)) ? (
         <View style={styles.landscapeCardOverlay} pointerEvents="box-none">
           {selectedPlace && isLeader ? (
             <View style={[styles.placeCard, styles.placeCardLandscape]}>
@@ -1407,7 +1909,7 @@ export function DrivingScreen({
                     {selectedPlace.lat.toFixed(5)}, {selectedPlace.lng.toFixed(5)}
                   </Text>
                 </View>
-                <Pressable
+                <ActionPressable
                   style={styles.dismissCardBtn}
                   onPress={() => setSelectedPlace(null)}
                   hitSlop={8}
@@ -1415,12 +1917,12 @@ export function DrivingScreen({
                   accessibilityLabel="Cerrar lugar"
                 >
                   <Text style={styles.dismissCardText}>✕</Text>
-                </Pressable>
+                </ActionPressable>
               </View>
 
               <View style={styles.placeActionsRow}>
                 {onChangeDestination ? (
-                  <Pressable
+                  <ActionPressable
                     style={styles.changeDestBtn}
                     onPress={() => {
                       onChangeDestination(selectedPlace);
@@ -1429,10 +1931,10 @@ export function DrivingScreen({
                     accessibilityRole="button"
                   >
                     <Text style={styles.changeDestBtnText}>Cambiar destino</Text>
-                  </Pressable>
+                  </ActionPressable>
                 ) : null}
                 {onAddWaypoint ? (
-                  <Pressable
+                  <ActionPressable
                     style={styles.addStopBtn}
                     onPress={() => {
                       onAddWaypoint(selectedPlace);
@@ -1441,70 +1943,18 @@ export function DrivingScreen({
                     accessibilityRole="button"
                   >
                     <Text style={styles.addStopBtnText}>Añadir parada</Text>
-                  </Pressable>
+                  </ActionPressable>
                 ) : null}
               </View>
             </View>
           ) : null}
 
-          {isLeader && routeOptions && onToggleExclusion && showRouteOptions ? (
+          {canShowOptionsModal && showRouteOptions ? (
             <View
               style={[styles.optionsCard, styles.optionsCardLandscape]}
               accessibilityRole="menu"
             >
-              <View style={styles.optionsCardHeader}>
-                <Text style={styles.optionsCardTitle}>Preferencias de ruta</Text>
-                <Pressable
-                  style={styles.dismissCardBtn}
-                  onPress={() => setShowRouteOptions(false)}
-                  hitSlop={8}
-                  accessibilityRole="button"
-                  accessibilityLabel="Cerrar opciones de ruta"
-                >
-                  <Text style={styles.dismissCardText}>✕</Text>
-                </Pressable>
-              </View>
-              {(Object.keys(EXCLUSION_LABELS) as ExclusionKey[]).map((key) => (
-                <Pressable
-                  key={key}
-                  style={[
-                    styles.optionToggleRow,
-                    routeOptions[key] && styles.optionToggleRowActive,
-                    isCalculatingRoute && styles.optionToggleRowDisabled,
-                  ]}
-                  onPress={() => onToggleExclusion(key)}
-                  disabled={isCalculatingRoute}
-                  accessibilityRole="switch"
-                  accessibilityState={{
-                    checked: routeOptions[key],
-                    disabled: isCalculatingRoute,
-                  }}
-                  accessibilityLabel={EXCLUSION_LABELS[key]}
-                >
-                  <Text style={styles.optionToggleLabel}>
-                    {EXCLUSION_LABELS[key]}
-                  </Text>
-                  <View
-                    style={[
-                      styles.optionPill,
-                      routeOptions[key]
-                        ? styles.optionPillOn
-                        : styles.optionPillOff,
-                    ]}
-                  >
-                    <Text
-                      style={[
-                        styles.optionPillText,
-                        routeOptions[key]
-                          ? styles.optionPillTextOn
-                          : styles.optionPillTextOff,
-                      ]}
-                    >
-                      {routeOptions[key] ? "Evitar" : "Permitir"}
-                    </Text>
-                  </View>
-                </Pressable>
-              ))}
+              {renderOptionsCardContent()}
             </View>
           ) : null}
         </View>
@@ -1527,6 +1977,7 @@ const styles = StyleSheet.create({
     left: 12,
     right: 12,
     gap: 10,
+    zIndex: 40,
   },
   topOverlayLandscape: {
     top: 16,
@@ -1679,6 +2130,11 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: "700",
   },
+  bottomRightCluster: {
+    flexDirection: "row",
+    alignItems: "flex-end",
+    gap: 8,
+  },
   bottomActions: {
     alignItems: "flex-end",
     gap: 8,
@@ -1759,88 +2215,33 @@ const styles = StyleSheet.create({
     textTransform: "uppercase",
     letterSpacing: 0.4,
   },
+  optionsSectionDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: "rgba(148, 163, 184, 0.3)",
+    marginVertical: 2,
+  },
   optionToggleRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    borderRadius: 10,
-    backgroundColor: "rgba(30, 41, 59, 0.85)",
-    borderWidth: 1,
-    borderColor: "rgba(148, 163, 184, 0.22)",
-  },
-  optionToggleRowActive: {
-    backgroundColor: "rgba(30, 64, 175, 0.35)",
-    borderColor: "rgba(96, 165, 250, 0.65)",
+    paddingVertical: 1,
   },
   optionToggleRowDisabled: {
     opacity: 0.6,
   },
   optionToggleLabel: {
     fontSize: 14,
-    fontWeight: "600",
+    fontWeight: "500",
     color: "#F8FAFC",
     flex: 1,
     marginRight: 10,
   },
-  optionPill: {
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  optionPillOn: {
-    backgroundColor: "#2563EB",
-  },
-  optionPillOff: {
-    backgroundColor: "rgba(71, 85, 105, 0.7)",
-  },
-  optionPillText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  optionPillTextOn: {
-    color: "#FFFFFF",
-  },
-  optionPillTextOff: {
-    color: "#CBD5E1",
-  },
-  orientationButton: {
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderWidth: 1,
-    shadowColor: "#000000",
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-    shadowOffset: { width: 0, height: 2 },
-    elevation: 6,
-  },
-  orientationButtonAuto: {
-    backgroundColor: "rgba(30, 64, 175, 0.92)",
-    borderColor: "#60A5FA",
-  },
-  orientationButtonLocked: {
-    backgroundColor: "rgba(30, 41, 59, 0.85)",
-    borderColor: "rgba(148, 163, 184, 0.45)",
-  },
-  orientationButtonText: {
-    fontSize: 12,
-    fontWeight: "700",
-  },
-  orientationButtonTextAuto: {
-    color: "#DBEAFE",
-  },
-  orientationButtonTextLocked: {
-    color: "#CBD5E1",
-  },
   recenterButton: {
-    flexDirection: "row",
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: "center",
-    gap: 6,
-    borderRadius: 999,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    justifyContent: "center",
     borderWidth: 1,
     shadowColor: "#000000",
     shadowOpacity: 0.25,
@@ -1859,33 +2260,6 @@ const styles = StyleSheet.create({
   recenterButtonDisabled: {
     backgroundColor: "rgba(30, 41, 59, 0.78)",
     borderColor: "rgba(148, 163, 184, 0.35)",
-  },
-  recenterDot: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-  },
-  recenterDotFollowing: {
-    backgroundColor: "#4ADE80",
-  },
-  recenterDotFree: {
-    backgroundColor: "#64748B",
-  },
-  recenterDotDisabled: {
-    backgroundColor: "#94A3B8",
-  },
-  recenterButtonText: {
-    fontSize: 13,
-    fontWeight: "700",
-  },
-  recenterButtonTextFollowing: {
-    color: "#DCFCE7",
-  },
-  recenterButtonTextFree: {
-    color: "#CBD5E1",
-  },
-  recenterButtonTextDisabled: {
-    color: "#94A3B8",
   },
   reroutingPill: {
     alignSelf: "center",

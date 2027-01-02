@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_USER_PREFERENCES } from "@packride/shared-types";
+import { DEFAULT_USER_PREFERENCES, type PoiDTO } from "@packride/shared-types";
 
 vi.mock("react-native-mmkv", () => ({
   createMMKV: () => createMemoryMmkv(),
@@ -43,13 +43,12 @@ describe("mmkv-prefs user preferences", () => {
     expect(prefs.getUserPreferences()).toEqual(DEFAULT_USER_PREFERENCES);
   });
 
-  it("persists and reloads all 5 preferences", () => {
+  it("persists and reloads all 4 preferences", () => {
     const storage = createMemoryMmkv();
     const prefs = createUiPrefsStore(storage);
 
     const saved = prefs.saveUserPreferences({
       peer_map_opacity_pct: 50,
-      top3_layout: "unified",
       snooze_interval_min: 15,
       voice_enabled: false,
       tts_feedback: false,
@@ -57,7 +56,6 @@ describe("mmkv-prefs user preferences", () => {
 
     expect(saved).toEqual({
       peer_map_opacity_pct: 50,
-      top3_layout: "unified",
       snooze_interval_min: 15,
       voice_enabled: false,
       tts_feedback: false,
@@ -70,7 +68,6 @@ describe("mmkv-prefs user preferences", () => {
   it("falls back to defaults for corrupted or out-of-range values", () => {
     const storage = createMemoryMmkv();
     storage.set(USER_UI_PREF_KEYS.peerMapOpacityPct, 120);
-    storage.set(USER_UI_PREF_KEYS.top3Layout, "grid");
     storage.set(USER_UI_PREF_KEYS.snoozeIntervalMin, 7);
 
     const prefs = createUiPrefsStore(storage);
@@ -87,5 +84,59 @@ describe("mmkv-prefs user preferences", () => {
     expect(() =>
       prefs.getNumber("user.password" as AllowedMmkvKey),
     ).toThrow(/not allowed in MMKV/i);
+  });
+
+  it("caches POI corridor reads in memory and invalidates on write or clear", () => {
+    const storage = createMemoryMmkv();
+    const getStringSpy = vi.spyOn(storage, "getString");
+    const prefs = createUiPrefsStore(storage);
+    const groupId = "11111111-1111-4111-8111-111111111111";
+
+    const poiA: PoiDTO = {
+      id: "osm:node:fuel-a",
+      category: "fuel",
+      name: "Repsol A",
+      lat: 40.4168,
+      lng: -3.7038,
+      exit_s_m: 1000,
+      detour_distance_m: 100,
+      detour_duration_sec: 15,
+      oneway_opposite: false,
+      fuel_prices: null,
+    };
+
+    const poiB: PoiDTO = {
+      ...poiA,
+      id: "osm:node:fuel-b",
+      name: "Cepsa B",
+    };
+
+    expect(prefs.getPoiCorridorCache(groupId)).toBeNull();
+    expect(prefs.getPoiCorridorCache(groupId)).toBeNull();
+    expect(getStringSpy).toHaveBeenCalledTimes(1);
+
+    prefs.setPoiCorridorCache(groupId, {
+      pois: [poiA],
+      saved_at: "2027-01-02T10:00:00.000Z",
+    });
+    const firstRead = prefs.getPoiCorridorCache(groupId);
+    const secondRead = prefs.getPoiCorridorCache(groupId);
+    expect(firstRead).toEqual({
+      pois: [poiA],
+      saved_at: "2027-01-02T10:00:00.000Z",
+    });
+    expect(secondRead).toBe(firstRead);
+    expect(getStringSpy).toHaveBeenCalledTimes(1);
+
+    prefs.setPoiCorridorCache(groupId, {
+      pois: [poiB],
+      saved_at: "2027-01-02T11:00:00.000Z",
+    });
+    expect(prefs.getPoiCorridorCache(groupId)?.pois).toEqual([poiB]);
+    expect(getStringSpy).toHaveBeenCalledTimes(1);
+
+    prefs.clearUserUiPrefs();
+    expect(prefs.getPoiCorridorCache(groupId)?.pois).toEqual([poiB]);
+    expect(getStringSpy).toHaveBeenCalledTimes(2);
   });
 });

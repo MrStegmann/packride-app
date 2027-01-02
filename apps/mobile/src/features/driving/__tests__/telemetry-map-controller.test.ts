@@ -197,11 +197,11 @@ describe("TelemetryMapController", () => {
     expect(controller.getTrack(SELF_ID)?.recoveryTransition).toBeNull();
   });
 
-  it("excludes selfMemberId from stopped lagging alerts", () => {
+  it("excludes selfMemberId from distance lagging alerts and alerts when a peer falls behind leader", () => {
     let lastAlert: unknown = undefined;
     const controller = new TelemetryMapController({
       selfMemberId: SELF_ID,
-      laggingThresholdMin: 1,
+      laggingThresholdKm: 1,
       routePolyline: route,
       onLaggingAlertChange: (alert) => {
         lastAlert = alert;
@@ -213,7 +213,7 @@ describe("TelemetryMapController", () => {
       {
         memberId: SELF_ID,
         displayName: "Fran",
-        role: "member",
+        role: "leader",
         isCopilot: false,
         isHiddenOnMap: false,
         markerColor: "#1E88E5",
@@ -228,19 +228,87 @@ describe("TelemetryMapController", () => {
       },
     ]);
 
-    // Fran (self) stopped for 2 minutes
-    controller.ingestFrame(makeFrame({ member_id: SELF_ID, seq: 1, speed_kmh: 0 }), 0);
-    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 1, speed_kmh: 60 }), 0);
+    // Fran (self/leader) stopped for 2 minutes with Ana close behind -> no alert
+    controller.ingestFrame(makeFrame({ member_id: SELF_ID, seq: 1, speed_kmh: 0, progress_s_m: 1_500 }), 0);
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 1, speed_kmh: 60, progress_s_m: 1_000 }), 0);
     controller.tick(120_000);
     expect(lastAlert).toBeNull();
 
-    // Ana (peer) stopped for 2 minutes -> Fran sees Ana's alert
-    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 2, speed_kmh: 0 }), 120_000);
+    // Ana (peer) falls > 1 km behind leader -> Fran sees Ana's distance alert
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 2, speed_kmh: 0, progress_s_m: 200 }), 120_000);
     controller.tick(240_000);
     expect(lastAlert).toMatchObject({
       memberId: PEER_ID,
       displayName: "Ana",
-      reason: "stopped",
+      reason: "distance",
     });
+  });
+
+  it("suppresses redundant tick emissions when unchanged and reports active animation state", () => {
+    const onRender = vi.fn();
+    const subscriber = vi.fn();
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      onRenderLayers: onRender,
+      scheduleFrame: (cb) => cb(),
+    });
+    const unsub = controller.subscribeRenderLayers(subscriber);
+
+    expect(controller.hasActiveAnimations(1000)).toBe(false);
+    expect(controller.hasRemoteTracks()).toBe(false);
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1000,
+    );
+    expect(onRender).toHaveBeenCalledTimes(1);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+    expect(controller.hasActiveAnimations(1000)).toBe(false);
+
+    // Repeated idle ticks with no change must not emit again.
+    controller.tick(1250);
+    controller.tick(1500);
+    expect(onRender).toHaveBeenCalledTimes(1);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+
+    // A second nearby frame starts self interpolation (active animation).
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 2, lat: 36.5055, lng: -4.6, progress_s_m: 555 }),
+      2000,
+    );
+    expect(controller.hasActiveAnimations(2100)).toBe(true);
+    controller.tick(2250);
+    expect(subscriber).toHaveBeenCalledTimes(3);
+
+    // Completing interpolation returns controller to idle.
+    controller.tick(4000);
+    expect(controller.hasActiveAnimations(4000)).toBe(false);
+
+    unsub();
+    controller.clear();
+    expect(subscriber).toHaveBeenCalledTimes(4); // stopped receiving after unsubscribe
+  });
+
+  it("returns the cached layer reference on clean idle ticks and avoids redundant lagging alerts", () => {
+    const onLagging = vi.fn();
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      onLaggingAlertChange: onLagging,
+      scheduleFrame: (cb) => cb(),
+    });
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1000,
+    );
+    expect(onLagging).toHaveBeenCalledTimes(1);
+    expect(onLagging).toHaveBeenCalledWith(null);
+
+    const first = controller.tick(1250);
+    const second = controller.tick(1500);
+    expect(second).toBe(first);
+    expect(onLagging).toHaveBeenCalledTimes(1);
   });
 });

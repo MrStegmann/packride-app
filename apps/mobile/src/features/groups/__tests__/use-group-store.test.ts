@@ -124,7 +124,7 @@ function createMockDeps() {
         settings: patch.settings ?? makeGroup().settings,
       }),
     ),
-    addUnclaimedSeat: vi.fn(async ({ displayName, markerColor }) => ({
+    addUnclaimedSeat: vi.fn(async ({ displayName, markerColor, isCopilot }) => ({
       id: MEMBER_2,
       group_id: GROUP_ID,
       user_id: null,
@@ -132,7 +132,7 @@ function createMockDeps() {
       display_name: displayName,
       role: "member" as const,
       claim_status: "unclaimed" as const,
-      is_copilot: false,
+      is_copilot: isCopilot ?? false,
       marker_color: markerColor,
       is_hidden_on_map: false,
       joined_at: NOW,
@@ -235,8 +235,10 @@ describe("useGroupStore (FEAT-003)", () => {
     const store = createGroupStore(deps);
     await store.getState().openLobby(GROUP_ID);
 
-    expect(await store.getState().addUnclaimedSeat(GROUP_ID, "Marcos")).toBe(true);
-    expect(store.getState().lobbyMembers.some((m) => m.display_name === "Marcos")).toBe(true);
+    expect(await store.getState().addUnclaimedSeat(GROUP_ID, "Marcos", true)).toBe(true);
+    expect(
+      store.getState().lobbyMembers.some((m) => m.display_name === "Marcos" && m.is_copilot),
+    ).toBe(true);
 
     expect(await store.getState().deleteUnclaimedSeat(GROUP_ID, MEMBER_2)).toBe(true);
     expect(store.getState().lobbyMembers.some((m) => m.id === MEMBER_2)).toBe(false);
@@ -348,5 +350,43 @@ describe("useGroupStore (FEAT-003)", () => {
     const res = await store.getState().leaveGroup(GROUP_ID);
     expect(res).toEqual({ archived: false, left: true });
     expect(deps.groupService.leaveGroup).toHaveBeenCalledWith(GROUP_ID);
+  });
+
+  it("deduplicates concurrent loadGroups calls and respects cooldown with force override", async () => {
+    let clock = 1_000;
+    const deps = createMockDeps();
+    let resolveList: ((value: GroupDTO[]) => void) | null = null;
+    vi.mocked(deps.groupService.listGroups).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    const store = createGroupStore({ ...deps, now: () => clock });
+    const p1 = store.getState().loadGroups(true);
+    const p2 = store.getState().loadGroups(true);
+
+    // Wait for listCachedGroups microtask so listGroups is invoked.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    resolveList!([makeGroup()]);
+    await Promise.all([p1, p2]);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(1);
+
+    // Within 5 s cooldown: no remote fetch.
+    clock += 2_000;
+    await store.getState().loadGroups(true);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(1);
+
+    // Explicit force bypasses cooldown.
+    await store.getState().loadGroups(true, { force: true });
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(2);
+
+    // After cooldown expires: fetches again.
+    clock += 6_000;
+    await store.getState().loadGroups(true);
+    expect(deps.groupService.listGroups).toHaveBeenCalledTimes(3);
   });
 });

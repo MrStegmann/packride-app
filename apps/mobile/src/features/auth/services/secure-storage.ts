@@ -22,18 +22,19 @@ const expoSecureStoreBackend: SecureStoreBackend = {
   deleteItemAsync: (key) => SecureStore.deleteItemAsync(key),
 };
 
+const UTF8_ENCODER = new TextEncoder();
+
 /**
  * Splits a string into UTF-8 safe byte-length chunks strictly <= maxBytes.
  * Uses code-point iteration so surrogate pairs and multi-byte chars are never split.
  */
 function splitByByteSize(value: string, maxBytes: number): string[] {
-  const encoder = new TextEncoder();
   const chunks: string[] = [];
   let current = "";
   let currentBytes = 0;
 
   for (const char of value) {
-    const charBytes = encoder.encode(char).byteLength;
+    const charBytes = UTF8_ENCODER.encode(char).byteLength;
     if (currentBytes + charBytes > maxBytes && current.length > 0) {
       chunks.push(current);
       current = char;
@@ -80,21 +81,32 @@ export function createSecureStorageAdapter(
   backend: SecureStoreBackend = expoSecureStoreBackend,
   maxChunkBytes: number = SECURE_STORE_CHUNK_SIZE,
 ) {
+  const memoryCache = new Map<string, string | null>();
+
   return {
     async getItem(key: string): Promise<string | null> {
+      if (memoryCache.has(key)) {
+        return memoryCache.get(key) ?? null;
+      }
+
       const chunkCount = await readChunkCount(backend, key);
       if (chunkCount > 0) {
         const parts: string[] = [];
         for (let i = 0; i < chunkCount; i += 1) {
           const chunk = await backend.getItemAsync(chunkItemKey(key, i));
           if (chunk === null) {
+            memoryCache.set(key, null);
             return null;
           }
           parts.push(chunk);
         }
-        return parts.join("");
+        const joined = parts.join("");
+        memoryCache.set(key, joined);
+        return joined;
       }
-      return backend.getItemAsync(key);
+      const value = await backend.getItemAsync(key);
+      memoryCache.set(key, value);
+      return value;
     },
 
     async setItem(key: string, value: string): Promise<void> {
@@ -106,6 +118,7 @@ export function createSecureStorageAdapter(
         if (previousCount > 0) {
           await deleteChunks(backend, key, previousCount);
         }
+        memoryCache.set(key, value);
         return;
       }
 
@@ -124,6 +137,7 @@ export function createSecureStorageAdapter(
       for (let i = chunks.length; i < previousCount; i += 1) {
         await backend.deleteItemAsync(chunkItemKey(key, i));
       }
+      memoryCache.set(key, value);
     },
 
     async removeItem(key: string): Promise<void> {
@@ -132,6 +146,7 @@ export function createSecureStorageAdapter(
       if (previousCount > 0) {
         await deleteChunks(backend, key, previousCount);
       }
+      memoryCache.delete(key);
     },
   };
 }

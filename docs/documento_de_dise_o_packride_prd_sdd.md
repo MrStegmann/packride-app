@@ -90,7 +90,7 @@ La navegación sigue una jerarquía estricta para separar la gestión administra
 
 2. **Pantalla de Perfil y Configuración:**
    * **Bloque de Cuenta:** Opciones de *"Crear cuenta"* (email + contraseña) e *"Iniciar sesión"* si el usuario es anónimo; o estado del respaldo en la nube, *"Cerrar sesión"* y *"Eliminar cuenta"* si está registrado.
-   * **Configuración Personal:** Ficha técnica del vehículo (catálogo o manual), preferencias visuales del mapa (opacidad, layout del Top 3), intervalos de *snooze* y ajustes de voz.
+   * **Configuración Personal:** Ficha técnica del vehículo (catálogo o manual), preferencias visuales del mapa (opacidad), intervalos de *snooze* y ajustes de voz.
 
 3. **Lobby del Grupo (Sala de Operaciones):**
    * **Administración de miembros:** Lista de integrantes, alta manual de miembros pre-registrados (`unclaimed`/`claimed`), asignación del Líder (en parado) y asignación de 1 Copiloto por vehículo.
@@ -124,16 +124,21 @@ Antes de iniciar la marcha, el mapa ofrece una experiencia inspirada en Google M
   3. **Tercera capa:** Resto de integrantes por delante, renderizados con **opacidad inicial del $75\%$** (configurable).
 * **Indicador Periférico de Rezagados:** Si el último miembro del grupo se queda atrás más de $X\text{ km}$ (ej. $> 2\text{ km}$) o detenido $> 2\text{ min}$, aparece una pastilla discreta en el borde inferior (ej. `▼ Carlos - 2.4 km atrás`).
 
-### 6.3. Capas de POIs, Destacado en Conducción y Widget "Top 3"
+### 6.3. Capas de POIs, Destacado en Conducción y Widget de "Próxima Parada Más Cercana"
 
 * **5 Categorías de POIs en el mapa:** Gasolineras (`amenity=fuel`), Zonas de paradas / Áreas de descanso (`highway=rest_area`, `services`), Zonas para dormir (`tourism=hotel`, `hostel`, `motel`, `guest_house`), Zonas para comer (`amenity=restaurant`, `cafe`, `fast_food`) y Lugares de interés turístico (`tourism=viewpoint`, `attraction`, `monument`).
 * **Destacado dinámico en conducción:** Al iniciar el viaje, las **gasolineras visibles en pantalla** aumentan de escala (`1.25x`) y contraste sobre el resto de POIs (`0.85x`, $65\%$ opacidad).
-* **Widget "Top 3" y Algoritmo Anti-Desvío:**
+* **Widget de "Próxima Parada Más Cercana" y Algoritmo Anti-Desvío** *(sustituye al antiguo Top 3 para reducir consumo de recursos y mejorar rendimiento)*:
   * Ubicado en una esquina sin interferir con el eje visual de la carretera.
-  * **Formato de distancia:** En kilómetros con 1 decimal si $\ge 1\text{ km}$ (`4.2 km`) y en metros redondeados a 50 m si $< 1\text{ km}$ (`650 m`).
-  * **Filtro anti-desvío:** Descarta gasolineras en el sentido contrario de autovías (`oneway=yes`) y valida mediante matriz de routing que el desvío real no supere $\Delta d \le 1.5\text{ km}$ ni $\Delta t \le 3\text{ min}$.
-  * **Expulsión al pasar la salida:** En cuanto $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$, la gasolinera se elimina automáticamente del Top 3 y sube la siguiente.
-* **Configuración Grupo vs. Individual y Layout:** Herencia con *override* (el grupo define las categorías activas por defecto y cada usuario puede activarlas o desactivarlas individualmente) + selector de layout entre **Top 3 separados** o **Top 3 unificado**.
+  * **1 parada más cercana por tipo** con **distancia determinista desde el conductor** (sin métricas comparativas) y botón de añadir parada:
+    * Próxima **gasolinera** más cercana (`fuel`). Al estar a **$\le 5.0\text{ km}$** o **$\le 4\text{ min}$ de ETA**, se añade un **segundo botón** con la **siguiente gasolinera más cercana** mostrando siempre su **distancia absoluta desde el conductor** (histéresis de ocultación en $> 5.5\text{ km}$ / $> 4.5\text{ min}$, pre-calentamiento de matriz en $\le 6.0\text{ km}$ y resaltado ámbar opcional si supera la autonomía restante).
+    * Próximo **restaurante** más cercano (`restaurant`).
+    * Próxima **zona de descanso** más cercana (puede ser cualquier zona donde se pueda parar, sin prioridad sobre paradas específicas; su botón independiente se activa solo cuando la parada es **puramente de descanso**).
+  * **Unificación de iconos:** si una zona de descanso coincide o está próxima a otra parada (ej. `rest_area` + `fuel`, o `fuel` + `restaurant`), se unifican en **un único botón** mostrando juntos los iconos aplicables.
+  * **Formato de distancia:** Siempre determinista desde el conductor; en kilómetros con 1 decimal si $\ge 1\text{ km}$ (`4.2 km`) y en metros redondeados a 50 m si $< 1\text{ km}$ (`650 m`).
+  * **Filtro anti-desvío:** Descarta paradas en el sentido contrario de autovías (`oneway=yes`) y valida mediante matriz de routing que el desvío real no supere $\Delta d \le 1.5\text{ km}$ ni $\Delta t \le 3\text{ min}$.
+  * **Expulsión al pasar la salida:** En cuanto $s_{\text{usuario}} > s_{\text{salida}} + 30\text{ m}$, la parada se elimina automáticamente y sube la siguiente válida.
+* **Configuración Grupo vs. Individual:** Herencia con *override* (el grupo define las categorías activas por defecto y cada usuario puede activarlas o desactivarlas individualmente). El selector de layout `separated` / `unified` del antiguo Top 3 queda obsoleto.
 
 ### 6.4. Telemetría Vial, Cámara 3D y Caché Offline
 
@@ -227,14 +232,14 @@ La app sigue una **Arquitectura Modular por Capas (Feature-First + Local-First)*
    * Pantallas desacopladas de la lógica de red.
    * El **Mapa (`MapLibre GL Native`)** se actualiza mediante referencias directas/fuentes GeoJSON para evitar re-renders de React en cada paquete GPS.
 2. **Capa de Estado en Memoria (`Zustand`):**
-   * Stores ligeros y segmentados: `useAuthStore`, `useGroupStore`, `useDrivingStore` (velocidad, `IS_DRIVING`, Top 3 activo, alerta en curso).
+   * Stores ligeros y segmentados: `useAuthStore`, `useGroupStore`, `useDrivingStore` (velocidad, `IS_DRIVING`, próximas paradas activas, alerta en curso).
 3. **Capa de Servicios Nativos y Dominio:**
    * **`LocationService`:** `Foreground Service` con frecuencia adaptativa ($2\text{ s}$ ciudad / $5\text{ s}$ autopista / $30\text{ s}$ detenido), cálculo de `IS_DRIVING` y motor *Dead Reckoning*.
    * **`VoiceService`:** Gestión de foco de audio Bluetooth HFP, *Wake Word*, STT/TTS nativo y puente con `@packride/voice-intents`.
    * **`SyncEngine`:** Orquestador Local-First que escribe siempre en SQLite primero y sincroniza en segundo plano con el backend cuando hay red y el usuario está registrado.
 4. **Capa de Persistencia Local (`SQLite` + `MMKV`):**
    * `SQLite`: Bitácoras de viaje, caché de grupo activo, catálogo de motos y cola de eventos offline (*outbox*).
-   * `MMKV`: Lectura síncrona ultrarrápida para preferencias ligeras (opacidad, layout Top 3, estado de sesión).
+   * `MMKV`: Lectura síncrona ultrarrápida para preferencias ligeras (opacidad, estado de sesión).
 
 ### 9.2. Arquitectura del Backend (`supabase/`)
 

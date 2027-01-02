@@ -1,7 +1,6 @@
 import { useState } from "react";
 import {
   Platform,
-  Pressable,
   ScrollView,
   StatusBar,
   StyleSheet,
@@ -9,6 +8,7 @@ import {
   TextInput,
   View,
 } from "react-native";
+import { ActionPressable } from "../../../shared/components/ActionPressable.tsx";
 import { z } from "zod";
 import type { StoreApi, UseBoundStore } from "zustand";
 import type { ConflictChoice } from "../services/conflict-resolver.ts";
@@ -140,7 +140,7 @@ export function AccountSettingsScreen({
   return (
     <ScrollView contentContainerStyle={styles.container}>
       {onBack ? (
-        <Pressable
+        <ActionPressable
           onPress={onBack}
           style={styles.backButton}
           hitSlop={10}
@@ -148,7 +148,7 @@ export function AccountSettingsScreen({
           accessibilityLabel="Volver"
         >
           <Text style={styles.backText}>← Volver</Text>
-        </Pressable>
+        </ActionPressable>
       ) : null}
 
       <Text style={styles.title}>Perfil</Text>
@@ -202,20 +202,20 @@ export function AccountSettingsScreen({
             onChangeText={setPasswordInput}
           />
 
-          <Pressable
+          <ActionPressable
             style={[styles.button, styles.primary]}
             onPress={() => void handleLinkAccount()}
             disabled={status === "Linking"}
           >
             <Text style={styles.primaryText}>Crear cuenta</Text>
-          </Pressable>
+          </ActionPressable>
 
-          <Pressable
+          <ActionPressable
             style={[styles.button, styles.secondary]}
             onPress={() => void handleSignIn()}
           >
             <Text style={styles.secondaryText}>Iniciar sesión</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       ) : (
         <View style={styles.section}>
@@ -223,12 +223,12 @@ export function AccountSettingsScreen({
           <Text style={styles.meta}>
             Sesión iniciada{emailInState ? ` como ${emailInState}` : ""}.
           </Text>
-          <Pressable
+          <ActionPressable
             style={[styles.button, styles.secondary]}
             onPress={() => void signOut()}
           >
             <Text style={styles.secondaryText}>Cerrar sesión</Text>
-          </Pressable>
+          </ActionPressable>
         </View>
       )}
 
@@ -238,7 +238,7 @@ export function AccountSettingsScreen({
           <View style={styles.divider} />
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Vehículos</Text>
-            <Pressable
+            <ActionPressable
               onPress={onOpenVehicleSettings}
               disabled={vehicleSettingsLocked}
               accessibilityRole="button"
@@ -254,7 +254,7 @@ export function AccountSettingsScreen({
                   ? "Vehículos (bloqueado en marcha)"
                   : "Gestionar vehículos"}
               </Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         </>
       ) : null}
@@ -265,7 +265,7 @@ export function AccountSettingsScreen({
           <View style={styles.divider} />
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Preferencias</Text>
-            <Pressable
+            <ActionPressable
               onPress={onOpenPreferencesSettings}
               disabled={preferencesSettingsLocked}
               accessibilityRole="button"
@@ -281,7 +281,7 @@ export function AccountSettingsScreen({
                   ? "Preferencias (bloqueado en marcha)"
                   : "Preferencias personales"}
               </Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         </>
       ) : null}
@@ -292,7 +292,7 @@ export function AccountSettingsScreen({
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Privacidad y datos</Text>
         {!deleteDialogOpen ? (
-          <Pressable
+          <ActionPressable
             style={[styles.button, styles.danger]}
             onPress={() => {
               clearError();
@@ -301,7 +301,7 @@ export function AccountSettingsScreen({
             }}
           >
             <Text style={styles.dangerText}>Eliminar datos</Text>
-          </Pressable>
+          </ActionPressable>
         ) : (
           <View style={styles.confirmBox}>
             <Text style={styles.confirmTitle}>Acción irreversible</Text>
@@ -327,7 +327,7 @@ export function AccountSettingsScreen({
                   value={deleteConfirmInput}
                   onChangeText={setDeleteConfirmInput}
                 />
-                <Pressable
+                <ActionPressable
                   onPress={() => {
                     setDeleteConfirmInput("");
                     setDeleteMode(deleteMode === "password" ? "keyword" : "password");
@@ -338,11 +338,11 @@ export function AccountSettingsScreen({
                       ? '¿Prefieres confirmar escribiendo "ELIMINAR"?'
                       : "Confirmar con contraseña"}
                   </Text>
-                </Pressable>
+                </ActionPressable>
               </>
             ) : null}
 
-            <Pressable
+            <ActionPressable
               style={[styles.button, styles.danger]}
               onPress={() => void handleConfirmDelete()}
               disabled={status === "Deleting"}
@@ -350,9 +350,9 @@ export function AccountSettingsScreen({
               <Text style={styles.dangerText}>
                 {pendingDeleteKey ? "Reintentar eliminación" : "Confirmar eliminación"}
               </Text>
-            </Pressable>
+            </ActionPressable>
 
-            <Pressable
+            <ActionPressable
               style={[styles.button, styles.secondary]}
               onPress={() => {
                 cancelPendingDelete();
@@ -361,7 +361,7 @@ export function AccountSettingsScreen({
               }}
             >
               <Text style={styles.secondaryText}>Cancelar</Text>
-            </Pressable>
+            </ActionPressable>
           </View>
         )}
       </View>

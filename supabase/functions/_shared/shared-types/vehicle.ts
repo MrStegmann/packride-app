@@ -3,7 +3,6 @@ import { IsoUtcTimestampSchema, UuidV4Schema } from "./conventions.ts";
 import {
   CombustionFuelTypeSchema,
   FuelTypeSchema,
-  Top3LayoutSchema,
 } from "./enums.ts";
 
 export const VehicleSourceSchema = z.enum(["catalog", "manual"]);
@@ -65,7 +64,6 @@ export const UserPreferencesSchema = z.object({
     .int("Peer map opacity must be an integer.")
     .min(25, "Peer map opacity must be at least 25%.")
     .max(100, "Peer map opacity must be at most 100%."),
-  top3_layout: Top3LayoutSchema,
   snooze_interval_min: SnoozeIntervalMinSchema,
   voice_enabled: z.boolean(),
   tts_feedback: z.boolean(),
@@ -74,7 +72,6 @@ export type UserPreferences = z.infer<typeof UserPreferencesSchema>;
 
 export const DEFAULT_USER_PREFERENCES: UserPreferences = {
   peer_map_opacity_pct: 75,
-  top3_layout: "separated",
   snooze_interval_min: 10,
   voice_enabled: true,
   tts_feedback: true,

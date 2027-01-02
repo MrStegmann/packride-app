@@ -80,7 +80,6 @@ describe("GroupSettingsDTOSchema.peer_marker_opacity", () => {
     const parsed = GroupSettingsDTOSchema.parse({});
     expect(parsed.peer_marker_opacity).toBe(0.75);
     expect(parsed.lagging_threshold_km).toBe(2);
-    expect(parsed.lagging_threshold_min).toBe(2);
   });
 
   it("validates peer_marker_opacity bounds [0.2, 1]", () => {

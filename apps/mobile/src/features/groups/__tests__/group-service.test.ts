@@ -81,6 +81,7 @@ describe("group-service error normalization (FEAT-003)", () => {
           id: SEAT_ID,
           display_name: "Invitado 1",
           marker_color: "#1E88E5",
+          is_copilot: true,
         },
       ],
       is_already_member: false,
@@ -248,5 +249,48 @@ describe("group-service error normalization (FEAT-003)", () => {
       { onConflict: "id" },
     );
     expect(result.vehicle_id).toBe(vehicleId);
+  });
+
+  it("sends is_copilot when joining a group", async () => {
+    invokeMock.mockResolvedValueOnce({
+      data: {
+        already_member: false,
+        member: {
+          id: SEAT_ID,
+          group_id: GROUP_ID,
+          user_id: "33333333-3333-4333-8333-333333333333",
+          vehicle_id: null,
+          display_name: "Lucía",
+          role: "member",
+          claim_status: "claimed",
+          is_copilot: true,
+          is_hidden_on_map: false,
+          marker_color: "#1E88E5",
+          joined_at: "2027-01-01T11:30:00.000Z",
+          updated_at: "2027-01-01T11:31:00.000Z",
+        },
+      },
+      error: null,
+    });
+    const service = createSupabaseGroupService();
+
+    const result = await service.joinGroup({
+      groupId: GROUP_ID,
+      displayName: "Lucía",
+      claimMemberId: null,
+      isCopilot: true,
+    });
+
+    expect(invokeMock).toHaveBeenCalledWith("group-manage", {
+      body: {
+        action: "join_group",
+        group_id: GROUP_ID,
+        display_name: "Lucía",
+        claim_member_id: null,
+        vehicle_id: null,
+        is_copilot: true,
+      },
+    });
+    expect(result.member.is_copilot).toBe(true);
   });
 });

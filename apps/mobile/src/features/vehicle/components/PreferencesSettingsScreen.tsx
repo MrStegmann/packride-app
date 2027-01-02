@@ -8,7 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
-import type { SnoozeIntervalMin, Top3Layout } from "@packride/shared-types";
+import type { SnoozeIntervalMin } from "@packride/shared-types";
 import type { StoreApi, UseBoundStore } from "zustand";
 import { canAccessProfileSettings } from "../services/vehicle-service.ts";
 import type { VehicleStoreState } from "../store/use-vehicle-store.ts";
@@ -107,34 +107,6 @@ export function PreferencesSettingsScreen({
                 </Text>
               </Pressable>
             ))}
-          </View>
-
-          <Text style={styles.label}>Diseño de panel Top 3</Text>
-          <View style={styles.segmentRow}>
-            {(["separated", "unified"] as const satisfies readonly Top3Layout[]).map(
-              (layout) => (
-                <Pressable
-                  key={layout}
-                  style={[
-                    styles.segmentButton,
-                    preferences.top3_layout === layout &&
-                      styles.segmentButtonActive,
-                  ]}
-                  onPress={() => updatePreferences({ top3_layout: layout })}
-                  accessibilityRole="button"
-                >
-                  <Text
-                    style={[
-                      styles.segmentButtonText,
-                      preferences.top3_layout === layout &&
-                        styles.segmentButtonTextActive,
-                    ]}
-                  >
-                    {layout === "separated" ? "Separado" : "Unificado"}
-                  </Text>
-                </Pressable>
-              ),
-            )}
           </View>
 
           <Text style={styles.label}>Intervalo de posponer alerta (min)</Text>

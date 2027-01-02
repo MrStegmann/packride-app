@@ -65,3 +65,31 @@ export {
   type DeadReckoningMode,
   type DeadReckoningResult,
 } from "./dead-reckoning.ts";
+
+export {
+  POI_ANTI_DETOUR_DEFAULTS,
+  NEAREST_STOP_REFRESH_POLICIES,
+  getNearestStopRefreshPolicy,
+  isWithinSpainFuelCoverage,
+  getOsmCellKey,
+  getLookaheadPoiCellTargets,
+  formatPoiDistance,
+  projectPoisOntoRoute,
+  evaluateNearestStops,
+  type PoiCellTarget,
+  type NearestStopRefreshBand,
+  type NearestStopRefreshPolicy,
+  type NearestStopCandidateItem,
+  type EvaluateNearestStopsOptions,
+  type NearestStopsResult,
+} from "./pois.ts";
+
+export {
+  WAYPOINT_TRACKING_DEFAULTS,
+  isHighwayRoadContext,
+  evaluatePassedWaypoints,
+  type TrackedWaypoint,
+  type HighwayContextInput,
+  type EvaluatePassedWaypointsInput,
+  type EvaluatePassedWaypointsResult,
+} from "./waypoint-tracking.ts";

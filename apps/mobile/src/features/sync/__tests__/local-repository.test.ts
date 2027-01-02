@@ -175,4 +175,59 @@ describe("LocalRepository transaction serialization", () => {
 
     expect(interleavedError).toBeNull();
   });
+
+  it("diffs replaceCachedGroups without deleting or reinserting unchanged rows", async () => {
+    const rows = new Map<string, string>([
+      [SAMPLE_GROUP.id, SAMPLE_GROUP.updated_at],
+      ["99999999-9999-4999-8999-999999999999", "2026-12-30T10:00:00.000Z"],
+    ]);
+    const statements: string[] = [];
+
+    const executor: SqliteExecutor = {
+      async execAsync() {},
+      async runAsync(sql, params) {
+        statements.push(sql.trim().split(/\s+/).slice(0, 3).join(" "));
+        if (sql.includes("DELETE FROM groups_cache WHERE id = ?")) {
+          rows.delete(String(params?.[0]));
+        } else if (sql.includes("INSERT INTO groups_cache")) {
+          rows.set(String(params?.[0]), String(params?.[8]));
+        }
+      },
+      async getAllAsync<T>(sql: string) {
+        if (sql.includes("SELECT id, updated_at FROM groups_cache")) {
+          return Array.from(rows.entries()).map(([id, updated_at]) => ({
+            id,
+            updated_at,
+          })) as T[];
+        }
+        return [] as T[];
+      },
+      async getFirstAsync<T>() {
+        return null as T | null;
+      },
+      async withTransactionAsync(task) {
+        await task();
+      },
+    };
+
+    const repo = new LocalRepository(executor);
+    // Same group with same updated_at, stale group absent -> only stale row deleted, no INSERT.
+    await repo.replaceCachedGroups([SAMPLE_GROUP]);
+    expect(statements).toEqual(["DELETE FROM groups_cache"]);
+    expect(rows.has(SAMPLE_GROUP.id)).toBe(true);
+    expect(rows.has("99999999-9999-4999-8999-999999999999")).toBe(false);
+
+    // Repeating with identical state performs zero writes.
+    statements.length = 0;
+    await repo.replaceCachedGroups([SAMPLE_GROUP]);
+    expect(statements).toEqual([]);
+
+    // Updating updated_at performs a single upsert.
+    const updatedGroup: GroupDTO = {
+      ...SAMPLE_GROUP,
+      updated_at: "2027-01-01T10:00:00.000Z",
+    };
+    await repo.replaceCachedGroups([updatedGroup]);
+    expect(statements).toEqual(["INSERT INTO groups_cache"]);
+  });
 });

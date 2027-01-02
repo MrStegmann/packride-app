@@ -95,6 +95,43 @@ export const RoutingProxyResponseSchema = z.object({
 });
 export type RoutingProxyResponse = z.infer<typeof RoutingProxyResponseSchema>;
 
+/** Target coordinate for batched road-distance matrix queries. */
+export const RoutingMatrixTargetSchema = z.object({
+  id: z.string().trim().min(1).max(160),
+  lat: z.number().finite().min(-90).max(90),
+  lng: z.number().finite().min(-180).max(180),
+});
+export type RoutingMatrixTarget = z.infer<typeof RoutingMatrixTargetSchema>;
+
+/** `POST /functions/v1/routing-proxy` batched 1-to-N road-distance request body. */
+export const RoutingMatrixRequestSchema = z.object({
+  origin: z.object({
+    lat: z.number().finite().min(-90).max(90),
+    lng: z.number().finite().min(-180).max(180),
+    label: z.string().trim().min(1).max(160).optional(),
+  }),
+  origin_heading_deg: z.number().finite().min(0).max(360).optional(),
+  targets: z.array(RoutingMatrixTargetSchema).min(1).max(25),
+  options: RouteOptionsSchema.optional(),
+});
+export type RoutingMatrixRequest = z.infer<typeof RoutingMatrixRequestSchema>;
+
+export const RoutingMatrixResultItemSchema = z.object({
+  id: z.string().min(1),
+  distance_m: z.number().int().nonnegative().nullable(),
+  duration_sec: z.number().int().nonnegative().nullable(),
+});
+export type RoutingMatrixResultItem = z.infer<typeof RoutingMatrixResultItemSchema>;
+
+/** `POST /functions/v1/routing-proxy` batched 1-to-N road-distance response body. */
+export const RoutingMatrixResponseSchema = z.object({
+  results: z.array(RoutingMatrixResultItemSchema),
+  provider: RoutingProviderSchema,
+  degraded: z.boolean(),
+  cache_hit: z.boolean(),
+});
+export type RoutingMatrixResponse = z.infer<typeof RoutingMatrixResponseSchema>;
+
 /** `GET /functions/v1/geocoding-proxy` query parameters */
 export const GeocodingProxyQuerySchema = z
   .object({
