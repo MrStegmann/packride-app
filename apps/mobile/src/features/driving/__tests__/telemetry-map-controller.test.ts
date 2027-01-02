@@ -243,4 +243,50 @@ describe("TelemetryMapController", () => {
       reason: "stopped",
     });
   });
+
+  it("suppresses redundant tick emissions when unchanged and reports active animation state", () => {
+    const onRender = vi.fn();
+    const subscriber = vi.fn();
+    const controller = new TelemetryMapController({
+      selfMemberId: SELF_ID,
+      routePolyline: route,
+      onRenderLayers: onRender,
+      scheduleFrame: (cb) => cb(),
+    });
+    const unsub = controller.subscribeRenderLayers(subscriber);
+
+    expect(controller.hasActiveAnimations(1000)).toBe(false);
+    expect(controller.hasRemoteTracks()).toBe(false);
+
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 1, lat: 36.505, lng: -4.6, progress_s_m: 500 }),
+      1000,
+    );
+    expect(onRender).toHaveBeenCalledTimes(1);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+    expect(controller.hasActiveAnimations(1000)).toBe(false);
+
+    // Repeated idle ticks with no change must not emit again.
+    controller.tick(1250);
+    controller.tick(1500);
+    expect(onRender).toHaveBeenCalledTimes(1);
+    expect(subscriber).toHaveBeenCalledTimes(1);
+
+    // A second nearby frame starts self interpolation (active animation).
+    controller.ingestFrame(
+      makeFrame({ member_id: SELF_ID, seq: 2, lat: 36.5055, lng: -4.6, progress_s_m: 555 }),
+      2000,
+    );
+    expect(controller.hasActiveAnimations(2100)).toBe(true);
+    controller.tick(2250);
+    expect(subscriber).toHaveBeenCalledTimes(3);
+
+    // Completing interpolation returns controller to idle.
+    controller.tick(4000);
+    expect(controller.hasActiveAnimations(4000)).toBe(false);
+
+    unsub();
+    controller.clear();
+    expect(subscriber).toHaveBeenCalledTimes(4); // stopped receiving after unsubscribe
+  });
 });

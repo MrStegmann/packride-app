@@ -116,6 +116,23 @@ function statusLabelFor(
   return "";
 }
 
+function serializeCollection(collection: TelemetryFeatureCollection): string {
+  if (collection.features.length === 0) {
+    return "";
+  }
+  let out = "";
+  for (const f of collection.features) {
+    const p = f.properties;
+    const [lng, lat] = f.geometry.coordinates;
+    out += `${p.memberId}:${lat.toFixed(6)},${lng.toFixed(6)},${p.headingDeg.toFixed(1)},${p.opacity.toFixed(2)},${p.connectivityState},${p.isOffRoute ? 1 : 0};`;
+  }
+  return out;
+}
+
+function buildLayersSignature(layers: RenderedTelemetryLayers): string {
+  return `${serializeCollection(layers.self)}|${serializeCollection(layers.leader)}|${serializeCollection(layers.peers)}`;
+}
+
 /**
  * Imperative high-frequency telemetry controller kept completely outside React render state
  * (`CONST-ARCH-002`). Maintains `Map<string, LiveMemberTrack>`, monotonic `lastSeqByMember`,
@@ -138,10 +155,14 @@ export class TelemetryMapController {
 
   private readonly onRenderLayers?: (layers: RenderedTelemetryLayers) => void;
   private readonly onLaggingAlertChange?: (alert: LaggingAlert | null) => void;
+  private readonly layerListeners = new Set<
+    (layers: RenderedTelemetryLayers) => void
+  >();
   private readonly scheduleFrame: (cb: () => void) => void;
   private readonly now: () => number;
 
   private renderPending = false;
+  private lastEmittedSignature: string | null = null;
   private droppedOutOfOrderCount = 0;
   private droppedInvalidCount = 0;
 
@@ -331,14 +352,63 @@ export class TelemetryMapController {
     return true;
   }
 
+  public subscribeRenderLayers(
+    listener: (layers: RenderedTelemetryLayers) => void,
+  ): () => void {
+    this.layerListeners.add(listener);
+    return () => {
+      this.layerListeners.delete(listener);
+    };
+  }
+
+  public hasActiveAnimations(nowMs?: number): boolean {
+    const currentMs = nowMs ?? this.now();
+    for (const track of this.tracks.values()) {
+      if (track.recoveryTransition !== null) {
+        return true;
+      }
+      if (track.memberId !== this.selfMemberId) {
+        const elapsedMs = currentMs - track.lastReceivedAtMs;
+        if (
+          elapsedMs >= TELEMETRY_DEFAULTS.deadReckoningStartMs &&
+          elapsedMs < TELEMETRY_DEFAULTS.deadReckoningMaxMs
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public hasRemoteTracks(): boolean {
+    for (const track of this.tracks.values()) {
+      if (track.memberId !== this.selfMemberId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /**
    * Advances Dead Reckoning projections and active reconnect interpolations.
+   * Emits to listeners only when rendered layer content actually changes.
    */
   public tick(nowMs?: number): RenderedTelemetryLayers {
     const currentMs = nowMs ?? this.now();
     const layers = this.buildLayers(currentMs);
-    this.onRenderLayers?.(layers);
+    const signature = buildLayersSignature(layers);
+    if (signature !== this.lastEmittedSignature) {
+      this.lastEmittedSignature = signature;
+      this.emitLayers(layers);
+    }
     return layers;
+  }
+
+  private emitLayers(layers: RenderedTelemetryLayers) {
+    this.onRenderLayers?.(layers);
+    for (const listener of this.layerListeners) {
+      listener(layers);
+    }
   }
 
   private requestRender(explicitNowMs?: number) {
@@ -349,7 +419,8 @@ export class TelemetryMapController {
     this.scheduleFrame(() => {
       this.renderPending = false;
       const layers = this.buildLayers(explicitNowMs ?? this.now());
-      this.onRenderLayers?.(layers);
+      this.lastEmittedSignature = buildLayersSignature(layers);
+      this.emitLayers(layers);
     });
   }
 
@@ -563,7 +634,8 @@ export class TelemetryMapController {
   public clear() {
     this.tracks.clear();
     this.lastSeqByMember.clear();
-    this.onRenderLayers?.({
+    this.lastEmittedSignature = null;
+    this.emitLayers({
       self: EMPTY_COLLECTION,
       leader: EMPTY_COLLECTION,
       peers: EMPTY_COLLECTION,

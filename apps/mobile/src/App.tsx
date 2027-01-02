@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import NetInfo from "@react-native-community/netinfo";
 import * as Linking from "expo-linking";
 import * as SQLite from "expo-sqlite";
@@ -457,7 +457,6 @@ export default function App() {
   const activeRouteIsRerouting = useRouteStore((s) => s.isRerouting);
   const isTripActive = useDrivingStore((s) => s.isTripActive);
   const isDriving = useDrivingStore((s) => s.isDriving);
-  const ownProgressSM = useDrivingStore((s) => s.ownProgressSM);
   const activeDrivingGroupId = useDrivingStore((s) => s.activeGroupId);
   const refuelPromptVisible = usePoisStore((s) => s.refuelPromptVisible);
   const refuelPromptStation = usePoisStore((s) => s.refuelPromptStation);
@@ -559,30 +558,32 @@ export default function App() {
     [dismissTripNotice],
   );
 
+  const decodedActiveRoute = useMemo<LatLng[]>(
+    () => (activeRoutePolyline ? decodePolyline6(activeRoutePolyline) : []),
+    [activeRoutePolyline],
+  );
+
   // Keep member directory & route polyline synchronized with the imperative telemetry controller
   // and dynamic GPS route rerouter.
   useEffect(() => {
-    const decoded: LatLng[] = activeRoutePolyline
-      ? decodePolyline6(activeRoutePolyline)
-      : [];
-    latestDecodedRoutePolyline = decoded;
-    latestCumulativeRouteDistances = computeCumulativeDistances(decoded);
-    telemetryMapController.setRoutePolyline(decoded, {
+    latestDecodedRoutePolyline = decodedActiveRoute;
+    latestCumulativeRouteDistances = computeCumulativeDistances(decodedActiveRoute);
+    telemetryMapController.setRoutePolyline(decodedActiveRoute, {
       distanceM: activeRouteDistanceM,
       etaSec: activeRouteEtaSec,
     });
-    locationService.updateRoute(decoded);
-    usePoisStore.getState().setRoutePolyline(decoded);
+    locationService.updateRoute(decodedActiveRoute);
+    usePoisStore.getState().setRoutePolyline(decodedActiveRoute);
     const waypointsKey = activeRouteWaypoints
       .map((w) => `${w.id}:${w.lat.toFixed(6)},${w.lng.toFixed(6)}`)
       .join("|");
     liveRouteRerouter.updateRoute({
       destination: activeRouteDestination,
-      polyline: decoded,
+      polyline: decodedActiveRoute,
       waypointsKey,
     });
   }, [
-    activeRoutePolyline,
+    decodedActiveRoute,
     activeRouteDestination,
     activeRouteWaypoints,
     activeRouteDistanceM,
@@ -1017,38 +1018,143 @@ export default function App() {
   }, [isSessionReady, currentUserId]);
 
   // Recompute deterministic remaining range and push scalar update to LocationService
-  // without causing MapLibre tree re-renders (FR-007, FR-008, FR-009).
+  // without subscribing App to high-frequency ownProgressSM updates (FR-007, FR-008, FR-009).
   useEffect(() => {
-    const estimatedRangeKm = calculateEstimatedRangeKm(
-      activeVehicle,
-      ownProgressSM / 1000,
-    );
-    locationService.setEstimatedRangeKm(estimatedRangeKm);
-    if (!isTripActive || !activeDrivingGroupId) {
+    const syncProgressAndReminder = (progressSM: number) => {
+      const estimatedRangeKm = calculateEstimatedRangeKm(
+        activeVehicle,
+        progressSM / 1000,
+      );
+      locationService.setEstimatedRangeKm(estimatedRangeKm);
+      if (!isTripActive || !activeDrivingGroupId) {
+        return;
+      }
+      const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
+      const fullRangeKm =
+        activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
+          ? (activeVehicle.tank_capacity_l /
+              activeVehicle.avg_consumption_l_100km) *
+            100
+          : null;
+      const remainingFuelPct =
+        estimatedRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
+          ? Math.min(100, Math.max(0, (estimatedRangeKm / fullRangeKm) * 100))
+          : null;
+      usePoisStore.getState().setUserProgressM(progressSM);
+      usePoisStore.getState().tickReminder({
+        currentDistanceKm: progressSM / 1000,
+        nowMs: Date.now(),
+        stopFrequencyKm: activeGroupRow?.settings?.stop_frequency_km,
+        autoSuggestFuelOnLimit:
+          activeGroupRow?.settings?.auto_suggest_fuel_on_limit ?? true,
+        isCopilot,
+        hasVehicle: Boolean(activeVehicle),
+        remainingFuelPct,
+        remainingRangeKm: estimatedRangeKm,
+      });
+    };
+
+    syncProgressAndReminder(useDrivingStore.getState().ownProgressSM);
+
+    const unsubscribe = useDrivingStore.subscribe((state, prevState) => {
+      if (state.ownProgressSM !== prevState.ownProgressSM) {
+        syncProgressAndReminder(state.ownProgressSM);
+      }
+    });
+
+    return unsubscribe;
+  }, [activeVehicle, isTripActive, activeDrivingGroupId, groups, isCopilot]);
+
+  const handleDrivingProposePoiStop = useCallback((poi: PoiDTO) => {
+    submitPoiStopProposal(poi);
+  }, []);
+
+  const handleDrivingToggleExclusion = useCallback((key: Parameters<ReturnType<typeof useRouteStore.getState>["toggleExclusion"]>[0]) => {
+    const store = useRouteStore.getState();
+    store.toggleExclusion(key);
+    void getCurrentGpsPoint()
+      .then((gpsPoint) => {
+        useRouteStore.getState().setOrigin(gpsPoint);
+      })
+      .catch(() => {
+        // Keep existing origin if GPS lookup fails transiently.
+      })
+      .finally(() => {
+        const latest = useRouteStore.getState();
+        if (latest.origin && latest.destination) {
+          void latest.recalculateRoute().then(() => {
+            const updated = useRouteStore.getState();
+            if (!updated.errorCode && updated.distanceM !== null) {
+              useDrivingStore
+                .getState()
+                .setTripTotalDistanceM(updated.distanceM);
+            }
+          });
+        }
+      });
+  }, []);
+
+  const handleDrivingChangeDestination = useCallback((point: RoutePoint) => {
+    void getCurrentGpsPoint()
+      .then((gpsPoint) => {
+        useRouteStore.getState().setOrigin(gpsPoint);
+      })
+      .catch(() => {
+        // Keep existing origin if GPS lookup fails transiently.
+      })
+      .finally(() => {
+        const latest = useRouteStore.getState();
+        latest.setDestination(point);
+        if (latest.origin) {
+          void latest.recalculateRoute().then(() => {
+            const updated = useRouteStore.getState();
+            if (!updated.errorCode && updated.distanceM !== null) {
+              useDrivingStore
+                .getState()
+                .setTripTotalDistanceM(updated.distanceM);
+            }
+          });
+        }
+      });
+  }, []);
+
+  const handleDrivingBackToLobby = useCallback(() => {
+    // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
+    if (screen.name === "driving") {
+      setScreen({ name: "lobby", groupId: screen.groupId });
+    }
+  }, [screen]);
+
+  const handleDrivingEndTrip = useCallback(() => {
+    if (screen.name !== "driving") {
       return;
     }
-    const activeGroupRow = groups.find((g) => g.id === activeDrivingGroupId);
-    const fullRangeKm =
-      activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
-        ? (activeVehicle.tank_capacity_l / activeVehicle.avg_consumption_l_100km) * 100
-        : null;
-    const remainingFuelPct =
-      estimatedRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
-        ? Math.min(100, Math.max(0, (estimatedRangeKm / fullRangeKm) * 100))
-        : null;
-    usePoisStore.getState().setUserProgressM(ownProgressSM);
-    usePoisStore.getState().tickReminder({
-      currentDistanceKm: ownProgressSM / 1000,
-      nowMs: Date.now(),
-      stopFrequencyKm: activeGroupRow?.settings?.stop_frequency_km,
-      autoSuggestFuelOnLimit:
-        activeGroupRow?.settings?.auto_suggest_fuel_on_limit ?? true,
-      isCopilot,
-      hasVehicle: Boolean(activeVehicle),
-      remainingFuelPct,
-      remainingRangeKm: estimatedRangeKm,
+    const groupId = screen.groupId;
+    notifiedTripGroupIdsRef.current.delete(groupId);
+    dismissTripNotice();
+    const groupState = useGroupStore.getState();
+    const member = (
+      groupState.membersByGroupId[groupId] ??
+      groupState.lobbyMembers
+    ).find((m) => m.user_id === currentUserId);
+    void useRouteStore.getState().endTrip().finally(() => {
+      void useGroupStore.getState().loadGroups(isOnline);
     });
-  }, [activeVehicle, ownProgressSM, isTripActive, activeDrivingGroupId, groups, isCopilot]);
+    useDrivingStore.getState().endTrip();
+    setScreen({
+      name: "map",
+      groupId,
+      userMarkerColor: member?.marker_color ?? null,
+    });
+  }, [screen, dismissTripNotice, currentUserId, isOnline]);
+
+  const drivingBiasCoords = useMemo(
+    () =>
+      activeRouteOrigin
+        ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
+        : null,
+    [activeRouteOrigin],
+  );
 
   // Periodically evaluate reminder auto-hide timeout (30 s) & fetch POIs when online in driving mode.
   useEffect(() => {
@@ -1321,7 +1427,7 @@ export default function App() {
               : null;
           const estRangeKm = calculateEstimatedRangeKm(
             activeVehicle,
-            ownProgressSM / 1000,
+            useDrivingStore.getState().ownProgressSM / 1000,
           );
           const currentFuelPct =
             estRangeKm !== null && fullRangeKm !== null && fullRangeKm > 0
@@ -1396,45 +1502,20 @@ export default function App() {
     const isLeader = Boolean(
       drivingGroup?.leader_id && currentUserId && drivingGroup.leader_id === currentUserId,
     );
-    const decodedRoute: LatLng[] = activeRoutePolyline
-      ? decodePolyline6(activeRoutePolyline)
-      : [];
-    const drivingFullRangeKm =
-      activeVehicle?.tank_capacity_l && activeVehicle?.avg_consumption_l_100km
-        ? (activeVehicle.tank_capacity_l /
-            activeVehicle.avg_consumption_l_100km) *
-          100
-        : null;
-    const drivingEstimatedRangeKm = calculateEstimatedRangeKm(
-      activeVehicle,
-      ownProgressSM / 1000,
-    );
-    const drivingCurrentFuelPct =
-      drivingEstimatedRangeKm !== null &&
-      drivingFullRangeKm !== null &&
-      drivingFullRangeKm > 0
-        ? Math.min(
-            100,
-            Math.max(0, (drivingEstimatedRangeKm / drivingFullRangeKm) * 100),
-          )
-        : null;
     content = (
       <DrivingScreen
-        routePolyline={decodedRoute}
+        routePolyline={decodedActiveRoute}
         waypoints={activeRouteWaypoints}
         controller={telemetryMapController}
         useDrivingStore={useDrivingStore}
         usePoisStore={usePoisStore}
         isCopilot={isCopilot}
         isSoloRider={isSoloRider}
-        currentDistanceKm={ownProgressSM / 1000}
         stopFrequencyKm={drivingGroup?.settings?.stop_frequency_km}
         vehicleId={activeVehicle?.id ?? null}
         tankCapacityL={activeVehicle?.tank_capacity_l ?? null}
-        currentFuelPct={drivingCurrentFuelPct}
-        onProposePoiStop={(poi) => {
-          submitPoiStopProposal(poi);
-        }}
+        activeVehicle={activeVehicle}
+        onProposePoiStop={handleDrivingProposePoiStop}
         isLeader={isLeader}
         isRerouting={activeRouteIsRerouting || activeRouteIsCalculating}
         destination={activeRouteDestination}
@@ -1442,88 +1523,17 @@ export default function App() {
         totalDistanceM={activeRouteDistanceM}
         etaSec={activeRouteEtaSec}
         proxyClient={routeProxyClient}
-        biasCoords={
-          activeRouteOrigin
-            ? { lat: activeRouteOrigin.lat, lng: activeRouteOrigin.lng }
-            : null
-        }
+        biasCoords={drivingBiasCoords}
         routeOptions={activeRouteOptions}
         isCalculatingRoute={activeRouteIsCalculating}
-        onToggleExclusion={(key) => {
-          const store = useRouteStore.getState();
-          store.toggleExclusion(key);
-          void getCurrentGpsPoint()
-            .then((gpsPoint) => {
-              useRouteStore.getState().setOrigin(gpsPoint);
-            })
-            .catch(() => {
-              // Keep existing origin if GPS lookup fails transiently.
-            })
-            .finally(() => {
-              const latest = useRouteStore.getState();
-              if (latest.origin && latest.destination) {
-                void latest.recalculateRoute().then(() => {
-                  const updated = useRouteStore.getState();
-                  if (!updated.errorCode && updated.distanceM !== null) {
-                    useDrivingStore
-                      .getState()
-                      .setTripTotalDistanceM(updated.distanceM);
-                  }
-                });
-              }
-            });
-        }}
-        onChangeDestination={(point) => {
-          void getCurrentGpsPoint()
-            .then((gpsPoint) => {
-              useRouteStore.getState().setOrigin(gpsPoint);
-            })
-            .catch(() => {
-              // Keep existing origin if GPS lookup fails transiently.
-            })
-            .finally(() => {
-              const latest = useRouteStore.getState();
-              latest.setDestination(point);
-              if (latest.origin) {
-                void latest.recalculateRoute().then(() => {
-                  const updated = useRouteStore.getState();
-                  if (!updated.errorCode && updated.distanceM !== null) {
-                    useDrivingStore
-                      .getState()
-                      .setTripTotalDistanceM(updated.distanceM);
-                  }
-                });
-              }
-            });
-        }}
-        onAddWaypoint={(point) => {
-          addWaypointAndRecalculate(point);
-        }}
+        onToggleExclusion={handleDrivingToggleExclusion}
+        onChangeDestination={handleDrivingChangeDestination}
+        onAddWaypoint={addWaypointAndRecalculate}
         onRemoveWaypoint={
           isLeader || isSoloRider ? removeWaypointAndRecalculate : undefined
         }
-        onBackToLobby={() => {
-          // FR-015: Returning to Lobby keeps trip, GPS, and telemetry alive.
-          setScreen({ name: "lobby", groupId: screen.groupId });
-        }}
-        onEndTrip={() => {
-          notifiedTripGroupIdsRef.current.delete(screen.groupId);
-          dismissTripNotice();
-          const groupState = useGroupStore.getState();
-          const member = (
-            groupState.membersByGroupId[screen.groupId] ??
-            groupState.lobbyMembers
-          ).find((m) => m.user_id === currentUserId);
-          void useRouteStore.getState().endTrip().finally(() => {
-            void useGroupStore.getState().loadGroups(isOnline);
-          });
-          useDrivingStore.getState().endTrip();
-          setScreen({
-            name: "map",
-            groupId: screen.groupId,
-            userMarkerColor: member?.marker_color ?? null,
-          });
-        }}
+        onBackToLobby={handleDrivingBackToLobby}
+        onEndTrip={handleDrivingEndTrip}
       />
     );
   }

@@ -256,7 +256,11 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     setUserProgressM(progressM) {
-      set({ userProgressM: Math.max(0, progressM) });
+      const quantized = Math.round(Math.max(0, progressM) / 25) * 25;
+      if (quantized === get().userProgressM) {
+        return;
+      }
+      set({ userProgressM: quantized });
     },
 
     setTop3Layout(layout) {
@@ -409,8 +413,11 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     tickReminder(input) {
-      const res = evaluateReminderTick(get().reminder, input);
-      set({ reminder: res.state });
+      const prev = get().reminder;
+      const res = evaluateReminderTick(prev, input);
+      if (res.state !== prev) {
+        set({ reminder: res.state });
+      }
       if (res.didTrigger && deps.speaker) {
         deps.speaker.speak(getReminderSpeech(res.state.reason));
       }
@@ -467,7 +474,8 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     },
 
     processDwellSample(input) {
-      const res = evaluateDwellSample(get().dwellState, {
+      const prevDwell = get().dwellState;
+      const res = evaluateDwellSample(prevDwell, {
         lat: input.lat,
         lng: input.lng,
         speedKmh: input.speedKmh,
@@ -477,7 +485,21 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         isCopilot: input.isCopilot,
       });
 
-      const patch: Partial<PoisStoreState> = { dwellState: res.state };
+      const dwellChanged =
+        prevDwell.stopStartedAtMs !== res.state.stopStartedAtMs ||
+        prevDwell.refuelStartedAtMs !== res.state.refuelStartedAtMs ||
+        prevDwell.activeStation?.id !== res.state.activeStation?.id ||
+        prevDwell.stopCompletedEmitted !== res.state.stopCompletedEmitted ||
+        prevDwell.refuelPromptEmitted !== res.state.refuelPromptEmitted;
+
+      if (!dwellChanged && !res.emitStopCompleted && !res.emitRefuelPrompt) {
+        return;
+      }
+
+      const patch: Partial<PoisStoreState> = {};
+      if (dwellChanged) {
+        patch.dwellState = res.state;
+      }
       if (res.emitStopCompleted) {
         patch.reminder = resetReminderAfterStop(
           get().reminder,

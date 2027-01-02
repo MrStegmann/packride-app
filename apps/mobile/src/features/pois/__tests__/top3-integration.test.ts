@@ -50,8 +50,8 @@ describe("Top 3 anti-detour store integration", () => {
       expect(sep.other.map((c) => c.poi.id)).toEqual(["r1"]);
     }
 
-    // Advance past f1 exit (650 + 31 = 681 m) -> f1 evicted, f4 promoted
-    store.getState().setUserProgressM(681);
+    // Advance past f1 exit (650 + 30 = 680 m); 700 m crosses the 25 m quantization step
+    store.getState().setUserProgressM(700);
     const sepAfterEvict = store.getState().getTop3();
     expect(sepAfterEvict.layout).toBe("separated");
     if (sepAfterEvict.layout === "separated") {

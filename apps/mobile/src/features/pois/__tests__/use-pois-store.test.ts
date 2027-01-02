@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { PoiCategory, PoiDTO } from "@packride/shared-types";
 import { createPoisStore } from "../store/use-pois-store.ts";
 
@@ -176,5 +176,45 @@ describe("usePoisStore category inheritance and local overrides", () => {
       expect(top3.fuel[0]?.distance_to_exit_m).toBe(2850);
       expect(top3.fuel[0]?.formatted_distance).toBe("2.9 km");
     }
+  });
+
+  it("does not notify subscribers for unchanged quantized progress, reminder ticks, or idle dwell samples", () => {
+    const store = createPoisStore({ prefs: createFakePrefs() });
+    const listener = vi.fn();
+    const unsub = store.subscribe(listener);
+
+    // 1. setUserProgressM quantizes to 25 m and skips redundant updates.
+    store.getState().setUserProgressM(10); // rounds to 0 (matches initial 0)
+    expect(listener).not.toHaveBeenCalled();
+
+    store.getState().setUserProgressM(15); // rounds to 25
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getState().userProgressM).toBe(25);
+
+    store.getState().setUserProgressM(30); // still rounds to 25
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // 2. tickReminder does not notify when neither trigger nor timeout fires.
+    store.getState().tickReminder({
+      currentDistanceKm: 1,
+      nowMs: 1_000,
+      stopFrequencyKm: 100,
+      hasVehicle: false,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    // 3. processDwellSample does not notify when idle with no accepted stop.
+    store.getState().processDwellSample({
+      lat: 40.4,
+      lng: -3.7,
+      speedKmh: 60,
+      nowMs: 2_000,
+      isCopilot: false,
+      currentDistanceKm: 1,
+      stopFrequencyKm: 100,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    unsub();
   });
 });
