@@ -16,6 +16,7 @@ import {
   computeCumulativeDistances,
   decodePolyline6,
   evaluatePassedWaypoints,
+  getLookaheadPoiCellTargets,
   getNearestStopRefreshPolicy,
   getOsmCellKey,
   haversineDistanceMeters,
@@ -548,7 +549,8 @@ function DrivingLifecycleHost({
   currentUserId: string | null;
   isOnline: boolean;
 }) {
-  const lastPoiCellKeyRef = useRef<string | null>(null);
+  const fetchedPoiCellsRef = useRef<Map<string, number>>(new Map());
+  const failedPoiCellsRef = useRef<Map<string, number>>(new Map());
   const lastPoiAttemptAtRef = useRef<number>(0);
   const lastPoiMatrixAtRef = useRef<number>(0);
   const lastPoiMatrixOriginRef = useRef<LatLng | null>(null);
@@ -725,22 +727,43 @@ function DrivingLifecycleHost({
               .groups.find((g) => g.id === activeDrivingGroupId);
             const stopFreqKm = activeGroupRow?.settings?.stop_frequency_km;
             if (isSupabaseConfigured() && isNetworkOnline) {
-              const cellKey = getOsmCellKey(frame.lat, frame.lng);
               const nowMs = Date.now();
-              const shouldFetch =
-                cellKey !== lastPoiCellKeyRef.current &&
-                nowMs - lastPoiAttemptAtRef.current >= 15_000;
-              if (shouldFetch) {
-                lastPoiCellKeyRef.current = cellKey;
+              const currentCellKey = getOsmCellKey(frame.lat, frame.lng);
+              const candidateCells = [
+                { cellKey: currentCellKey, lat: frame.lat, lng: frame.lng },
+                ...getLookaheadPoiCellTargets(
+                  latestDecodedRoutePolyline,
+                  frame.progress_s_m,
+                  {
+                    cumulativeDistances: latestCumulativeRouteDistances,
+                  },
+                ),
+              ];
+              const nextCellTarget = candidateCells.find((target) => {
+                if (fetchedPoiCellsRef.current.has(target.cellKey)) {
+                  return false;
+                }
+                const lastFailAt = failedPoiCellsRef.current.get(target.cellKey);
+                if (lastFailAt !== undefined && nowMs - lastFailAt < 15_000) {
+                  return false;
+                }
+                return true;
+              });
+              if (nextCellTarget && nowMs - lastPoiAttemptAtRef.current >= 1_000) {
+                fetchedPoiCellsRef.current.set(nextCellTarget.cellKey, nowMs);
                 lastPoiAttemptAtRef.current = nowMs;
                 void usePoisStore
                   .getState()
-                  .fetchPoisForLocation(frame.lat, frame.lng, {
+                  .fetchPoisForLocation(nextCellTarget.lat, nextCellTarget.lng, {
                     includePrices: true,
                   })
                   .then((ok) => {
-                    if (!ok && lastPoiCellKeyRef.current === cellKey) {
-                      lastPoiCellKeyRef.current = null;
+                    if (!ok) {
+                      fetchedPoiCellsRef.current.delete(nextCellTarget.cellKey);
+                      failedPoiCellsRef.current.set(
+                        nextCellTarget.cellKey,
+                        Date.now(),
+                      );
                       if (__DEV__) {
                         console.warn(
                           "[POIs] fetch failed:",
@@ -749,21 +772,20 @@ function DrivingLifecycleHost({
                       }
                       return;
                     }
-                    if (ok) {
-                      const poisState = usePoisStore.getState();
-                      lastPoiMatrixAtRef.current = Date.now();
-                      lastPoiMatrixOriginRef.current = {
-                        lat: frame.lat,
-                        lng: frame.lng,
-                      };
-                      lastPoiMatrixBandRef.current = getNearestStopRefreshPolicy(
-                        poisState.getNearestStopDistanceM(),
-                      ).band;
-                      void poisState.refreshPoiRouteDistances(
-                        { lat: frame.lat, lng: frame.lng },
-                        frame.heading_deg,
-                      );
-                    }
+                    failedPoiCellsRef.current.delete(nextCellTarget.cellKey);
+                    const poisState = usePoisStore.getState();
+                    lastPoiMatrixAtRef.current = Date.now();
+                    lastPoiMatrixOriginRef.current = {
+                      lat: frame.lat,
+                      lng: frame.lng,
+                    };
+                    lastPoiMatrixBandRef.current = getNearestStopRefreshPolicy(
+                      poisState.getNearestStopDistanceM(),
+                    ).band;
+                    void poisState.refreshPoiRouteDistances(
+                      { lat: frame.lat, lng: frame.lng },
+                      frame.heading_deg,
+                    );
                   });
               } else {
                 const poisState = usePoisStore.getState();
@@ -934,8 +956,8 @@ function DrivingLifecycleHost({
     const origin = activeRouteOrigin;
     if (origin && isSupabaseConfigured() && isOnline) {
       const originCellKey = getOsmCellKey(origin.lat, origin.lng);
-      if (originCellKey !== lastPoiCellKeyRef.current) {
-        lastPoiCellKeyRef.current = originCellKey;
+      if (!fetchedPoiCellsRef.current.has(originCellKey)) {
+        fetchedPoiCellsRef.current.set(originCellKey, Date.now());
         lastPoiAttemptAtRef.current = Date.now();
         void usePoisStore
           .getState()
@@ -943,8 +965,9 @@ function DrivingLifecycleHost({
             includePrices: true,
           })
           .then((ok) => {
-            if (!ok && lastPoiCellKeyRef.current === originCellKey) {
-              lastPoiCellKeyRef.current = null;
+            if (!ok) {
+              fetchedPoiCellsRef.current.delete(originCellKey);
+              failedPoiCellsRef.current.set(originCellKey, Date.now());
               if (__DEV__) {
                 console.warn(
                   "[POIs] origin fetch failed:",
@@ -953,16 +976,15 @@ function DrivingLifecycleHost({
               }
               return;
             }
-            if (ok) {
-              lastPoiMatrixAtRef.current = Date.now();
-              lastPoiMatrixOriginRef.current = {
-                lat: origin.lat,
-                lng: origin.lng,
-              };
-              void usePoisStore
-                .getState()
-                .refreshPoiRouteDistances({ lat: origin.lat, lng: origin.lng });
-            }
+            failedPoiCellsRef.current.delete(originCellKey);
+            lastPoiMatrixAtRef.current = Date.now();
+            lastPoiMatrixOriginRef.current = {
+              lat: origin.lat,
+              lng: origin.lng,
+            };
+            void usePoisStore
+              .getState()
+              .refreshPoiRouteDistances({ lat: origin.lat, lng: origin.lng });
           });
       }
     }

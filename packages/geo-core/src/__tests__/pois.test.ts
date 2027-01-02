@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   evaluateNearestStops,
   formatPoiDistance,
+  getLookaheadPoiCellTargets,
   getNearestStopRefreshPolicy,
   getOsmCellKey,
   isWithinSpainFuelCoverage,
@@ -55,6 +56,25 @@ describe("getOsmCellKey", () => {
     expect(getOsmCellKey(40.7999, -3.5001)).toBe("40.7_-3.6");
     expect(getOsmCellKey(0.01, -0.01)).toBe("0.0_-0.1");
     expect(getOsmCellKey(-0.0, 0.0)).toBe("0.0_0.0");
+  });
+});
+
+describe("getLookaheadPoiCellTargets", () => {
+  it("returns current and upcoming cell targets across a 0.1° boundary within lookahead", () => {
+    // Northbound route crossing lat = 40.5000 boundary
+    const route = [
+      { lat: 40.48, lng: -3.7 },
+      { lat: 40.53, lng: -3.7 },
+    ];
+    const targets = getLookaheadPoiCellTargets(route, 0, {
+      lookaheadDistanceM: 6000,
+    });
+    expect(targets.map((t) => t.cellKey)).toEqual(["40.4_-3.7", "40.5_-3.7"]);
+  });
+
+  it("returns empty array when polyline has fewer than 2 points", () => {
+    expect(getLookaheadPoiCellTargets([], 0)).toEqual([]);
+    expect(getLookaheadPoiCellTargets([{ lat: 40.4, lng: -3.7 }], 0)).toEqual([]);
   });
 });
 

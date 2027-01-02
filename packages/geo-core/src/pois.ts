@@ -2,6 +2,7 @@ import {
   angularDifferenceDeg,
   computeCumulativeDistances,
   haversineDistanceMeters,
+  pointAtDistanceOnPolyline,
   projectPointOntoPolyline,
 } from "./linear-referencing.ts";
 import type { LatLng } from "./polyline.ts";
@@ -240,6 +241,66 @@ export function getOsmCellKey(lat: number, lng: number): string {
   const normLat = Object.is(cellLat, -0) ? 0 : cellLat;
   const normLng = Object.is(cellLng, -0) ? 0 : cellLng;
   return `${normLat.toFixed(1)}_${normLng.toFixed(1)}`;
+}
+
+export interface PoiCellTarget {
+  cellKey: string;
+  lat: number;
+  lng: number;
+}
+
+/**
+ * Returns deduplicated 0.1° × 0.1° cell targets ahead of `userProgressM` along
+ * the active route polyline up to `lookaheadDistanceM` (default: 6 km), so
+ * stations just across a cell boundary are pre-fetched before eviction.
+ */
+export function getLookaheadPoiCellTargets(
+  routePolyline: readonly LatLng[],
+  userProgressM: number,
+  options?: {
+    cumulativeDistances?: readonly number[];
+    lookaheadDistanceM?: number;
+    stepM?: number;
+  },
+): PoiCellTarget[] {
+  if (routePolyline.length < 2) {
+    return [];
+  }
+  const cumulative =
+    options?.cumulativeDistances &&
+    options.cumulativeDistances.length === routePolyline.length
+      ? options.cumulativeDistances
+      : computeCumulativeDistances(routePolyline);
+  const totalLengthM = cumulative[cumulative.length - 1] ?? 0;
+  if (totalLengthM <= 0) {
+    return [];
+  }
+  const lookaheadM = Math.max(
+    0,
+    options?.lookaheadDistanceM ??
+      POI_ANTI_DETOUR_DEFAULTS.nextFuelPrewarmDistanceM,
+  );
+  const stepM = Math.max(500, options?.stepM ?? 2000);
+  const startM = Math.min(Math.max(0, userProgressM), totalLengthM);
+  const endM = Math.min(startM + lookaheadM, totalLengthM);
+
+  const seen = new Set<string>();
+  const targets: PoiCellTarget[] = [];
+  const addPoint = (distanceM: number) => {
+    const pt = pointAtDistanceOnPolyline(distanceM, routePolyline, cumulative);
+    const cellKey = getOsmCellKey(pt.point.lat, pt.point.lng);
+    if (!seen.has(cellKey)) {
+      seen.add(cellKey);
+      targets.push({ cellKey, lat: pt.point.lat, lng: pt.point.lng });
+    }
+  };
+
+  for (let d = startM; d < endM; d += stepM) {
+    addPoint(d);
+  }
+  addPoint(endM);
+
+  return targets;
 }
 
 /**

@@ -138,6 +138,124 @@ describe("usePoisStore category inheritance and local overrides", () => {
     expect(store.getState().pois).toHaveLength(3);
   });
 
+  it("merges POIs across adjacent cell fetches without dropping upcoming stations or their metrics", async () => {
+    const stationCellA: PoiDTO = {
+      id: "fuel-a",
+      category: "fuel",
+      name: "Repsol A",
+      lat: 40.495,
+      lng: -3.7,
+      exit_s_m: 1000,
+      detour_distance_m: 100,
+      detour_duration_sec: 15,
+      oneway_opposite: false,
+      fuel_prices: null,
+    };
+    const stationPassed: PoiDTO = {
+      id: "fuel-old",
+      category: "fuel",
+      name: "Old Station",
+      lat: 40.41,
+      lng: -3.7,
+      exit_s_m: 100,
+      detour_distance_m: 100,
+      detour_duration_sec: 15,
+      oneway_opposite: false,
+      fuel_prices: null,
+    };
+    const stationCellB: PoiDTO = {
+      id: "fuel-b",
+      category: "fuel",
+      name: "Cepsa B",
+      lat: 40.51,
+      lng: -3.7,
+      exit_s_m: 2500,
+      detour_distance_m: 100,
+      detour_duration_sec: 15,
+      oneway_opposite: false,
+      fuel_prices: null,
+    };
+
+    let fetchCount = 0;
+    const store = createPoisStore({
+      prefs: createFakePrefs(),
+      proxyClient: {
+        fetchPois: async () => {
+          fetchCount += 1;
+          if (fetchCount === 1) {
+            return {
+              data: null,
+              pois: [stationPassed, stationCellA],
+              fromCorridorCache: false,
+              outOfCoverage: false,
+              errorCode: null,
+            };
+          }
+          if (fetchCount === 2) {
+            return {
+              data: null,
+              pois: [stationCellB],
+              fromCorridorCache: false,
+              outOfCoverage: false,
+              errorCode: null,
+            };
+          }
+          return {
+            data: null,
+            pois: [],
+            fromCorridorCache: false,
+            outOfCoverage: false,
+            errorCode: null,
+          };
+        },
+      },
+      routeMatrixClient: {
+        calculateRouteDistances: async (payload) => ({
+          results: payload.targets.map((t) => ({
+            id: t.id,
+            distance_m: t.id === "fuel-a" ? 900 : 2400,
+            duration_sec: t.id === "fuel-a" ? 60 : 140,
+          })),
+          provider: "valhalla",
+          degraded: false,
+          cache_hit: false,
+        }),
+      },
+    });
+
+    store.getState().initializeForGroup("group-merge", ["fuel"]);
+    store.getState().setRoutePolyline([
+      { lat: 40.4, lng: -3.7 },
+      { lat: 40.55, lng: -3.7 },
+    ]);
+
+    // Fetch cell A
+    await store.getState().fetchPoisForLocation(40.48, -3.7);
+    store.getState().setUserProgressM(800);
+    await store.getState().refreshPoiRouteDistances({ lat: 40.48, lng: -3.7 });
+
+    // Prefetch cell B: retains fuel-a & its route metric, adds fuel-b, prunes stale fuel-old (< 800 - 500)
+    await store.getState().fetchPoisForLocation(40.51, -3.7);
+    expect(store.getState().pois.map((p) => p.id).sort()).toEqual([
+      "fuel-a",
+      "fuel-b",
+    ]);
+    expect(store.getState().routeMetricsByPoiId["fuel-a"]).toEqual({
+      distance_m: 900,
+      duration_sec: 60,
+    });
+    const nearest = store.getState().getNearestStops();
+    expect(nearest.fuel?.poi.id).toBe("fuel-a");
+    expect(nearest.next_fuel?.poi.id).toBe("fuel-b");
+
+    // Empty cell C must NOT wipe out upcoming stations from A/B
+    await store.getState().fetchPoisForLocation(40.56, -3.7);
+    expect(store.getState().pois.map((p) => p.id).sort()).toEqual([
+      "fuel-a",
+      "fuel-b",
+    ]);
+  });
+
   it("refreshes road-route distances with GPS origin and heading", async () => {
     let capturedOrigin: { lat: number; lng: number } | null = null;
     let capturedHeading: number | undefined;

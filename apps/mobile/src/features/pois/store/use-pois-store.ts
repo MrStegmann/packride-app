@@ -489,21 +489,58 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         result.errorCode !== null &&
         result.pois.length === 0 &&
         currentPois.length > 0;
-      const { routePolyline, cumulativeDistances } = get();
-      const enrichedPois = shouldKeepExistingPois
-        ? currentPois
-        : routePolyline.length >= 2
-          ? projectPoisOntoRoute(
-              result.pois,
-              routePolyline,
-              undefined,
-              cumulativeDistances,
-            )
-          : result.pois;
+      const { routePolyline, cumulativeDistances, userProgressM, routeMetricsByPoiId } =
+        get();
+      let nextPois: PoiDTO[];
+      let nextMetrics: Record<string, PoiRouteMetrics> = routeMetricsByPoiId;
+
+      if (shouldKeepExistingPois) {
+        nextPois = currentPois;
+      } else {
+        const incomingProjected =
+          routePolyline.length >= 2
+            ? projectPoisOntoRoute(
+                result.pois,
+                routePolyline,
+                undefined,
+                cumulativeDistances,
+              )
+            : result.pois;
+
+        // Merge POIs across fetched cells by ID so crossing a 0.1° × 0.1°
+        // boundary (or entering an empty cell) never wipes out upcoming stations.
+        const mergedById = new Map<string, PoiDTO>();
+        const staleBehindM = userProgressM - 500;
+        for (const existing of currentPois) {
+          if (
+            routePolyline.length >= 2 &&
+            existing.exit_s_m !== null &&
+            existing.exit_s_m < staleBehindM
+          ) {
+            continue;
+          }
+          mergedById.set(existing.id, existing);
+        }
+        for (const poi of incomingProjected) {
+          mergedById.set(poi.id, poi);
+        }
+        nextPois = Array.from(mergedById.values());
+
+        if (Object.keys(routeMetricsByPoiId).length > 0) {
+          const retainedMetrics: Record<string, PoiRouteMetrics> = {};
+          for (const poi of nextPois) {
+            const existingMetric = routeMetricsByPoiId[poi.id];
+            if (existingMetric) {
+              retainedMetrics[poi.id] = existingMetric;
+            }
+          }
+          nextMetrics = retainedMetrics;
+        }
+      }
 
       set({
-        pois: enrichedPois,
-        ...(shouldKeepExistingPois ? {} : { routeMetricsByPoiId: {} }),
+        pois: nextPois,
+        ...(shouldKeepExistingPois ? {} : { routeMetricsByPoiId: nextMetrics }),
         isLoadingPois: false,
         fromCorridorCache: shouldKeepExistingPois
           ? get().fromCorridorCache
