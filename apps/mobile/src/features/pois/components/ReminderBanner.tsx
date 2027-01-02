@@ -14,54 +14,28 @@ export interface ReminderBannerProps {
   isSolo?: boolean;
 }
 
-function getReminderCopy(
-  reason: ReminderState["reason"],
-  isSolo: boolean,
-): {
-  title: string;
-  subtitle: string;
-} {
-  if (reason === "fuel_limit") {
-    return {
-      title: "Combustible bajo",
-      subtitle: isSolo
-        ? "¿Añadir la gasolinera más cercana?"
-        : "¿Proponer la gasolinera más cercana al grupo?",
-    };
+function getReminderMessage(reason: ReminderState["reason"]): string {
+  if (reason === "fuel_limit" || reason === "consolidated") {
+    return "Recordatorio para repostaje. ¿Añadir parada a gasolinera?";
   }
-  if (reason === "consolidated") {
-    return {
-      title: "Parada y combustible bajo",
-      subtitle: isSolo
-        ? "¿Añadir la próxima gasolinera?"
-        : "¿Proponer la próxima gasolinera al grupo?",
-    };
-  }
-  return {
-    title: "Hora de descansar",
-    subtitle: isSolo
-      ? "¿Añadir la próxima parada?"
-      : "¿Proponer la próxima parada al grupo?",
-  };
+  return "Recordatorio de descanso. ¿Añadir parada?";
 }
 
 /**
- * Stop/Fuel reminder banner with explicit YES / NO / SNOOZE actions (FR-012..FR-015).
- * Disables SNOOZE once 3 consecutive snoozes have been consumed.
+ * Compact floating top banner for stop/fuel reminders (FR-012..FR-015).
+ * Disables Posponer once 3 consecutive snoozes have been consumed.
  */
 export function ReminderBanner({
   reminder,
   onYes,
   onNo,
   onSnooze,
-  onVoiceCommand,
   noCandidateNotice = false,
-  isSolo = false,
 }: ReminderBannerProps) {
   if (noCandidateNotice) {
     return (
       <View style={styles.noticeContainer} accessibilityRole="alert">
-        <Text style={styles.noticeText}>
+        <Text style={styles.noticeText} numberOfLines={2}>
           No hay paradas válidas en tu sentido dentro del desvío máximo.
         </Text>
       </View>
@@ -72,160 +46,131 @@ export function ReminderBanner({
     return null;
   }
 
-  const copy = getReminderCopy(reminder.reason, isSolo);
+  const message = getReminderMessage(reminder.reason);
   const canSnooze = reminder.snoozes < REMINDER_DEFAULTS.maxSnoozes;
-  const snoozeLabel =
-    reminder.snooze_unit === "min" ? "Posponer (+15 min)" : "Posponer (+15 km)";
 
   return (
     <View style={styles.container} accessibilityRole="alert">
-      <Text style={styles.title}>{copy.title}</Text>
-      <Text style={styles.subtitle}>{copy.subtitle}</Text>
-      <Text style={styles.meta}>
-        Posposiciones usadas: {reminder.snoozes}/{REMINDER_DEFAULTS.maxSnoozes}
+      <Text style={styles.message} numberOfLines={2}>
+        {message}
       </Text>
       <View style={styles.actions}>
         <Pressable
-          style={[styles.btn, styles.btnYes]}
+          style={[styles.actionBtn, styles.actionYesBtn]}
           onPress={onYes}
+          hitSlop={4}
           accessibilityRole="button"
+          accessibilityLabel="Sí"
         >
-          <Text style={styles.btnText}>Sí</Text>
+          <Text style={styles.actionYesText}>Sí</Text>
         </Pressable>
         <Pressable
-          style={[styles.btn, styles.btnNo]}
+          style={[styles.actionBtn, styles.actionNoBtn]}
           onPress={onNo}
+          hitSlop={4}
           accessibilityRole="button"
+          accessibilityLabel="No"
         >
-          <Text style={styles.btnText}>No</Text>
+          <Text style={styles.actionNoText}>No</Text>
         </Pressable>
         <Pressable
           style={[
-            styles.btn,
-            styles.btnSnooze,
-            !canSnooze && styles.btnDisabled,
+            styles.actionBtn,
+            styles.actionSnoozeBtn,
+            !canSnooze && styles.actionDisabled,
           ]}
           onPress={onSnooze}
           disabled={!canSnooze}
+          hitSlop={4}
           accessibilityRole="button"
+          accessibilityLabel="Posponer"
           accessibilityState={{ disabled: !canSnooze }}
         >
-          <Text style={styles.btnText}>{snoozeLabel}</Text>
+          <Text style={styles.actionSnoozeText}>Posponer</Text>
         </Pressable>
       </View>
-      {onVoiceCommand ? (
-        <View style={styles.voiceRow} accessibilityLabel="Comandos de voz offline">
-          <Text style={styles.voiceLabel}>Voz offline:</Text>
-          <Pressable
-            style={styles.voiceChip}
-            onPress={() => onVoiceCommand("sí")}
-            accessibilityRole="button"
-            accessibilityLabel="Decir Sí"
-          >
-            <Text style={styles.voiceChipText}>“Sí”</Text>
-          </Pressable>
-          <Pressable
-            style={styles.voiceChip}
-            onPress={() => onVoiceCommand("no")}
-            accessibilityRole="button"
-            accessibilityLabel="Decir No"
-          >
-            <Text style={styles.voiceChipText}>“No”</Text>
-          </Pressable>
-          <Pressable
-            style={[styles.voiceChip, !canSnooze && styles.btnDisabled]}
-            onPress={() => onVoiceCommand("posponer")}
-            disabled={!canSnooze}
-            accessibilityRole="button"
-            accessibilityLabel="Decir Posponer"
-            accessibilityState={{ disabled: !canSnooze }}
-          >
-            <Text style={styles.voiceChipText}>“Posponer”</Text>
-          </Pressable>
-        </View>
-      ) : null}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   container: {
+    alignSelf: "center",
+    width: "100%",
+    maxWidth: 520,
     backgroundColor: "rgba(15, 23, 42, 0.94)",
     borderRadius: 14,
-    padding: 12,
-    borderWidth: 1.5,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
     borderColor: "#FB923C",
-    gap: 6,
+    gap: 8,
+    shadowColor: "#000000",
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 2 },
+    elevation: 10,
   },
-  title: {
-    color: "#FFFFFF",
-    fontSize: 15,
-    fontWeight: "700",
-  },
-  subtitle: {
-    color: "#E2E8F0",
+  message: {
+    color: "#F8FAFC",
     fontSize: 13,
-  },
-  meta: {
-    color: "#94A3B8",
-    fontSize: 11,
+    fontWeight: "600",
+    textAlign: "center",
   },
   actions: {
     flexDirection: "row",
-    gap: 8,
-    marginTop: 4,
-  },
-  btn: {
-    flex: 1,
-    paddingVertical: 10,
-    borderRadius: 10,
     alignItems: "center",
+    justifyContent: "center",
+    gap: 8,
   },
-  btnYes: {
+  actionBtn: {
+    flex: 1,
+    minHeight: 44,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    alignItems: "center",
+    justifyContent: "center",
+    borderWidth: 1,
+  },
+  actionYesBtn: {
     backgroundColor: "#16A34A",
+    borderColor: "#4ADE80",
   },
-  btnNo: {
-    backgroundColor: "#475569",
+  actionNoBtn: {
+    backgroundColor: "#334155",
+    borderColor: "#64748B",
   },
-  btnSnooze: {
+  actionSnoozeBtn: {
     backgroundColor: "#EA580C",
+    borderColor: "#FB923C",
   },
-  btnDisabled: {
-    opacity: 0.4,
-  },
-  btnText: {
+  actionYesText: {
     color: "#FFFFFF",
-    fontSize: 12,
+    fontSize: 14,
     fontWeight: "700",
   },
-  voiceRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-    marginTop: 2,
+  actionNoText: {
+    color: "#F8FAFC",
+    fontSize: 14,
+    fontWeight: "700",
   },
-  voiceLabel: {
-    color: "#94A3B8",
-    fontSize: 10,
-    fontWeight: "600",
+  actionSnoozeText: {
+    color: "#FFFFFF",
+    fontSize: 14,
+    fontWeight: "700",
   },
-  voiceChip: {
-    backgroundColor: "rgba(51, 65, 85, 0.9)",
-    borderRadius: 999,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderWidth: 1,
-    borderColor: "#475569",
-  },
-  voiceChipText: {
-    color: "#E2E8F0",
-    fontSize: 10,
-    fontWeight: "600",
+  actionDisabled: {
+    opacity: 0.4,
   },
   noticeContainer: {
-    backgroundColor: "rgba(30, 41, 59, 0.92)",
+    alignSelf: "center",
+    width: "100%",
+    maxWidth: 520,
+    backgroundColor: "rgba(30, 41, 59, 0.94)",
     borderRadius: 10,
-    padding: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
     borderWidth: 1,
     borderColor: "#FACC15",
   },
@@ -233,5 +178,6 @@ const styles = StyleSheet.create({
     color: "#FEF08A",
     fontSize: 12,
     fontWeight: "600",
+    textAlign: "center",
   },
 });

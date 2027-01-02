@@ -88,7 +88,10 @@ export interface PoisStoreState {
     groupId: string,
     defaultCategories: PoiCategory[],
     layout?: Top3Layout,
+    stopFrequencyKm?: number,
   ) => void;
+  syncStopFrequency: (stopFrequencyKm: number) => void;
+  resetReminder: (startDistanceKm?: number, stopFrequencyKm?: number) => void;
   setLocalCategoryOverride: (categories: PoiCategory[] | null) => void;
   toggleLocalCategory: (category: PoiCategory) => void;
   setPois: (pois: PoiDTO[]) => void;
@@ -207,14 +210,63 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     noCandidateNotice: false,
     lastRefuelLog: null,
 
-    initializeForGroup(groupId, defaultCategories, layout) {
+    initializeForGroup(groupId, defaultCategories, layout, stopFrequencyKm) {
       const override = prefs.getPoiCategoryOverride(groupId);
+      const isSwitchingGroup = get().groupId !== groupId;
+      const currentReminder = get().reminder;
+      let nextReminder = currentReminder;
+      if (isSwitchingGroup) {
+        nextReminder = createInitialReminderState(
+          0,
+          stopFrequencyKm ?? REMINDER_DEFAULTS.stopFrequencyKm,
+        );
+      } else if (
+        stopFrequencyKm !== undefined &&
+        currentReminder.status === "idle" &&
+        currentReminder.stop_frequency_km !== stopFrequencyKm
+      ) {
+        const anchorKm = currentReminder.last_anchor_km ?? 0;
+        nextReminder = {
+          ...currentReminder,
+          next_trigger_km: anchorKm + stopFrequencyKm,
+          stop_frequency_km: stopFrequencyKm,
+        };
+      }
       set({
         groupId,
         groupDefaultCategories:
           defaultCategories.length > 0 ? [...defaultCategories] : [...DEFAULT_CATEGORIES],
         localCategoryOverride: override,
         ...(layout ? { top3Layout: layout } : {}),
+        noCandidateNotice: false,
+        reminder: nextReminder,
+      });
+    },
+
+    syncStopFrequency(stopFrequencyKm) {
+      const currentReminder = get().reminder;
+      if (
+        currentReminder.status !== "idle" ||
+        currentReminder.stop_frequency_km === stopFrequencyKm
+      ) {
+        return;
+      }
+      const anchorKm = currentReminder.last_anchor_km ?? 0;
+      set({
+        reminder: {
+          ...currentReminder,
+          next_trigger_km: anchorKm + stopFrequencyKm,
+          stop_frequency_km: stopFrequencyKm,
+        },
+      });
+    },
+
+    resetReminder(
+      startDistanceKm = 0,
+      stopFrequencyKm = REMINDER_DEFAULTS.stopFrequencyKm,
+    ) {
+      set({
+        reminder: createInitialReminderState(startDistanceKm, stopFrequencyKm),
         noCandidateNotice: false,
       });
     },

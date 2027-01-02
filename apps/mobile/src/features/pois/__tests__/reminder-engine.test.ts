@@ -261,4 +261,73 @@ describe("reminder-engine", () => {
     expect(matchedYes).toBe(true);
     expect(onProposeStop).toHaveBeenCalledWith(fuelPoi);
   });
+
+  it("triggers at custom stopFrequencyKm even when initialized with default 100 km", () => {
+    const initial = createInitialReminderState(0, 100);
+    const before = evaluateReminderTick(initial, {
+      currentDistanceKm: 9.9,
+      nowMs: 1_000,
+      stopFrequencyKm: 10,
+    });
+    expect(before.didTrigger).toBe(false);
+    expect(before.state.status).toBe("idle");
+    expect(before.state.next_trigger_km).toBe(10);
+    expect(before.state.stop_frequency_km).toBe(10);
+
+    const atInterval = evaluateReminderTick(before.state, {
+      currentDistanceKm: 10,
+      nowMs: 2_000,
+      stopFrequencyKm: 10,
+    });
+    expect(atInterval.didTrigger).toBe(true);
+    expect(atInterval.state.status).toBe("alert_shown");
+    expect(atInterval.state.reason).toBe("stop_interval");
+  });
+
+  it("respects stopFrequencyKm when next_trigger_km is null", () => {
+    const initial = {
+      ...createInitialReminderState(0, 100),
+      next_trigger_km: null,
+    };
+    const atNine = evaluateReminderTick(initial, {
+      currentDistanceKm: 9.9,
+      nowMs: 1_000,
+      stopFrequencyKm: 10,
+    });
+    expect(atNine.didTrigger).toBe(false);
+
+    const atTen = evaluateReminderTick(atNine.state, {
+      currentDistanceKm: 10,
+      nowMs: 2_000,
+      stopFrequencyKm: 10,
+    });
+    expect(atTen.didTrigger).toBe(true);
+    expect(atTen.state.reason).toBe("stop_interval");
+  });
+
+  it("does not clobber alert_shown or snoozed state when stopFrequencyKm changes", () => {
+    const shown = evaluateReminderTick(createInitialReminderState(0, 100), {
+      currentDistanceKm: 100,
+      nowMs: 1_000,
+      stopFrequencyKm: 100,
+    }).state;
+    const whileShown = evaluateReminderTick(shown, {
+      currentDistanceKm: 101,
+      nowMs: 2_000,
+      stopFrequencyKm: 10,
+    });
+    expect(whileShown.didTrigger).toBe(false);
+    expect(whileShown.state.status).toBe("alert_shown");
+    expect(whileShown.state.next_trigger_km).toBe(100);
+
+    const snoozed = snoozeReminder(shown, 100, 2_000).state;
+    const whileSnoozed = evaluateReminderTick(snoozed, {
+      currentDistanceKm: 105,
+      nowMs: 3_000,
+      stopFrequencyKm: 10,
+    });
+    expect(whileSnoozed.didTrigger).toBe(false);
+    expect(whileSnoozed.state.status).toBe("snoozed");
+    expect(whileSnoozed.state.next_trigger_km).toBe(115);
+  });
 });

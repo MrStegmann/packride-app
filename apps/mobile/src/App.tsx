@@ -632,6 +632,7 @@ export default function App() {
           activeDrivingGroupId,
           activeGroupRow.settings.default_poi_categories,
           useVehicleStore.getState().preferences.top3_layout,
+          activeGroupRow.settings.stop_frequency_km,
         );
       }
     }
@@ -1154,6 +1155,7 @@ export default function App() {
       void useGroupStore.getState().loadGroups(isOnline);
     });
     useDrivingStore.getState().endTrip();
+    usePoisStore.getState().resetReminder();
     setScreen({
       name: "map",
       groupId,
@@ -1504,6 +1506,7 @@ export default function App() {
             void useGroupStore.getState().loadGroups(isOnline);
           });
           useDrivingStore.getState().endTrip();
+          usePoisStore.getState().resetReminder();
         }}
       />
     );

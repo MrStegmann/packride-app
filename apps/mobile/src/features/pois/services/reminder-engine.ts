@@ -24,6 +24,8 @@ export interface ReminderState {
   next_trigger_at_ms: number | null;
   shown_at_ms: number | null;
   fuel_limit_dismissed: boolean;
+  last_anchor_km?: number;
+  stop_frequency_km?: number;
 }
 
 export interface ReminderEvaluationInput {
@@ -51,6 +53,8 @@ export function createInitialReminderState(
     next_trigger_at_ms: null,
     shown_at_ms: null,
     fuel_limit_dismissed: false,
+    last_anchor_km: startDistanceKm,
+    stop_frequency_km: stopFrequencyKm,
   };
 }
 
@@ -83,6 +87,8 @@ export function evaluateReminderTick(
         next_trigger_km: input.currentDistanceKm + stopFrequencyKm,
         next_trigger_at_ms: null,
         fuel_limit_dismissed: timedOutFuel ? true : state.fuel_limit_dismissed,
+        last_anchor_km: input.currentDistanceKm,
+        stop_frequency_km: stopFrequencyKm,
       },
       didTrigger: false,
       didTimeout: true,
@@ -93,7 +99,23 @@ export function evaluateReminderTick(
     return { state, didTrigger: false, didTimeout: false };
   }
 
-  const stopFrequencyKm = input.stopFrequencyKm ?? REMINDER_DEFAULTS.stopFrequencyKm;
+  const stopFrequencyKm =
+    input.stopFrequencyKm ??
+    state.stop_frequency_km ??
+    REMINDER_DEFAULTS.stopFrequencyKm;
+  const anchorKm = state.last_anchor_km ?? 0;
+  const stopFrequencyChangedWhileIdle =
+    state.status === "idle" &&
+    input.stopFrequencyKm !== undefined &&
+    input.stopFrequencyKm !== state.stop_frequency_km;
+  const baseState: ReminderState = stopFrequencyChangedWhileIdle
+    ? {
+        ...state,
+        next_trigger_km: anchorKm + input.stopFrequencyKm!,
+        stop_frequency_km: input.stopFrequencyKm,
+      }
+    : state;
+
   const autoSuggestFuel = input.autoSuggestFuelOnLimit ?? true;
   const isCopilot = input.isCopilot ?? false;
   const hasVehicle = input.hasVehicle ?? false;
@@ -102,7 +124,7 @@ export function evaluateReminderTick(
     !isCopilot &&
     hasVehicle &&
     autoSuggestFuel &&
-    !state.fuel_limit_dismissed &&
+    !baseState.fuel_limit_dismissed &&
     ((input.remainingFuelPct !== null &&
       input.remainingFuelPct !== undefined &&
       input.remainingFuelPct <= REMINDER_DEFAULTS.fuelPctThreshold) ||
@@ -111,26 +133,26 @@ export function evaluateReminderTick(
         input.remainingRangeKm <= REMINDER_DEFAULTS.fuelRangeKmThreshold));
 
   const timeSnoozeDue =
-    state.status === "snoozed" &&
-    state.next_trigger_at_ms !== null &&
-    input.nowMs >= state.next_trigger_at_ms;
+    baseState.status === "snoozed" &&
+    baseState.next_trigger_at_ms !== null &&
+    input.nowMs >= baseState.next_trigger_at_ms;
 
-  const kmTrigger = state.next_trigger_km ?? stopFrequencyKm;
+  const kmTrigger = baseState.next_trigger_km ?? anchorKm + stopFrequencyKm;
   const distanceDue =
-    state.status === "snoozed" && state.snooze_unit === "min"
+    baseState.status === "snoozed" && baseState.snooze_unit === "min"
       ? timeSnoozeDue
       : input.currentDistanceKm >= kmTrigger;
 
   // While snoozed, suppress ALL triggers (including fuel_limit/consolidated)
   // until the snooze distance or timestamp threshold is reached.
-  if (state.status === "snoozed") {
+  if (baseState.status === "snoozed") {
     const snoozeDue =
-      state.snooze_unit === "min" ? timeSnoozeDue : distanceDue;
+      baseState.snooze_unit === "min" ? timeSnoozeDue : distanceDue;
     if (!snoozeDue) {
-      return { state, didTrigger: false, didTimeout: false };
+      return { state: baseState, didTrigger: false, didTimeout: false };
     }
   } else if (!fuelDue && !distanceDue && !timeSnoozeDue) {
-    return { state, didTrigger: false, didTimeout: false };
+    return { state: baseState, didTrigger: false, didTimeout: false };
   }
 
   const reason: ReminderReason =
@@ -138,15 +160,15 @@ export function evaluateReminderTick(
       ? "consolidated"
       : fuelDue
       ? "fuel_limit"
-      : state.status === "snoozed" && state.reason
-      ? state.reason
+      : baseState.status === "snoozed" && baseState.reason
+      ? baseState.reason
       : "stop_interval";
 
   const snoozeUnit: ReminderSnoozeUnit = input.timeBasedTrip ? "min" : "km";
 
   return {
     state: {
-      ...state,
+      ...baseState,
       status: "alert_shown",
       reason,
       snooze_unit: snoozeUnit,
@@ -213,6 +235,8 @@ export function dismissReminder(
     next_trigger_at_ms: null,
     shown_at_ms: null,
     fuel_limit_dismissed: dismissFuel ? true : state.fuel_limit_dismissed,
+    last_anchor_km: currentDistanceKm,
+    stop_frequency_km: stopFrequencyKm,
   };
 }
 
@@ -259,6 +283,8 @@ export function acceptReminder(
       next_trigger_km: currentDistanceKm + stopFrequencyKm,
       next_trigger_at_ms: null,
       shown_at_ms: null,
+      last_anchor_km: currentDistanceKm,
+      stop_frequency_km: stopFrequencyKm,
     },
   };
 }
@@ -280,6 +306,8 @@ export function resetReminderAfterStop(
     next_trigger_km: currentDistanceKm + stopFrequencyKm,
     next_trigger_at_ms: null,
     shown_at_ms: null,
+    last_anchor_km: currentDistanceKm,
+    stop_frequency_km: stopFrequencyKm,
   };
 }
 

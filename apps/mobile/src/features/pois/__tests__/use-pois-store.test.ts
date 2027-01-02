@@ -217,4 +217,78 @@ describe("usePoisStore category inheritance and local overrides", () => {
 
     unsub();
   });
+
+  it("arms reminder with stopFrequencyKm via initializeForGroup and syncStopFrequency without disrupting active alerts", () => {
+    const store = createPoisStore({ prefs: createFakePrefs() });
+
+    store.getState().initializeForGroup("group-10km", ["fuel"], "separated", 10);
+    expect(store.getState().reminder.next_trigger_km).toBe(10);
+    expect(store.getState().reminder.stop_frequency_km).toBe(10);
+
+    // Updating stop frequency while idle recomputes the pending trigger
+    store.getState().syncStopFrequency(25);
+    expect(store.getState().reminder.next_trigger_km).toBe(25);
+
+    store.getState().syncStopFrequency(10);
+    expect(store.getState().reminder.next_trigger_km).toBe(10);
+
+    // Trigger at 10 km
+    store.getState().tickReminder({
+      currentDistanceKm: 10,
+      nowMs: 1_000,
+      stopFrequencyKm: 10,
+    });
+    expect(store.getState().reminder.status).toBe("alert_shown");
+
+    // Changing stop frequency while alert_shown must not disrupt the active alert
+    store.getState().syncStopFrequency(50);
+    expect(store.getState().reminder.status).toBe("alert_shown");
+    expect(store.getState().reminder.next_trigger_km).toBe(10);
+
+    // Changing stop frequency while snoozed must not disrupt the snooze target
+    expect(store.getState().handleReminderSnooze(10)).toBe(true);
+    expect(store.getState().reminder.status).toBe("snoozed");
+    expect(store.getState().reminder.next_trigger_km).toBe(25);
+
+    store.getState().syncStopFrequency(5);
+    expect(store.getState().reminder.status).toBe("snoozed");
+    expect(store.getState().reminder.next_trigger_km).toBe(25);
+  });
+
+  it("resetReminder clears snoozes, fuel_limit_dismissed, and next_trigger_km", () => {
+    const store = createPoisStore({ prefs: createFakePrefs() });
+    store.getState().initializeForGroup("group-a", ["fuel"], "separated", 10);
+    store.getState().tickReminder({
+      currentDistanceKm: 10,
+      nowMs: 1_000,
+      stopFrequencyKm: 10,
+      hasVehicle: true,
+      remainingFuelPct: 10,
+    });
+    expect(store.getState().handleReminderSnooze(10)).toBe(true);
+    store.getState().tickReminder({
+      currentDistanceKm: 25,
+      nowMs: 2_000,
+      stopFrequencyKm: 10,
+      hasVehicle: true,
+      remainingFuelPct: 10,
+    });
+    store.getState().handleReminderNo(25, 10);
+    expect(store.getState().reminder.fuel_limit_dismissed).toBe(true);
+    expect(store.getState().reminder.next_trigger_km).toBe(35);
+
+    store.getState().resetReminder(0, 10);
+    expect(store.getState().reminder).toEqual({
+      status: "idle",
+      reason: null,
+      snoozes: 0,
+      snooze_unit: null,
+      next_trigger_km: 10,
+      next_trigger_at_ms: null,
+      shown_at_ms: null,
+      fuel_limit_dismissed: false,
+      last_anchor_km: 0,
+      stop_frequency_km: 10,
+    });
+  });
 });

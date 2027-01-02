@@ -1539,65 +1539,20 @@ export function DrivingScreen({
       </MapLibreGL.MapView>
       </View>
 
-      {hasPoisStore && top3Result && reminder && poisStoreHook ? (
-        <View
-          style={{
-            position: "absolute",
-            left: 12,
-            right: 12,
-            bottom: 132,
-            gap: 8,
-            zIndex: 20,
-          }}
-          pointerEvents="box-none"
-        >
-          {!isCopilot ? (
-            <ReminderBanner
-              reminder={reminder}
-              noCandidateNotice={noCandidateNotice}
-              isSolo={isSoloRider}
-              onYes={() => {
-                void poisStoreHook
-                  .getState()
-                  .handleReminderYes(effectiveCurrentDistanceKm, stopFrequencyKm);
-              }}
-              onNo={() => {
-                poisStoreHook
-                  .getState()
-                  .handleReminderNo(effectiveCurrentDistanceKm, stopFrequencyKm);
-              }}
-              onSnooze={() => {
-                poisStoreHook
-                  .getState()
-                  .handleReminderSnooze(effectiveCurrentDistanceKm);
-              }}
-              onVoiceCommand={(utterance) => {
-                void poisStoreHook
-                  .getState()
-                  .handleReminderVoice(
-                    utterance,
-                    effectiveCurrentDistanceKm,
-                    stopFrequencyKm,
-                  );
-              }}
-            />
-          ) : null}
-          {!isCopilot ? (
-            <RefuelPromptModal
-              visible={refuelPromptVisible}
-              stationName={refuelPromptStation?.name ?? null}
-              onDismiss={() => poisStoreHook.getState().dismissRefuelPrompt()}
-              onConfirm={(payload) =>
-                poisStoreHook.getState().confirmRefuel({
-                  ...payload,
-                  vehicleId,
-                  tankCapacityL,
-                  currentFuelPct: effectiveCurrentFuelPct,
-                })
-              }
-            />
-          ) : null}
-        </View>
+      {hasPoisStore && top3Result && reminder && poisStoreHook && !isCopilot ? (
+        <RefuelPromptModal
+          visible={refuelPromptVisible}
+          stationName={refuelPromptStation?.name ?? null}
+          onDismiss={() => poisStoreHook.getState().dismissRefuelPrompt()}
+          onConfirm={(payload) =>
+            poisStoreHook.getState().confirmRefuel({
+              ...payload,
+              vehicleId,
+              tankCapacityL,
+              currentFuelPct: effectiveCurrentFuelPct,
+            })
+          }
+        />
       ) : null}
 
       {hasPoisStore && top3Result && poisStoreHook ? (
@@ -1624,6 +1579,38 @@ export function DrivingScreen({
         style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
         pointerEvents="box-none"
       >
+        {hasPoisStore && top3Result && reminder && poisStoreHook && !isCopilot ? (
+          <ReminderBanner
+            reminder={reminder}
+            noCandidateNotice={noCandidateNotice}
+            isSolo={isSoloRider}
+            onYes={() => {
+              void poisStoreHook
+                .getState()
+                .handleReminderYes(effectiveCurrentDistanceKm, stopFrequencyKm);
+            }}
+            onNo={() => {
+              poisStoreHook
+                .getState()
+                .handleReminderNo(effectiveCurrentDistanceKm, stopFrequencyKm);
+            }}
+            onSnooze={() => {
+              poisStoreHook
+                .getState()
+                .handleReminderSnooze(effectiveCurrentDistanceKm);
+            }}
+            onVoiceCommand={(utterance) => {
+              void poisStoreHook
+                .getState()
+                .handleReminderVoice(
+                  utterance,
+                  effectiveCurrentDistanceKm,
+                  stopFrequencyKm,
+                );
+            }}
+          />
+        ) : null}
+
         <View style={styles.topRow}>
           <Pressable
             accessibilityRole="button"
@@ -1970,6 +1957,7 @@ const styles = StyleSheet.create({
     left: 12,
     right: 12,
     gap: 10,
+    zIndex: 40,
   },
   topOverlayLandscape: {
     top: 16,
