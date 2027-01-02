@@ -104,7 +104,6 @@ describe("useVehicleStore", () => {
 
     store.getState().updatePreferences({
       peer_map_opacity_pct: 40,
-      top3_layout: "unified",
       snooze_interval_min: 5,
       voice_enabled: false,
       tts_feedback: false,
@@ -112,7 +111,6 @@ describe("useVehicleStore", () => {
 
     expect(store.getState().preferences).toEqual({
       peer_map_opacity_pct: 40,
-      top3_layout: "unified",
       snooze_interval_min: 5,
       voice_enabled: false,
       tts_feedback: false,

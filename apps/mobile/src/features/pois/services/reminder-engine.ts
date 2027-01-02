@@ -1,5 +1,5 @@
 import type { PoiDTO } from "@packride/shared-types";
-import type { Top3Result } from "@packride/geo-core";
+import type { NearestStopsResult } from "@packride/geo-core";
 
 export const REMINDER_DEFAULTS = {
   stopFrequencyKm: 100,
@@ -241,37 +241,45 @@ export function dismissReminder(
 }
 
 /**
- * Picks the Top 1 valid POI candidate to propose when the user answers YES.
- * Prioritizes `fuel` candidates for `fuel_limit` and `consolidated` reminders.
+ * Picks the primary valid POI candidate to propose when the user answers YES.
+ * - For `fuel_limit` and `consolidated` reminders: selects `nearestStops.fuel.poi`
+ *   (**never** `next_fuel` automatically).
+ * - For `stop_interval` reminders: selects the closest primary valid candidate
+ *   among `fuel`, `restaurant`, and `rest_area`.
  */
-export function selectTop1ReminderCandidate(
+export function selectPrimaryReminderCandidate(
   reason: ReminderReason | null,
-  top3: Top3Result,
+  nearestStops: NearestStopsResult<PoiDTO>,
 ): PoiDTO | null {
   const wantsFuel = reason === "fuel_limit" || reason === "consolidated";
-  if (top3.layout === "separated") {
-    if (wantsFuel) {
-      return top3.fuel[0]?.poi ?? null;
-    }
-    return top3.other[0]?.poi ?? top3.fuel[0]?.poi ?? null;
+  if (wantsFuel) {
+    return nearestStops.fuel?.poi ?? null;
   }
 
-  if (wantsFuel) {
-    return top3.items.find((c) => c.poi.category === "fuel")?.poi ?? null;
+  const candidates = [
+    nearestStops.fuel,
+    nearestStops.restaurant,
+    nearestStops.rest_area,
+  ].filter((c): c is NonNullable<typeof c> => c !== null);
+
+  if (candidates.length === 0) {
+    return null;
   }
-  return top3.items[0]?.poi ?? null;
+
+  candidates.sort((a, b) => a.distance_to_exit_m - b.distance_to_exit_m);
+  return candidates[0]!.poi;
 }
 
 /**
- * Accepts the active reminder (YES): resets snoozes = 0 and selects the Top 1 valid POI.
+ * Accepts the active reminder (YES): resets snoozes = 0 and selects the primary valid POI.
  */
 export function acceptReminder(
   state: ReminderState,
   currentDistanceKm: number,
-  top3: Top3Result,
+  nearestStops: NearestStopsResult<PoiDTO>,
   stopFrequencyKm: number = REMINDER_DEFAULTS.stopFrequencyKm,
 ): { state: ReminderState; proposedPoi: PoiDTO | null } {
-  const proposedPoi = selectTop1ReminderCandidate(state.reason, top3);
+  const proposedPoi = selectPrimaryReminderCandidate(state.reason, nearestStops);
   return {
     proposedPoi,
     state: {

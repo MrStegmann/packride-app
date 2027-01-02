@@ -1,6 +1,7 @@
 import {
   angularDifferenceDeg,
   computeCumulativeDistances,
+  haversineDistanceMeters,
   projectPointOntoPolyline,
 } from "./linear-referencing.ts";
 import type { LatLng } from "./polyline.ts";
@@ -11,8 +12,6 @@ export type PoiCategory =
   | "lodging"
   | "restaurant"
   | "tourism";
-
-export type Top3Layout = "separated" | "unified";
 
 export interface FuelPricesLike {
   gasolina_95: number | null;
@@ -33,32 +32,80 @@ export interface PoiCandidateInput {
   oneway_opposite: boolean;
   oneway_tag?: string | null;
   road_heading_deg?: number | null;
+  /** Road-route distance in meters from the user's GPS position (respecting heading). */
   route_distance_m?: number | null;
+  /** Road-route duration in seconds from the user's GPS position (respecting heading). */
   route_duration_sec?: number | null;
   fuel_prices: FuelPricesLike | null;
 }
 
-export interface Top3CandidateItem<T extends PoiCandidateInput = PoiCandidateInput> {
+export interface NearestStopCandidateItem<
+  T extends PoiCandidateInput = PoiCandidateInput,
+> {
   poi: T;
+  combined_categories: PoiCategory[];
   distance_to_exit_m: number;
   formatted_distance: string;
+  exceeds_remaining_range: boolean;
+}
+
+export interface EvaluateNearestStopsOptions {
+  /** Known remaining vehicle range in km (for amber warning on `next_fuel`). */
+  remainingRangeKm?: number | null;
+  /** Previous visibility state of `next_fuel` for hysteresis. */
+  wasNextFuelVisible?: boolean;
+}
+
+export interface NearestStopsResult<
+  T extends PoiCandidateInput = PoiCandidateInput,
+> {
+  fuel: NearestStopCandidateItem<T> | null;
+  next_fuel: NearestStopCandidateItem<T> | null;
+  restaurant: NearestStopCandidateItem<T> | null;
+  rest_area: NearestStopCandidateItem<T> | null;
+  should_prewarm_next_fuel: boolean;
+  next_fuel_visible: boolean;
 }
 
 export const POI_ANTI_DETOUR_DEFAULTS = {
   maxDetourDistanceM: 1500,
   maxDetourDurationSec: 180,
   exitEvictionGraceM: 30,
-  maxItemsPerSection: 3,
+  unificationRadiusM: 250,
+  nextFuelShowDistanceM: 5000,
+  nextFuelShowEtaSec: 240,
+  nextFuelHideDistanceM: 5500,
+  nextFuelHideEtaSec: 270,
+  nextFuelPrewarmDistanceM: 6000,
   distanceKmThresholdM: 975,
   distanceStepM: 50,
   /** Approximate urban/access-road detour speed (40 km/h) in m/s. */
   defaultDetourSpeedMps: 40 / 3.6,
 } as const;
 
-export type Top3RefreshBand = "very_far" | "far" | "mid" | "near" | "unknown";
+const WIDGET_CATEGORIES = new Set<PoiCategory>([
+  "fuel",
+  "restaurant",
+  "rest_area",
+]);
 
-export interface Top3RefreshPolicy {
-  band: Top3RefreshBand;
+const CATEGORY_PRIORITY: Record<PoiCategory, number> = {
+  fuel: 0,
+  restaurant: 1,
+  rest_area: 2,
+  lodging: 3,
+  tourism: 4,
+};
+
+export type NearestStopRefreshBand =
+  | "very_far"
+  | "far"
+  | "mid"
+  | "near"
+  | "unknown";
+
+export interface NearestStopRefreshPolicy {
+  band: NearestStopRefreshBand;
   /** Local GPS progress quantization step (0 network cost). */
   localStepM: number;
   /** Minimum distance moved before refreshing road-route matrix over the network. */
@@ -68,11 +115,10 @@ export interface Top3RefreshPolicy {
 }
 
 /**
- * Optimal adaptive refresh policy keyed by distance to the nearest Top 3 stop.
- * Separates free local countdown updates from rate-limited routing-proxy calls
- * (`ROUTING_RATE_LIMIT_PER_MIN = 10`).
+ * Optimal adaptive refresh policy keyed by distance to the nearest stop.
+ * Separates free local countdown updates from rate-limited routing-proxy calls.
  */
-export const TOP3_REFRESH_POLICIES = {
+export const NEAREST_STOP_REFRESH_POLICIES = {
   very_far: {
     band: "very_far",
     localStepM: 250,
@@ -103,40 +149,29 @@ export const TOP3_REFRESH_POLICIES = {
     networkDistanceM: 500,
     networkMinIntervalMs: 30_000,
   },
-} as const satisfies Record<Top3RefreshBand, Top3RefreshPolicy>;
+} as const satisfies Record<NearestStopRefreshBand, NearestStopRefreshPolicy>;
 
-export function getTop3RefreshPolicy(
+export function getNearestStopRefreshPolicy(
   nearestDistanceM: number | null,
-): Top3RefreshPolicy {
+): NearestStopRefreshPolicy {
   if (
     nearestDistanceM === null ||
     !Number.isFinite(nearestDistanceM) ||
     nearestDistanceM < 0
   ) {
-    return TOP3_REFRESH_POLICIES.unknown;
+    return NEAREST_STOP_REFRESH_POLICIES.unknown;
   }
   if (nearestDistanceM > 15_000) {
-    return TOP3_REFRESH_POLICIES.very_far;
+    return NEAREST_STOP_REFRESH_POLICIES.very_far;
   }
   if (nearestDistanceM >= 3_000) {
-    return TOP3_REFRESH_POLICIES.far;
+    return NEAREST_STOP_REFRESH_POLICIES.far;
   }
   if (nearestDistanceM >= 1_000) {
-    return TOP3_REFRESH_POLICIES.mid;
+    return NEAREST_STOP_REFRESH_POLICIES.mid;
   }
-  return TOP3_REFRESH_POLICIES.near;
+  return NEAREST_STOP_REFRESH_POLICIES.near;
 }
-
-export type Top3Result<T extends PoiCandidateInput = PoiCandidateInput> =
-  | {
-      layout: "separated";
-      fuel: Top3CandidateItem<T>[];
-      other: Top3CandidateItem<T>[];
-    }
-  | {
-      layout: "unified";
-      items: Top3CandidateItem<T>[];
-    };
 
 /**
  * Checks whether coordinates fall within Spain's official fuel-price coverage
@@ -168,7 +203,6 @@ export function isWithinSpainFuelCoverage(lat: number, lng: number): boolean {
   }
 
   // Exclude mainland Portugal using simplified western border segments
-  // South & central Portugal (below Minho/Galicia latitude ~41.85)
   if (lat >= 36.95 && lat < 41.85) {
     if (lat >= 40.2 && lng < -6.8) {
       return false;
@@ -209,7 +243,7 @@ export function getOsmCellKey(lat: number, lng: number): string {
 }
 
 /**
- * Formats distance for the Top 3 widget:
+ * Formats distance for the Nearest Stops widget:
  * - `< 975 m`: rounded to nearest `50 m` (e.g. `"650 m"`)
  * - `>= 975 m`: formatted in km with 1 decimal (e.g. `"1.0 km"`, `"4.2 km"`)
  */
@@ -224,11 +258,14 @@ export function formatPoiDistance(distanceM: number): string {
   return `${(safe / 1000).toFixed(1)} km`;
 }
 
-function isValidAntiDetourCandidate(
+function isValidWidgetCandidate(
   poi: PoiCandidateInput,
   userProgressM: number,
   activeSet: Set<PoiCategory>,
 ): boolean {
+  if (!WIDGET_CATEGORIES.has(poi.category)) {
+    return false;
+  }
   if (!activeSet.has(poi.category)) {
     return false;
   }
@@ -259,23 +296,45 @@ function isValidAntiDetourCandidate(
   return true;
 }
 
-function toTop3Candidate<T extends PoiCandidateInput>(
-  poi: T,
+function getDistanceToExitM(
+  poi: PoiCandidateInput,
   userProgressM: number,
-): Top3CandidateItem<T> {
+): number {
   const hasRouteDistance =
     typeof poi.route_distance_m === "number" &&
     Number.isFinite(poi.route_distance_m) &&
     poi.route_distance_m >= 0;
+  if (hasRouteDistance) {
+    return poi.route_distance_m!;
+  }
   const exitSM = poi.exit_s_m ?? 0;
-  const distanceToExitM = hasRouteDistance
-    ? poi.route_distance_m!
-    : Math.max(0, exitSM - userProgressM);
-  return {
-    poi,
-    distance_to_exit_m: distanceToExitM,
-    formatted_distance: formatPoiDistance(distanceToExitM),
-  };
+  return Math.max(0, exitSM - userProgressM);
+}
+
+function getEtaSec(poi: PoiCandidateInput): number | null {
+  if (
+    typeof poi.route_duration_sec === "number" &&
+    Number.isFinite(poi.route_duration_sec) &&
+    poi.route_duration_sec >= 0
+  ) {
+    return poi.route_duration_sec;
+  }
+  return null;
+}
+
+function arePoisUnified(a: PoiCandidateInput, b: PoiCandidateInput): boolean {
+  if (a.id === b.id) {
+    return true;
+  }
+  if (a.exit_s_m !== null && b.exit_s_m !== null && a.exit_s_m === b.exit_s_m) {
+    return true;
+  }
+  return (
+    haversineDistanceMeters(
+      { lat: a.lat, lng: a.lng },
+      { lat: b.lat, lng: b.lng },
+    ) <= POI_ANTI_DETOUR_DEFAULTS.unificationRadiusM
+  );
 }
 
 function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): number {
@@ -283,7 +342,8 @@ function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): numbe
   if (exitDiff !== 0) {
     return exitDiff;
   }
-  const detourDiff = (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
+  const detourDiff =
+    (a.detour_distance_m ?? Infinity) - (b.detour_distance_m ?? Infinity);
   if (detourDiff !== 0) {
     return detourDiff;
   }
@@ -299,6 +359,43 @@ function sortByExitThenDetour(a: PoiCandidateInput, b: PoiCandidateInput): numbe
     return a.route_distance_m! - b.route_distance_m!;
   }
   return 0;
+}
+
+function collectCombinedCategories(
+  primary: PoiCandidateInput,
+  validPois: readonly PoiCandidateInput[],
+): PoiCategory[] {
+  const categories = new Set<PoiCategory>([primary.category]);
+  for (const other of validPois) {
+    if (other.id !== primary.id && arePoisUnified(primary, other)) {
+      categories.add(other.category);
+    }
+  }
+  return Array.from(categories).sort(
+    (a, b) => CATEGORY_PRIORITY[a] - CATEGORY_PRIORITY[b],
+  );
+}
+
+function toNearestStopCandidate<T extends PoiCandidateInput>(
+  poi: T,
+  userProgressM: number,
+  combinedCategories: PoiCategory[],
+  remainingRangeKm: number | null | undefined,
+): NearestStopCandidateItem<T> {
+  const distanceToExitM = getDistanceToExitM(poi, userProgressM);
+  const exceedsRemainingRange =
+    typeof remainingRangeKm === "number" &&
+    Number.isFinite(remainingRangeKm) &&
+    remainingRangeKm >= 0 &&
+    distanceToExitM > remainingRangeKm * 1000;
+
+  return {
+    poi,
+    combined_categories: combinedCategories,
+    distance_to_exit_m: distanceToExitM,
+    formatted_distance: formatPoiDistance(distanceToExitM),
+    exceeds_remaining_range: exceedsRemainingRange,
+  };
 }
 
 /**
@@ -361,11 +458,10 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
       forceReproject || poi.detour_duration_sec === null
         ? Math.max(0, Math.round(detourDistanceM / safeSpeedMps))
         : poi.detour_duration_sec;
-    const isOppositeOneway =
-      hasHeadingCheck
-        ? poi.oneway_tag === "-1" ||
-          angularDifferenceDeg(poi.road_heading_deg!, proj.headingDeg) > 90
-        : poi.oneway_opposite;
+    const isOppositeOneway = hasHeadingCheck
+      ? poi.oneway_tag === "-1" ||
+        angularDifferenceDeg(poi.road_heading_deg!, proj.headingDeg) > 90
+      : poi.oneway_opposite;
     return {
       ...poi,
       exit_s_m: exitSM,
@@ -376,126 +472,114 @@ export function projectPoisOntoRoute<T extends PoiCandidateInput>(
   });
 }
 
-function hasComputableDistance(poi: PoiCandidateInput): boolean {
-  const hasRouteDistance =
-    typeof poi.route_distance_m === "number" &&
-    Number.isFinite(poi.route_distance_m) &&
-    poi.route_distance_m >= 0;
-  const hasExit = poi.exit_s_m !== null && Number.isFinite(poi.exit_s_m);
-  return hasRouteDistance || hasExit;
-}
-
-function effectiveDistanceM(
-  poi: PoiCandidateInput,
-  userProgressM: number,
-): number {
-  if (
-    typeof poi.route_distance_m === "number" &&
-    Number.isFinite(poi.route_distance_m) &&
-    poi.route_distance_m >= 0
-  ) {
-    return poi.route_distance_m;
-  }
-  if (poi.exit_s_m !== null && Number.isFinite(poi.exit_s_m)) {
-    return Math.max(0, poi.exit_s_m - userProgressM);
-  }
-  return Infinity;
-}
-
-function selectTopFuelCandidates<T extends PoiCandidateInput>(
-  candidates: readonly T[],
-  userProgressM: number,
-  maxItems: number,
-): T[] {
-  const activeFuelSet = new Set<PoiCategory>(["fuel"]);
-  const strictFuel = candidates
-    .filter(
-      (poi) =>
-        poi.category === "fuel" &&
-        isValidAntiDetourCandidate(poi, userProgressM, activeFuelSet),
-    )
-    .sort(sortByExitThenDetour);
-
-  if (strictFuel.length >= maxItems) {
-    return strictFuel.slice(0, maxItems);
-  }
-
-  const pickedIds = new Set(strictFuel.map((poi) => poi.id));
-  const relaxedFuel = candidates
-    .filter((poi) => {
-      if (poi.category !== "fuel" || pickedIds.has(poi.id)) {
-        return false;
-      }
-      if (poi.oneway_opposite) {
-        return false;
-      }
-      if (
-        poi.exit_s_m !== null &&
-        Number.isFinite(poi.exit_s_m) &&
-        userProgressM > poi.exit_s_m + POI_ANTI_DETOUR_DEFAULTS.exitEvictionGraceM
-      ) {
-        return false;
-      }
-      return hasComputableDistance(poi);
-    })
-    .sort((a, b) => {
-      const distDiff =
-        effectiveDistanceM(a, userProgressM) - effectiveDistanceM(b, userProgressM);
-      if (distDiff !== 0) {
-        return distDiff;
-      }
-      return sortByExitThenDetour(a, b);
-    });
-
-  return [...strictFuel, ...relaxedFuel].slice(0, maxItems);
-}
-
 /**
- * Evaluates valid forward-direction POI candidates for the Top 3 widget.
- * In `separated` layout, always fills the fuel section with up to 3 forward
- * fuel stations (prioritizing strict anti-detour candidates and relaxing detour
- * thresholds or category visibility only when fewer than 3 strict candidates exist).
+ * Evaluates the **Próxima Parada Más Cercana** model with anti-detour filtering,
+ * `<= 250 m` / shared-exit unification (priority: `fuel` > `restaurant` > `rest_area`),
+ * map-only exclusion (`lodging`/`tourism`), pure `rest_area` activation, and
+ * `next_fuel` visibility threshold (`<= 5.0 km` / `<= 4 min`) with hysteresis
+ * (`> 5.5 km` and `ETA > 4.5 min`) and pre-warm signal (`<= 6.0 km`).
  */
-export function evaluateTop3Candidates<T extends PoiCandidateInput>(
+export function evaluateNearestStops<T extends PoiCandidateInput>(
   candidates: readonly T[],
   userProgressM: number,
   activeCategories: readonly PoiCategory[],
-  layout: Top3Layout,
-): Top3Result<T> {
+  options?: EvaluateNearestStopsOptions,
+): NearestStopsResult<T> {
   const activeSet = new Set<PoiCategory>(activeCategories);
   const valid = candidates
-    .filter((poi) => isValidAntiDetourCandidate(poi, userProgressM, activeSet))
+    .filter((poi) => isValidWidgetCandidate(poi, userProgressM, activeSet))
     .sort(sortByExitThenDetour);
 
-  if (layout === "unified") {
-    const items =
-      valid.length > 0
-        ? valid.slice(0, POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection)
-        : selectTopFuelCandidates(
-            candidates,
-            userProgressM,
-            POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection,
-          );
-    return {
-      layout: "unified",
-      items: items.map((poi) => toTop3Candidate(poi, userProgressM)),
-    };
+  const fuels = valid.filter((poi) => poi.category === "fuel");
+  const fuel0 = fuels[0] ?? null;
+  const fuel1 = fuels[1] ?? null;
+  const restaurant0 = valid.find((poi) => poi.category === "restaurant") ?? null;
+  const restArea0 = valid.find((poi) => poi.category === "rest_area") ?? null;
+
+  const remainingRangeKm = options?.remainingRangeKm;
+  const wasNextFuelVisible = Boolean(options?.wasNextFuelVisible);
+
+  const fuelCandidate = fuel0
+    ? toNearestStopCandidate(
+        fuel0,
+        userProgressM,
+        collectCombinedCategories(fuel0, valid),
+        remainingRangeKm,
+      )
+    : null;
+
+  const shouldPrewarmNextFuel =
+    fuelCandidate !== null &&
+    fuelCandidate.distance_to_exit_m <=
+      POI_ANTI_DETOUR_DEFAULTS.nextFuelPrewarmDistanceM;
+
+  let nextFuelVisible = false;
+  let nextFuelCandidate: NearestStopCandidateItem<T> | null = null;
+
+  if (fuel0 && fuel1 && fuelCandidate) {
+    const fuel0Dist = fuelCandidate.distance_to_exit_m;
+    const fuel0EtaSec = getEtaSec(fuel0);
+    const showTrigger =
+      fuel0Dist <= POI_ANTI_DETOUR_DEFAULTS.nextFuelShowDistanceM ||
+      (fuel0EtaSec !== null &&
+        fuel0EtaSec <= POI_ANTI_DETOUR_DEFAULTS.nextFuelShowEtaSec);
+    const hideTrigger =
+      fuel0Dist > POI_ANTI_DETOUR_DEFAULTS.nextFuelHideDistanceM &&
+      (fuel0EtaSec === null ||
+        fuel0EtaSec > POI_ANTI_DETOUR_DEFAULTS.nextFuelHideEtaSec);
+
+    nextFuelVisible = wasNextFuelVisible ? !hideTrigger : showTrigger;
+
+    if (nextFuelVisible) {
+      nextFuelCandidate = toNearestStopCandidate(
+        fuel1,
+        userProgressM,
+        collectCombinedCategories(fuel1, valid),
+        remainingRangeKm,
+      );
+    }
   }
 
-  const fuel = selectTopFuelCandidates(
-    candidates,
-    userProgressM,
-    POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection,
-  ).map((poi) => toTop3Candidate(poi, userProgressM));
+  const restaurantUnifiedWithFuel =
+    restaurant0 !== null &&
+    ((fuel0 !== null && arePoisUnified(fuel0, restaurant0)) ||
+      (nextFuelCandidate !== null &&
+        arePoisUnified(nextFuelCandidate.poi, restaurant0)));
 
-  const other = valid
-    .filter((poi) => poi.category !== "fuel")
-    .slice(0, POI_ANTI_DETOUR_DEFAULTS.maxItemsPerSection)
-    .map((poi) => toTop3Candidate(poi, userProgressM));
+  const restaurantCandidate =
+    restaurant0 && !restaurantUnifiedWithFuel
+      ? toNearestStopCandidate(
+          restaurant0,
+          userProgressM,
+          collectCombinedCategories(restaurant0, valid),
+          remainingRangeKm,
+        )
+      : null;
+
+  const restAreaUnifiedWithHigher =
+    restArea0 !== null &&
+    ((fuel0 !== null && arePoisUnified(fuel0, restArea0)) ||
+      (nextFuelCandidate !== null &&
+        arePoisUnified(nextFuelCandidate.poi, restArea0)) ||
+      (restaurantCandidate !== null &&
+        arePoisUnified(restaurantCandidate.poi, restArea0)));
+
+  const restAreaCandidate =
+    restArea0 && !restAreaUnifiedWithHigher
+      ? toNearestStopCandidate(
+          restArea0,
+          userProgressM,
+          ["rest_area"],
+          remainingRangeKm,
+        )
+      : null;
 
   return {
-    layout: "separated",
-    fuel,
-    other,
+    fuel: fuelCandidate,
+    next_fuel: nextFuelCandidate,
+    restaurant: restaurantCandidate,
+    rest_area: restAreaCandidate,
+    should_prewarm_next_fuel: shouldPrewarmNextFuel,
+    next_fuel_visible: nextFuelVisible,
   };
 }

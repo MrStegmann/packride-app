@@ -4,7 +4,6 @@ import {
   PoiCategorySchema,
   PoiDTOSchema,
   SnoozeIntervalMinSchema,
-  Top3LayoutSchema,
   UserPreferencesSchema,
   type PoiCategory,
   type PoiDTO,
@@ -25,7 +24,6 @@ export const USER_UI_PREF_KEYS = {
   lastSettingsTab: "ui.last_settings_tab",
   drivingAutoRotate: "ui.driving_auto_rotate",
   peerMapOpacityPct: "ui.peer_map_opacity_pct",
-  top3Layout: "ui.top3_layout",
   snoozeIntervalMin: "ui.snooze_interval_min",
   voiceEnabled: "ui.voice_enabled",
   ttsFeedback: "ui.tts_feedback",
@@ -123,7 +121,6 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
 
     getUserPreferences(): UserPreferences {
       const rawOpacity = storage.getNumber(USER_UI_PREF_KEYS.peerMapOpacityPct);
-      const rawTop3 = storage.getString(USER_UI_PREF_KEYS.top3Layout);
       const rawSnooze = storage.getNumber(USER_UI_PREF_KEYS.snoozeIntervalMin);
       const rawVoice = storage.getBoolean(USER_UI_PREF_KEYS.voiceEnabled);
       const rawTts = storage.getBoolean(USER_UI_PREF_KEYS.ttsFeedback);
@@ -133,16 +130,12 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
         Number.isInteger(rawOpacity) &&
         rawOpacity >= 25 &&
         rawOpacity <= 100;
-      const top3Parsed = Top3LayoutSchema.safeParse(rawTop3);
       const snoozeParsed = SnoozeIntervalMinSchema.safeParse(rawSnooze);
 
       return UserPreferencesSchema.parse({
         peer_map_opacity_pct: opacityValid
           ? rawOpacity
           : DEFAULT_USER_PREFERENCES.peer_map_opacity_pct,
-        top3_layout: top3Parsed.success
-          ? top3Parsed.data
-          : DEFAULT_USER_PREFERENCES.top3_layout,
         snooze_interval_min: snoozeParsed.success
           ? snoozeParsed.data
           : DEFAULT_USER_PREFERENCES.snooze_interval_min,
@@ -167,7 +160,6 @@ export function createUiPrefsStore(storage: MmkvLike = defaultStorage) {
         USER_UI_PREF_KEYS.peerMapOpacityPct,
         merged.peer_map_opacity_pct,
       );
-      this.setString(USER_UI_PREF_KEYS.top3Layout, merged.top3_layout);
       this.setNumber(
         USER_UI_PREF_KEYS.snoozeIntervalMin,
         merged.snooze_interval_min,

@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   FuelPricesSchema,
+  NearestStopCandidateDTOSchema,
   PoiDTOSchema,
+  PoiProxyPricesStatusSchema,
   PoiProxyResponseDTOSchema,
   RefuelLogLocalSchema,
-  Top3CandidateDTOSchema,
 } from "../index.ts";
 
 describe("POI shared-types contracts", () => {
@@ -68,13 +69,39 @@ describe("POI shared-types contracts", () => {
     ).toBe(false);
   });
 
-  it("validates Top3CandidateDTO", () => {
+  it("validates NearestStopCandidateDTO with combined_categories and exceeds_remaining_range", () => {
     const candidate = {
       poi: validPoi,
+      combined_categories: ["fuel" as const, "rest_area" as const],
       distance_to_exit_m: 650,
       formatted_distance: "650 m",
+      exceeds_remaining_range: false,
     };
-    expect(Top3CandidateDTOSchema.parse(candidate)).toEqual(candidate);
+    expect(NearestStopCandidateDTOSchema.parse(candidate)).toEqual(candidate);
+    expect(
+      NearestStopCandidateDTOSchema.safeParse({
+        ...candidate,
+        combined_categories: [],
+      }).success,
+    ).toBe(false);
+    expect(
+      NearestStopCandidateDTOSchema.safeParse({
+        ...candidate,
+        exceeds_remaining_range: "yes",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("aligns PoiProxyPricesStatusSchema with contract values", () => {
+    expect(PoiProxyPricesStatusSchema.options).toEqual([
+      "ok",
+      "stale_fallback",
+      "out_of_coverage",
+      "not_requested",
+    ]);
+    expect(PoiProxyPricesStatusSchema.safeParse("unavailable").success).toBe(
+      false,
+    );
   });
 
   it("validates PoiProxyResponseDTO", () => {

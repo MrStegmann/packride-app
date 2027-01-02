@@ -43,13 +43,12 @@ describe("mmkv-prefs user preferences", () => {
     expect(prefs.getUserPreferences()).toEqual(DEFAULT_USER_PREFERENCES);
   });
 
-  it("persists and reloads all 5 preferences", () => {
+  it("persists and reloads all 4 preferences", () => {
     const storage = createMemoryMmkv();
     const prefs = createUiPrefsStore(storage);
 
     const saved = prefs.saveUserPreferences({
       peer_map_opacity_pct: 50,
-      top3_layout: "unified",
       snooze_interval_min: 15,
       voice_enabled: false,
       tts_feedback: false,
@@ -57,7 +56,6 @@ describe("mmkv-prefs user preferences", () => {
 
     expect(saved).toEqual({
       peer_map_opacity_pct: 50,
-      top3_layout: "unified",
       snooze_interval_min: 15,
       voice_enabled: false,
       tts_feedback: false,
@@ -70,7 +68,6 @@ describe("mmkv-prefs user preferences", () => {
   it("falls back to defaults for corrupted or out-of-range values", () => {
     const storage = createMemoryMmkv();
     storage.set(USER_UI_PREF_KEYS.peerMapOpacityPct, 120);
-    storage.set(USER_UI_PREF_KEYS.top3Layout, "grid");
     storage.set(USER_UI_PREF_KEYS.snoozeIntervalMin, 7);
 
     const prefs = createUiPrefsStore(storage);

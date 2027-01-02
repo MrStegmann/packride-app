@@ -1,12 +1,12 @@
-# Implementation Plan: POIs, Top 3 Anti-Desvío y Recordatorios
+# Implementation Plan: POIs, Próxima Parada Más Cercana Anti-Desvío y Recordatorios
 
-**Branch**: `007-pois-top3-reminders` | **Date**: 2027-01-01 | **Spec**: [spec.md](./spec.md)
+**Branch**: `007-pois-top3-reminders` | **Date**: 2027-01-02 | **Spec**: [spec.md](./spec.md)
 
 **Input**: Feature specification from `/specs/007-pois-top3-reminders/spec.md`
 
 ## Summary
 
-Implementar las 5 categorías de POIs (`fuel`, `rest_area`, `lodging`, `restaurant`, `tourism`) con herencia de grupo y *override* local, destacado visual de gasolineras (`1.25x` vs `0.85x` / `65%`), Edge Function segura `GET /functions/v1/pois-proxy` (caché `7 d` OSM en celdas `0.1° × 0.1°`, caché `12 h` snapshot nacional de precios ES, *rate limit* `15 req/min`, validación de cobertura España `422 GEO_OUT_OF_COVERAGE`), algoritmo anti-desvío y Widget *Top 3* (`separated` | `unified`) en `@packride/geo-core`, recordatorios consolidados de parada/combustible con paridad táctil/voz offline (`@packride/voice-intents`), *snooze* limitado a `3` (`+15 km` / `+15 min`), timeout `30 s`, y detección de permanencia en gasolinera (`<= 100 m`, `< 10 km/h`, `>= 15 s`) con pregunta «¿Has repostado?» persistida en SQLite *local-first*.
+Implementar las 5 categorías de POIs (`fuel`, `rest_area`, `lodging`, `restaurant`, `tourism`) con herencia de grupo y *override* local, destacado visual de gasolineras (`1.25x` vs `0.85x` / `65%`), Edge Function segura `GET /functions/v1/pois-proxy` (caché `7 d` OSM en celdas `0.1° × 0.1°`, caché `12 h` snapshot nacional de precios ES, *rate limit* `15 req/min`, validación de cobertura España `422 GEO_OUT_OF_COVERAGE`), algoritmo anti-desvío y widget **Próxima Parada Más Cercana** (eliminando *Top 3* y disposiciones `separated` | `unified`) en `@packride/geo-core` —con 1 parada más cercana por tipo (`fuel`, `restaurant`, `rest_area` solo si es pura), unificación de iconos si están a `<= 250 m` o comparten salida (`fuel` > `restaurant` > `rest_area`), `lodging`/`tourism` solo en mapa, y 2.ª gasolinera `next_fuel` visible a `<= 5.0 km` / `<= 4 min` (histéresis `> 5.5 km` y `ETA > 4.5 min`, pre-calentamiento `<= 6.0 km`, resaltado ámbar si `distance > remainingRangeKm`)—, recordatorios consolidados de parada/combustible con paridad táctil/voz offline 1:1 en `@packride/voice-intents` (`Sí`/`No`/`Posponer` + `fuel`/`next_fuel`/`restaurant`/`rest_area`), *snooze* limitado a `3` (`+15 km` / `+15 min`), timeout `30 s`, y detección de permanencia en gasolinera (`<= 100 m`, `< 10 km/h`, `>= 15 s`) con pregunta «¿Has repostado?» persistida en SQLite *local-first* (sin alterar `remainingRangeKm` si faltan capacidad/consumo del vehículo).
 
 ## Technical Context
 
@@ -25,7 +25,7 @@ Implementar las 5 categorías de POIs (`fuel`, `rest_area`, `lodging`, `restaura
 **Project Type**: Monorepo (`packages/*` + `apps/mobile` + `supabase/`)
 
 **Performance Goals**:
-- Evaluación anti-desvío y expulsión *Top 3* `< 5 ms` por actualización de progreso
+- Evaluación anti-desvío, unificación `<= 250 m` y expulsión de Próxima Parada (`+30 m`) `< 5 ms` por actualización de progreso
 - Matching offline de voz en `@packride/voice-intents` `< 100 ms` p95 (objetivo `< 10 ms`)
 - Renderizado de capas POIs en MapLibre sin re-renders React por cada frame GPS
 
@@ -46,7 +46,7 @@ Implementar las 5 categorías de POIs (`fuel`, `rest_area`, `lodging`, `restaura
 | `CONST-ARCH-001` (Monorepo / fuente única) | **PASS** | DTOs y schemas en `@packride/shared-types`; lógica pura anti-desvío, cobertura ES y formateo en `@packride/geo-core`; sincronizado con `pnpm sync:edge-shared`. |
 | `CONST-ARCH-002` (Desacoplamiento mapa/telemetría) | **PASS** | Capas MapLibre alimentadas con GeoJSON memoizado/ref en `PoiMapLayer`; stores Zustand segmentados (`usePoisStore`). |
 | `CONST-ARCH-003` (*Local-First* sin sobrescritura) | **PASS** | `refuel_logs` y overrides de categorías persisten en SQLite/MMKV sin requerir `uid` remoto ni red. |
-| `CONST-AI-001` (Voz offline determinista) | **PASS** | Matcher mínimo `Sí` / `No` / `Posponer` en `@packride/voice-intents`, 100% offline, paridad 1:1 con botones táctiles, `< 100 ms`. |
+| `CONST-AI-001` (Voz offline determinista) | **PASS** | Matchers offline 100% locales en `@packride/voice-intents`: `Sí`/`No`/`Posponer` en recordatorios y propuesta `fuel`/`next_fuel`/`restaurant`/`rest_area` (paridad 1:1 con botones táctiles, `< 100 ms`). |
 | `CONST-CTR-001` (Validación Zod en frontera) | **PASS** | `PoiProxyResponseDTOSchema`, `PoiDTOSchema` y `RefuelLogLocalSchema` compartidos en `@packride/shared-types`. |
 | `CONST-CTR-002` (Errores normalizados) | **PASS** | `pois-proxy` usa `errorJson` de `_shared/proxy-utils.ts` con catálogo (`401`, `422`, `429`, `502`, `504`). |
 | `CONST-CTR-004` (Invariantes de dominio) | **PASS** | Copiloto excluido de avisos personales y de votos/edición directa; **Sí** enruta por flujo de propuesta de grupo. |
@@ -77,15 +77,15 @@ specs/007-pois-top3-reminders/
 ```text
 packages/
 ├── shared-types/src/
-│   ├── pois.ts                          # FuelPrices, PoiDTO, Top3CandidateDTO, PoiProxyResponseDTO, RefuelLogDTO
+│   ├── pois.ts                          # FuelPrices, PoiDTO, NearestStopCandidateDTO, PoiProxyResponseDTO, RefuelLogDTO
 │   ├── index.ts                         # Re-exports
 │   └── __tests__/pois.test.ts
 ├── geo-core/src/
-│   ├── pois.ts                          # isWithinSpainFuelCoverage, getOsmCellKey, formatPoiDistance, evaluateTop3Candidates
+│   ├── pois.ts                          # isWithinSpainFuelCoverage, getOsmCellKey, formatPoiDistance, evaluateNearestStops
 │   ├── index.ts                         # Re-exports
 │   └── __tests__/pois.test.ts
 └── voice-intents/src/
-    ├── index.ts                         # matchReminderIntent (Sí / No / Posponer offline < 100 ms)
+    ├── index.ts                         # matchReminderIntent (Sí/No/Posponer) + matchNearestStopIntent (fuel/next_fuel/restaurant/rest_area)
     └── __tests__/reminder-intents.test.ts
 
 supabase/
@@ -108,11 +108,11 @@ apps/mobile/src/
     │   ├── refuel-detector.ts           # Monitor estancia <= 100m, < 10km/h, >= 15s
     │   └── refuel-repository.ts         # Persistencia local-first SQLite refuel_logs
     ├── store/
-    │   └── use-pois-store.ts            # Estado Zustand: categorías efectivas, POIs, Top 3, recordatorio, repostaje
+    │   └── use-pois-store.ts            # Estado Zustand: categorías efectivas, POIs, Próxima Parada + histéresis next_fuel, recordatorio, repostaje
     ├── components/
     │   ├── PoiMapLayer.tsx              # MapLibre ShapeSource/SymbolLayer (fuel 1.25x vs otros 0.85x / 65%)
     │   ├── PoiCategoryPicker.tsx        # Override individual de las 5 categorías
-    │   ├── Top3Widget.tsx               # Layout separated | unified con distancias formateadas
+    │   ├── NearestStopsWidget.tsx       # Botones unificados (<= 250 m): fuel (+ next_fuel <= 5 km / ámbar), restaurant, rest_area pura
     │   ├── ReminderBanner.tsx           # Aviso visual + voz (Sí / No / Posponer; deshabilita tras 3)
     │   └── RefuelPromptModal.tsx        # «¿Has repostado?» (Tanque lleno / Litros / Precio opcional)
     └── __tests__/

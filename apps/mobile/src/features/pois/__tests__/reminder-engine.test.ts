@@ -207,19 +207,29 @@ describe("reminder-engine", () => {
       { ...shown, snoozes: 2 },
       100,
       {
-        layout: "separated",
-        fuel: [
-          {
-            poi: fuelPoi,
-            distance_to_exit_m: 2000,
-            formatted_distance: "2.0 km",
-          },
-        ],
-        other: [],
+        fuel: {
+          poi: fuelPoi,
+          combined_categories: ["fuel"],
+          distance_to_exit_m: 2000,
+          formatted_distance: "2.0 km",
+          exceeds_remaining_range: false,
+        },
+        next_fuel: {
+          poi: { ...fuelPoi, id: "fuel-next" },
+          combined_categories: ["fuel"],
+          distance_to_exit_m: 7000,
+          formatted_distance: "7.0 km",
+          exceeds_remaining_range: false,
+        },
+        restaurant: null,
+        rest_area: null,
+        should_prewarm_next_fuel: true,
+        next_fuel_visible: true,
       },
       100,
     );
     expect(afterYes.state.snoozes).toBe(0);
+    // Always selects primary `fuel`, never `next_fuel` automatically
     expect(afterYes.proposedPoi?.id).toBe("fuel-top1");
   });
 
@@ -235,7 +245,7 @@ describe("reminder-engine", () => {
       onProposeStop,
       now: () => 5000,
     });
-    store.getState().initializeForGroup("g1", ["fuel"], "separated");
+    store.getState().initializeForGroup("g1", ["fuel"]);
     store.getState().setPois([fuelPoi]);
     store.getState().setUserProgressM(100_000);
 

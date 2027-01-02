@@ -219,7 +219,7 @@ Deno.test("uses stale_fallback when Ministry fuel API fails", async () => {
   assertEquals(body.pois[0]?.fuel_prices?.gasolina_95, 1.51);
 });
 
-Deno.test("returns unavailable when Ministry fuel API fails and no stale cache exists", async () => {
+Deno.test("returns stale_fallback with null fuel_prices when Ministry fuel API fails and no stale cache exists", async () => {
   const { deps } = createMockDeps({
     fetchImpl: async (input) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -252,7 +252,7 @@ Deno.test("returns unavailable when Ministry fuel API fails and no stale cache e
   );
   assertEquals(res.status, 200);
   const body = PoiProxyResponseDTOSchema.parse(await res.json());
-  assertEquals(body.prices_status, "unavailable");
+  assertEquals(body.prices_status, "stale_fallback");
   assertEquals(body.pois[0]?.fuel_prices, null);
 });
 

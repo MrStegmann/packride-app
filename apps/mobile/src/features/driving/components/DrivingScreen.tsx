@@ -6,7 +6,7 @@ import Svg, { Circle, Line, Path } from "react-native-svg";
 import { CompassButton, type CompassButtonHandle } from "./CompassButton.tsx";
 import {
   computeCumulativeDistances,
-  evaluateTop3Candidates,
+  evaluateNearestStops,
   haversineDistanceMeters,
   slicePolylineFromPoint,
   type LatLng,
@@ -54,7 +54,7 @@ import {
 } from "../../pois/components/PoiMapLayer.tsx";
 import { RefuelPromptModal } from "../../pois/components/RefuelPromptModal.tsx";
 import { ReminderBanner } from "../../pois/components/ReminderBanner.tsx";
-import { Top3Widget } from "../../pois/components/Top3Widget.tsx";
+import { NearestStopsWidget } from "../../pois/components/NearestStopsWidget.tsx";
 import type { PoisStoreState } from "../../pois/store/use-pois-store.ts";
 import type { StoreApi, UseBoundStore } from "zustand";
 
@@ -289,9 +289,9 @@ export function DrivingScreen({
   const poisUserProgressM = poisStoreHook
     ? poisStoreHook((s) => s.userProgressM)
     : 0;
-  const top3Layout = poisStoreHook
-    ? poisStoreHook((s) => s.top3Layout)
-    : "separated";
+  const wasNextFuelVisible = poisStoreHook
+    ? poisStoreHook((s) => s.wasNextFuelVisible)
+    : false;
   const acceptedStopPoi = poisStoreHook
     ? poisStoreHook((s) => s.acceptedStopPoi)
     : null;
@@ -318,7 +318,14 @@ export function DrivingScreen({
     const activeSet = new Set(effectivePoiCategories);
     return pois.filter((poi) => activeSet.has(poi.category));
   }, [hasPoisStore, pois, effectivePoiCategories]);
-  const top3Result = useMemo(() => {
+  const effectiveRemainingRangeKm = useMemo(
+    () =>
+      activeVehicle
+        ? calculateEstimatedRangeKm(activeVehicle, currentDistanceKm ?? 0)
+        : null,
+    [activeVehicle, currentDistanceKm],
+  );
+  const nearestStopsResult = useMemo(() => {
     if (!hasPoisStore) return null;
     const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
     const poisForRanking = hasMetrics
@@ -334,11 +341,14 @@ export function DrivingScreen({
           };
         })
       : pois;
-    return evaluateTop3Candidates(
+    return evaluateNearestStops(
       poisForRanking,
       poisUserProgressM,
       effectivePoiCategories,
-      top3Layout,
+      {
+        remainingRangeKm: effectiveRemainingRangeKm,
+        wasNextFuelVisible,
+      },
     );
   }, [
     hasPoisStore,
@@ -346,7 +356,8 @@ export function DrivingScreen({
     routeMetricsByPoiId,
     poisUserProgressM,
     effectivePoiCategories,
-    top3Layout,
+    effectiveRemainingRangeKm,
+    wasNextFuelVisible,
   ]);
   const waypointsKey = useMemo(
     () =>
@@ -1179,7 +1190,7 @@ export function DrivingScreen({
   const isPlanningFallback = gpsPermissionStatus === "denied";
   const isCentered = !isPlanningFallback && cameraMode === "follow";
   const canShowRouteOptions = Boolean(isLeader && routeOptions && onToggleExclusion);
-  const canShowTop3Filters = Boolean(hasPoisStore && top3Result);
+  const canShowTop3Filters = Boolean(hasPoisStore && nearestStopsResult);
   const canShowOptionsModal = canShowRouteOptions || canShowTop3Filters;
   const activeRouteExclusionsCount = routeOptions
     ? Number(routeOptions.avoid_tolls) + Number(routeOptions.avoid_highways)
@@ -1561,7 +1572,7 @@ export function DrivingScreen({
       </MapLibreGL.MapView>
       </View>
 
-      {hasPoisStore && top3Result && reminder && poisStoreHook && !isCopilot ? (
+      {hasPoisStore && nearestStopsResult && reminder && poisStoreHook && !isCopilot ? (
         <RefuelPromptModal
           visible={refuelPromptVisible}
           stationName={refuelPromptStation?.name ?? null}
@@ -1571,6 +1582,7 @@ export function DrivingScreen({
               ...payload,
               vehicleId,
               tankCapacityL,
+              avgConsumptionL100km: activeVehicle?.avg_consumption_l_100km ?? null,
               currentFuelPct: effectiveCurrentFuelPct,
             })
           }
@@ -1582,7 +1594,7 @@ export function DrivingScreen({
         style={[styles.topOverlay, isLandscape && styles.topOverlayLandscape]}
         pointerEvents="box-none"
       >
-        {hasPoisStore && top3Result && reminder && poisStoreHook && !isCopilot ? (
+        {hasPoisStore && nearestStopsResult && reminder && poisStoreHook && !isCopilot ? (
           <ReminderBanner
             reminder={reminder}
             noCandidateNotice={noCandidateNotice}
@@ -1593,7 +1605,11 @@ export function DrivingScreen({
             onYes={() => {
               void poisStoreHook
                 .getState()
-                .handleReminderYes(effectiveCurrentDistanceKm, stopFrequencyKm);
+                .handleReminderYes(
+                  effectiveCurrentDistanceKm,
+                  stopFrequencyKm,
+                  effectiveRemainingRangeKm,
+                );
             }}
             onNo={() => {
               poisStoreHook
@@ -1740,13 +1756,10 @@ export function DrivingScreen({
           />
 
           <View style={styles.bottomRightCluster} pointerEvents="box-none">
-            {hasPoisStore && top3Result && poisStoreHook ? (
-              <Top3Widget
-                top3={top3Result}
+            {hasPoisStore && nearestStopsResult && poisStoreHook ? (
+              <NearestStopsWidget
+                nearestStops={nearestStopsResult}
                 pricesOutOfCoverage={pricesOutOfCoverage}
-                onToggleLayout={(next) =>
-                  poisStoreHook.getState().setTop3Layout(next)
-                }
                 onSelectCandidate={(poi) => {
                   void onProposePoiStop?.(poi);
                 }}

@@ -1,6 +1,6 @@
-# Phase 1 Data Model: POIs, Top 3 Anti-Desvío y Recordatorios
+# Phase 1 Data Model: POIs, Próxima Parada Más Cercana Anti-Desvío y Recordatorios
 
-**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-01 | **Spec**: [spec.md](./spec.md)
+**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-02 | **Spec**: [spec.md](./spec.md)
 
 ## 1. Shared Domain Entities (`@packride/shared-types`)
 
@@ -36,11 +36,11 @@ Proyección de un `PoiDTO` válido (o grupo unificado de POIs coincidentes/cerca
 
 | Field | Type | Validation / Notes |
 | :--- | :--- | :--- |
-| `poi` | `PoiDTO` | Entidad POI principal (destino al pulsar añadir parada) |
+| `poi` | `PoiDTO` | Entidad POI principal (destino al pulsar añadir parada; en botones unificados `<= 250 m` o misma salida, mayor prioridad: `fuel` > `restaurant` > `rest_area`) |
 | `combined_categories` | `PoiCategory[]` | Iconos a mostrar juntos en el botón (1 categoría o varias cuando coinciden/están próximas, ej. `['rest_area', 'fuel']`, `['fuel', 'restaurant']`) |
 | `distance_to_exit_m` | `number` | Distancia determinista **siempre desde el conductor**: `max(0, exit_s_m - user_s_m)` o `route_distance_m` (sin métricas comparativas) |
 | `formatted_distance` | `string` | `< 975 m`: múltiplo de `50 m` (ej. `"650 m"`); `>= 975 m`: 1 decimal km (ej. `"1.0 km"`, `"4.2 km"`) |
-| `exceeds_remaining_range` | `boolean` | Opcional (`true` si `distance_to_exit_m > remainingRangeKm * 1000`, para resaltado ámbar en `next_fuel`) |
+| `exceeds_remaining_range` | `boolean` | Requerido (`true` si `remainingRangeKm` es conocida y `distance_to_exit_m > remainingRangeKm * 1000`; `false` en caso contrario, para resaltado ámbar en `next_fuel`) |
 
 ### `NearestStopsResult` *(sustituye a `Top3Result` y elimina `Top3Layout`)* (`@packride/geo-core`)
 
@@ -120,7 +120,7 @@ stateDiagram-v2
     idle --> alert_shown: stop_frequency_km reached OR fuel <= 20% / <= 50 km
     alert_shown --> idle: Timeout 30s (no snooze consumed)
     alert_shown --> idle: NO (reset cycle, snoozes = 0)
-    alert_shown --> idle: YES (snoozes = 0, propose Top 1 valid POI)
+    alert_shown --> idle: YES (snoozes = 0, propose nearest valid POI — never next_fuel automatically)
     alert_shown --> snoozed: SNOOZE (only if snoozes < 3; +15 km or +15 min, snoozes++)
     snoozed --> alert_shown: Next snoozed threshold reached
 ```
@@ -134,5 +134,5 @@ stateDiagram-v2
     dwelling --> monitoring: moves > 100 m OR speed >= 10 km/h
     dwelling --> prompt_shown: dwell >= 15 s
     prompt_shown --> confirmed: Full tank OR manual liters (+ optional price)
-    confirmed --> monitoring: update vehicle fuel/range, reset fuel cycle, save refuel_logs locally
+    confirmed --> monitoring: save refuel_logs locally; update vehicle fuel/range if configured; reset fuel cycle
 ```

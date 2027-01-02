@@ -177,12 +177,9 @@ describe("usePoisStore category inheritance and local overrides", () => {
       duration_sec: 180,
     });
 
-    const top3 = store.getState().getTop3();
-    expect(top3.layout).toBe("separated");
-    if (top3.layout === "separated") {
-      expect(top3.fuel[0]?.distance_to_exit_m).toBe(2850);
-      expect(top3.fuel[0]?.formatted_distance).toBe("2.9 km");
-    }
+    const nearest = store.getState().getNearestStops();
+    expect(nearest.fuel?.distance_to_exit_m).toBe(2850);
+    expect(nearest.fuel?.formatted_distance).toBe("2.9 km");
   });
 
   it("does not notify subscribers for unchanged quantized progress, reminder ticks, or idle dwell samples", () => {
@@ -228,7 +225,7 @@ describe("usePoisStore category inheritance and local overrides", () => {
   it("arms reminder with stopFrequencyKm via initializeForGroup and syncStopFrequency without disrupting active alerts", () => {
     const store = createPoisStore({ prefs: createFakePrefs() });
 
-    store.getState().initializeForGroup("group-10km", ["fuel"], "separated", 10);
+    store.getState().initializeForGroup("group-10km", ["fuel"], 10);
     expect(store.getState().reminder.next_trigger_km).toBe(10);
     expect(store.getState().reminder.stop_frequency_km).toBe(10);
 
@@ -264,7 +261,7 @@ describe("usePoisStore category inheritance and local overrides", () => {
 
   it("resetReminder clears snoozes, fuel_limit_dismissed, and next_trigger_km", () => {
     const store = createPoisStore({ prefs: createFakePrefs() });
-    store.getState().initializeForGroup("group-a", ["fuel"], "separated", 10);
+    store.getState().initializeForGroup("group-a", ["fuel"], 10);
     store.getState().tickReminder({
       currentDistanceKm: 10,
       nowMs: 1_000,

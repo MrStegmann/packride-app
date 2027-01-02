@@ -38,14 +38,19 @@ export const PoiDTOSchema = z.object({
 export type PoiDTO = z.infer<typeof PoiDTOSchema>;
 
 /**
- * Projection of a valid anti-detour POI candidate inside the Top 3 widget.
+ * Projection of a valid anti-detour POI candidate (or unified group of nearby POIs)
+ * inside the Nearest Stops widget.
  */
-export const Top3CandidateDTOSchema = z.object({
+export const NearestStopCandidateDTOSchema = z.object({
   poi: PoiDTOSchema,
+  combined_categories: z.array(PoiCategorySchema).min(1),
   distance_to_exit_m: z.number().nonnegative(),
   formatted_distance: z.string().min(1),
+  exceeds_remaining_range: z.boolean(),
 });
-export type Top3CandidateDTO = z.infer<typeof Top3CandidateDTOSchema>;
+export type NearestStopCandidateDTO = z.infer<
+  typeof NearestStopCandidateDTOSchema
+>;
 
 export const PoiProxySourceCacheSchema = z.enum([
   "hit",
@@ -57,7 +62,6 @@ export type PoiProxySourceCache = z.infer<typeof PoiProxySourceCacheSchema>;
 export const PoiProxyPricesStatusSchema = z.enum([
   "ok",
   "stale_fallback",
-  "unavailable",
   "out_of_coverage",
   "not_requested",
 ]);

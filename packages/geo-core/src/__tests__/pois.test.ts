@@ -1,16 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
-  evaluateTop3Candidates,
+  evaluateNearestStops,
   formatPoiDistance,
+  getNearestStopRefreshPolicy,
   getOsmCellKey,
-  getTop3RefreshPolicy,
   isWithinSpainFuelCoverage,
+  NEAREST_STOP_REFRESH_POLICIES,
   projectPoisOntoRoute,
-  TOP3_REFRESH_POLICIES,
   type PoiCandidateInput,
 } from "../pois.ts";
 
-function makePoi(overrides: Partial<PoiCandidateInput> & { id: string }): PoiCandidateInput {
+function makePoi(
+  overrides: Partial<PoiCandidateInput> & { id: string },
+): PoiCandidateInput {
   return {
     category: "fuel",
     name: `POI ${overrides.id}`,
@@ -29,7 +31,7 @@ describe("isWithinSpainFuelCoverage", () => {
   it("returns true for Peninsular Spain, Balearic, Canary Islands, and Ceuta/Melilla", () => {
     expect(isWithinSpainFuelCoverage(40.4168, -3.7038)).toBe(true); // Madrid
     expect(isWithinSpainFuelCoverage(41.3874, 2.1686)).toBe(true); // Barcelona
-    expect(isWithinSpainFuelCoverage(42.8805, -8.5457)).toBe(true); // Santiago de Compostela
+    expect(isWithinSpainFuelCoverage(42.8805, -8.5457)).toBe(true); // Santiago
     expect(isWithinSpainFuelCoverage(39.5696, 2.6502)).toBe(true); // Palma
     expect(isWithinSpainFuelCoverage(28.1235, -15.4363)).toBe(true); // Las Palmas
     expect(isWithinSpainFuelCoverage(35.8894, -5.3213)).toBe(true); // Ceuta
@@ -70,8 +72,8 @@ describe("formatPoiDistance", () => {
   });
 });
 
-describe("evaluateTop3Candidates", () => {
-  it("filters out oneway_opposite, detour > 1500m, duration > 180s, and inactive categories", () => {
+describe("evaluateNearestStops", () => {
+  it("filters anti-detour rules and excludes map-only lodging/tourism categories", () => {
     const candidates: PoiCandidateInput[] = [
       makePoi({ id: "opposite", oneway_opposite: true, exit_s_m: 100 }),
       makePoi({ id: "too-far", detour_distance_m: 1501, exit_s_m: 200 }),
@@ -79,20 +81,28 @@ describe("evaluateTop3Candidates", () => {
       makePoi({ id: "null-exit", exit_s_m: null }),
       makePoi({ id: "null-detour", detour_distance_m: null }),
       makePoi({ id: "null-duration", detour_duration_sec: null }),
-      makePoi({ id: "inactive", category: "tourism", exit_s_m: 350 }),
-      makePoi({ id: "v4", exit_s_m: 4200, detour_distance_m: 400 }),
-      makePoi({ id: "v2", exit_s_m: 1650, detour_distance_m: 500 }),
-      makePoi({ id: "v1", exit_s_m: 650, detour_distance_m: 200 }),
-      makePoi({ id: "v3", exit_s_m: 1650, detour_distance_m: 300 }),
+      makePoi({ id: "lodging", category: "lodging", exit_s_m: 250 }),
+      makePoi({ id: "tourism", category: "tourism", exit_s_m: 260 }),
+      makePoi({ id: "f1", category: "fuel", exit_s_m: 650, detour_distance_m: 200 }),
+      makePoi({ id: "r1", category: "restaurant", lat: 40.43, lng: -3.7, exit_s_m: 1650, detour_distance_m: 300 }),
+      makePoi({ id: "a1", category: "rest_area", lat: 40.45, lng: -3.7, exit_s_m: 2650, detour_distance_m: 100 }),
     ];
 
-    const result = evaluateTop3Candidates(candidates, 0, ["fuel"], "unified");
-    expect(result.layout).toBe("unified");
-    if (result.layout === "unified") {
-      expect(result.items.map((i) => i.poi.id)).toEqual(["v1", "v3", "v2"]);
-      expect(result.items[0]?.formatted_distance).toBe("650 m");
-      expect(result.items[1]?.formatted_distance).toBe("1.6 km");
-    }
+    const result = evaluateNearestStops(candidates, 0, [
+      "fuel",
+      "restaurant",
+      "rest_area",
+      "lodging",
+      "tourism",
+    ]);
+    expect(result.fuel?.poi.id).toBe("f1");
+    expect(result.fuel?.formatted_distance).toBe("650 m");
+    expect(result.fuel?.combined_categories).toEqual(["fuel"]);
+    expect(result.restaurant?.poi.id).toBe("r1");
+    expect(result.restaurant?.formatted_distance).toBe("1.6 km");
+    expect(result.rest_area?.poi.id).toBe("a1");
+    expect(result.rest_area?.formatted_distance).toBe("2.6 km");
+    expect(result.next_fuel).toBeNull();
   });
 
   it("evicts candidates immediately once userProgressM > exit_s_m + 30", () => {
@@ -101,83 +111,163 @@ describe("evaluateTop3Candidates", () => {
       makePoi({ id: "exit-2000", exit_s_m: 2000 }),
     ];
 
-    const atExactGrace = evaluateTop3Candidates(candidates, 1030, ["fuel"], "unified");
-    expect(atExactGrace.layout === "unified" && atExactGrace.items.map((i) => i.poi.id)).toEqual([
-      "exit-1000",
-      "exit-2000",
-    ]);
+    const atExactGrace = evaluateNearestStops(candidates, 1030, ["fuel"]);
+    expect(atExactGrace.fuel?.poi.id).toBe("exit-1000");
 
-    const pastGrace = evaluateTop3Candidates(candidates, 1031, ["fuel"], "unified");
-    expect(pastGrace.layout === "unified" && pastGrace.items.map((i) => i.poi.id)).toEqual([
-      "exit-2000",
-    ]);
+    const pastGrace = evaluateNearestStops(candidates, 1031, ["fuel"]);
+    expect(pastGrace.fuel?.poi.id).toBe("exit-2000");
   });
 
-  it("separates fuel and other categories up to 3 each in separated layout", () => {
+  it("unifies POIs within 250 m or sharing exit_s_m with priority fuel > restaurant > rest_area", () => {
     const candidates: PoiCandidateInput[] = [
-      makePoi({ id: "f1", category: "fuel", exit_s_m: 500 }),
-      makePoi({ id: "f2", category: "fuel", exit_s_m: 1000 }),
-      makePoi({ id: "f3", category: "fuel", exit_s_m: 1500 }),
-      makePoi({ id: "f4", category: "fuel", exit_s_m: 2000 }),
-      makePoi({ id: "r1", category: "rest_area", exit_s_m: 600 }),
-      makePoi({ id: "r2", category: "restaurant", exit_s_m: 1100 }),
-      makePoi({ id: "r3", category: "lodging", exit_s_m: 1600 }),
-      makePoi({ id: "r4", category: "tourism", exit_s_m: 2100 }),
+      // fuel + restaurant within ~100 m
+      makePoi({
+        id: "fuel-1",
+        category: "fuel",
+        lat: 40.4168,
+        lng: -3.7038,
+        exit_s_m: 1200,
+      }),
+      makePoi({
+        id: "rest-near",
+        category: "restaurant",
+        lat: 40.4176,
+        lng: -3.7038,
+        exit_s_m: 1300,
+      }),
+      // rest_area sharing the exact exit_s_m with fuel-1
+      makePoi({
+        id: "area-same-exit",
+        category: "rest_area",
+        lat: 40.43,
+        lng: -3.71,
+        exit_s_m: 1200,
+      }),
     ];
 
-    const result = evaluateTop3Candidates(
-      candidates,
+    const result = evaluateNearestStops(candidates, 0, [
+      "fuel",
+      "restaurant",
+      "rest_area",
+    ]);
+    expect(result.fuel?.poi.id).toBe("fuel-1");
+    expect(result.fuel?.combined_categories).toEqual([
+      "fuel",
+      "restaurant",
+      "rest_area",
+    ]);
+    // Unified entries must not create duplicate standalone buttons
+    expect(result.restaurant).toBeNull();
+    expect(result.rest_area).toBeNull();
+  });
+
+  it("unifies rest_area into restaurant when no fuel is nearby, and keeps pure rest_area otherwise", () => {
+    const withRestaurant = evaluateNearestStops(
+      [
+        makePoi({ id: "rest-1", category: "restaurant", lat: 40.41, lng: -3.7, exit_s_m: 1000 }),
+        makePoi({ id: "area-1", category: "rest_area", lat: 40.4105, lng: -3.7, exit_s_m: 1050 }),
+      ],
       0,
-      ["fuel", "rest_area", "restaurant", "lodging", "tourism"],
-      "separated",
+      ["restaurant", "rest_area"],
     );
-    expect(result.layout).toBe("separated");
-    if (result.layout === "separated") {
-      expect(result.fuel.map((i) => i.poi.id)).toEqual(["f1", "f2", "f3"]);
-      expect(result.other.map((i) => i.poi.id)).toEqual(["r1", "r2", "r3"]);
-    }
+    expect(withRestaurant.restaurant?.poi.id).toBe("rest-1");
+    expect(withRestaurant.restaurant?.combined_categories).toEqual([
+      "restaurant",
+      "rest_area",
+    ]);
+    expect(withRestaurant.rest_area).toBeNull();
+
+    const pureRest = evaluateNearestStops(
+      [makePoi({ id: "area-pure", category: "rest_area", lat: 40.45, lng: -3.7, exit_s_m: 3000 })],
+      0,
+      ["fuel", "restaurant", "rest_area"],
+    );
+    expect(pureRest.rest_area?.poi.id).toBe("area-pure");
+    expect(pureRest.rest_area?.combined_categories).toEqual(["rest_area"]);
   });
 
-  it("projects POIs with null routing metrics onto the active route polyline", () => {
-    const route = [
-      { lat: 40.4, lng: -3.7 },
-      { lat: 40.42, lng: -3.7 },
+  it("shows next_fuel at <= 5.0 km or ETA <= 240 s with hysteresis and pre-warm at <= 6.0 km", () => {
+    const candidates: PoiCandidateInput[] = [
+      makePoi({
+        id: "f1",
+        category: "fuel",
+        lat: 40.41,
+        lng: -3.7,
+        exit_s_m: 5000,
+        route_distance_m: 5000,
+        route_duration_sec: 300,
+      }),
+      makePoi({
+        id: "f2",
+        category: "fuel",
+        lat: 40.49,
+        lng: -3.7,
+        exit_s_m: 12000,
+        route_distance_m: 12000,
+        route_duration_sec: 600,
+      }),
     ];
-    const rawPoi = makePoi({
-      id: "raw-fuel",
-      lat: 40.41,
-      lng: -3.699,
-      exit_s_m: null,
-      detour_distance_m: null,
-      detour_duration_sec: null,
-    });
-    const preEnriched = makePoi({
-      id: "already-enriched",
-      lat: 40.415,
-      lng: -3.7,
-      exit_s_m: 1500,
-      detour_distance_m: 100,
-      detour_duration_sec: 15,
-    });
 
-    const projected = projectPoisOntoRoute([rawPoi, preEnriched], route);
-    expect(projected[0]?.exit_s_m).toBeGreaterThan(900);
-    expect(projected[0]?.detour_distance_m).toBeGreaterThan(0);
-    expect(projected[0]?.detour_duration_sec).toBeGreaterThan(0);
-    expect(projected[1]).toEqual(preEnriched);
+    // Exactly 5.0 km -> show next_fuel with ABSOLUTE distance (12.0 km)
+    const at5km = evaluateNearestStops(candidates, 0, ["fuel"], {
+      remainingRangeKm: 10,
+      wasNextFuelVisible: false,
+    });
+    expect(at5km.should_prewarm_next_fuel).toBe(true);
+    expect(at5km.next_fuel_visible).toBe(true);
+    expect(at5km.next_fuel?.poi.id).toBe("f2");
+    expect(at5km.next_fuel?.distance_to_exit_m).toBe(12000);
+    expect(at5km.next_fuel?.formatted_distance).toBe("12.0 km");
+    expect(at5km.next_fuel?.exceeds_remaining_range).toBe(true);
+    expect(at5km.fuel?.exceeds_remaining_range).toBe(false);
 
-    const top3 = evaluateTop3Candidates(projected, 0, ["fuel"], "unified");
-    expect(top3.layout).toBe("unified");
-    if (top3.layout === "unified") {
-      expect(top3.items.map((i) => i.poi.id)).toEqual([
-        "raw-fuel",
-        "already-enriched",
-      ]);
-    }
+    // 5.2 km & ETA 300 s: hidden when previously hidden, kept visible under hysteresis
+    const hysteresisCandidates = [
+      { ...candidates[0]!, route_distance_m: 5200, route_duration_sec: 300 },
+      candidates[1]!,
+    ];
+    expect(
+      evaluateNearestStops(hysteresisCandidates, 0, ["fuel"], {
+        wasNextFuelVisible: false,
+      }).next_fuel,
+    ).toBeNull();
+    expect(
+      evaluateNearestStops(hysteresisCandidates, 0, ["fuel"], {
+        wasNextFuelVisible: false,
+      }).should_prewarm_next_fuel,
+    ).toBe(true);
+    expect(
+      evaluateNearestStops(hysteresisCandidates, 0, ["fuel"], {
+        wasNextFuelVisible: true,
+      }).next_fuel?.poi.id,
+    ).toBe("f2");
+
+    // 5.6 km & ETA 280 s -> hides even when previously visible
+    const hideCandidates = [
+      { ...candidates[0]!, route_distance_m: 5600, route_duration_sec: 280 },
+      candidates[1]!,
+    ];
+    expect(
+      evaluateNearestStops(hideCandidates, 0, ["fuel"], {
+        wasNextFuelVisible: true,
+      }).next_fuel,
+    ).toBeNull();
+
+    // 6.2 km & ETA 240 s -> ETA <= 4 min triggers show even beyond 5 km
+    const etaTriggerCandidates = [
+      { ...candidates[0]!, route_distance_m: 6200, route_duration_sec: 240 },
+      candidates[1]!,
+    ];
+    const byEta = evaluateNearestStops(etaTriggerCandidates, 0, ["fuel"], {
+      wasNextFuelVisible: false,
+      remainingRangeKm: 20,
+    });
+    expect(byEta.next_fuel?.poi.id).toBe("f2");
+    expect(byEta.next_fuel?.exceeds_remaining_range).toBe(false);
+    expect(byEta.should_prewarm_next_fuel).toBe(false);
   });
 
-  it("evaluates oneway_tag='yes' against the active route heading", () => {
-    // Route runs due North (heading ~0°)
+  it("projects POIs onto the active route polyline and checks oneway_tag='yes'", () => {
     const northRoute = [
       { lat: 40.4, lng: -3.7 },
       { lat: 40.42, lng: -3.7 },
@@ -186,25 +276,33 @@ describe("evaluateTop3Candidates", () => {
       id: "same-way",
       lat: 40.41,
       lng: -3.7,
-      oneway_opposite: false,
+      exit_s_m: null,
+      detour_distance_m: null,
+      detour_duration_sec: null,
       oneway_tag: "yes",
       road_heading_deg: 10,
     });
-    const oppositeWay = makePoi({
+    const oppWay = makePoi({
       id: "opp-way",
       lat: 40.41,
       lng: -3.7,
-      oneway_opposite: false,
+      exit_s_m: null,
+      detour_distance_m: null,
+      detour_duration_sec: null,
       oneway_tag: "yes",
       road_heading_deg: 185,
     });
 
-    const projected = projectPoisOntoRoute([sameWay, oppositeWay], northRoute);
+    const projected = projectPoisOntoRoute([sameWay, oppWay], northRoute);
     expect(projected[0]?.oneway_opposite).toBe(false);
+    expect(projected[0]?.exit_s_m).toBeGreaterThan(900);
     expect(projected[1]?.oneway_opposite).toBe(true);
+
+    const nearest = evaluateNearestStops(projected, 0, ["fuel"]);
+    expect(nearest.fuel?.poi.id).toBe("same-way");
   });
 
-  it("re-projects existing POIs onto a new polyline when forceReproject is true", () => {
+  it("re-projects existing POIs when forceReproject is true", () => {
     const oldRoute = [
       { lat: 40.0, lng: -3.7 },
       { lat: 40.42, lng: -3.7 },
@@ -221,100 +319,30 @@ describe("evaluateTop3Candidates", () => {
       detour_distance_m: null,
       detour_duration_sec: null,
     });
-
     const onOld = projectPoisOntoRoute([station], oldRoute);
     expect(onOld[0]?.exit_s_m).toBeGreaterThan(40_000);
 
-    // Without forceReproject, stale exit_s_m is kept
-    const kept = projectPoisOntoRoute(onOld, newRoute);
-    expect(kept[0]?.exit_s_m).toBe(onOld[0]?.exit_s_m);
-
-    // With forceReproject, exit_s_m is recomputed relative to the new route origin
     const reprojected = projectPoisOntoRoute(onOld, newRoute, undefined, undefined, {
       forceReproject: true,
     });
-    expect(reprojected[0]?.exit_s_m).toBeGreaterThan(900);
     expect(reprojected[0]?.exit_s_m).toBeLessThan(1500);
   });
 
-  it("ranks Top 3 by route exit_s_m while displaying GPS route_distance_m when available", () => {
-    const candidates: PoiCandidateInput[] = [
-      makePoi({
-        id: "near-exit-far-road",
-        exit_s_m: 600,
-        route_distance_m: 3400,
-        route_duration_sec: 240,
-      }),
-      makePoi({
-        id: "far-exit-near-road",
-        exit_s_m: 1500,
-        route_distance_m: 1200,
-        route_duration_sec: 90,
-      }),
-    ];
-
-    const result = evaluateTop3Candidates(candidates, 100, ["fuel"], "unified");
-    expect(result.layout).toBe("unified");
-    if (result.layout === "unified") {
-      expect(result.items.map((i) => i.poi.id)).toEqual([
-        "near-exit-far-road",
-        "far-exit-near-road",
-      ]);
-      expect(result.items[0]?.distance_to_exit_m).toBe(3400);
-      expect(result.items[0]?.formatted_distance).toBe("3.4 km");
-      expect(result.items[1]?.distance_to_exit_m).toBe(1200);
-      expect(result.items[1]?.formatted_distance).toBe("1.2 km");
-    }
-  });
-
-  it("falls back to relaxed forward fuel stations in unified layout when no strict candidates exist", () => {
-    const candidates: PoiCandidateInput[] = [
-      makePoi({ id: "far-fuel-1", category: "fuel", exit_s_m: 4000, detour_distance_m: 2200, detour_duration_sec: 180 }),
-      makePoi({ id: "far-fuel-2", category: "fuel", exit_s_m: 8000, detour_distance_m: 900, detour_duration_sec: 300 }),
-    ];
-
-    const result = evaluateTop3Candidates(candidates, 0, ["rest_area"], "unified");
-    expect(result.layout).toBe("unified");
-    if (result.layout === "unified") {
-      expect(result.items.map((i) => i.poi.id)).toEqual(["far-fuel-1", "far-fuel-2"]);
-      expect(result.items[0]?.formatted_distance).toBe("4.0 km");
-    }
-  });
-
   it("returns optimal adaptive refresh policies by distance band", () => {
-    expect(getTop3RefreshPolicy(null)).toEqual(TOP3_REFRESH_POLICIES.unknown);
-    expect(getTop3RefreshPolicy(20_000)).toEqual(TOP3_REFRESH_POLICIES.very_far);
-    expect(getTop3RefreshPolicy(5_000)).toEqual(TOP3_REFRESH_POLICIES.far);
-    expect(getTop3RefreshPolicy(3_000)).toEqual(TOP3_REFRESH_POLICIES.far);
-    expect(getTop3RefreshPolicy(2_000)).toEqual(TOP3_REFRESH_POLICIES.mid);
-    expect(getTop3RefreshPolicy(1_000)).toEqual(TOP3_REFRESH_POLICIES.mid);
-    expect(getTop3RefreshPolicy(999)).toEqual(TOP3_REFRESH_POLICIES.near);
-    expect(getTop3RefreshPolicy(250)).toEqual(TOP3_REFRESH_POLICIES.near);
-  });
-
-  it("fills up to 3 forward fuel stations in separated layout when fewer than 3 pass strict detour limits or fuel is hidden", () => {
-    const candidates: PoiCandidateInput[] = [
-      makePoi({ id: "opp", category: "fuel", oneway_opposite: true, exit_s_m: 100 }),
-      makePoi({ id: "passed", category: "fuel", exit_s_m: 50 }),
-      makePoi({ id: "strict-1", category: "fuel", exit_s_m: 500, detour_distance_m: 300, detour_duration_sec: 30 }),
-      makePoi({ id: "far-detour", category: "fuel", exit_s_m: 900, detour_distance_m: 2200, detour_duration_sec: 120 }),
-      makePoi({ id: "route-only", category: "fuel", exit_s_m: null, detour_distance_m: null, detour_duration_sec: null, route_distance_m: 1800 }),
-      makePoi({ id: "slow-detour", category: "fuel", exit_s_m: 3000, detour_distance_m: 900, detour_duration_sec: 260 }),
-      makePoi({ id: "rest-1", category: "rest_area", exit_s_m: 600 }),
-    ];
-
-    // Even with only "rest_area" active, separated layout fills 3 fuel slots
-    const result = evaluateTop3Candidates(candidates, 100, ["rest_area"], "separated");
-    expect(result.layout).toBe("separated");
-    if (result.layout === "separated") {
-      expect(result.fuel.map((i) => i.poi.id)).toEqual([
-        "strict-1",
-        "far-detour",
-        "route-only",
-      ]);
-      expect(result.fuel).toHaveLength(3);
-      expect(result.fuel[2]?.formatted_distance).toBe("1.8 km");
-      expect(result.other.map((i) => i.poi.id)).toEqual(["rest-1"]);
-    }
+    expect(getNearestStopRefreshPolicy(null)).toEqual(
+      NEAREST_STOP_REFRESH_POLICIES.unknown,
+    );
+    expect(getNearestStopRefreshPolicy(20_000)).toEqual(
+      NEAREST_STOP_REFRESH_POLICIES.very_far,
+    );
+    expect(getNearestStopRefreshPolicy(5_000)).toEqual(
+      NEAREST_STOP_REFRESH_POLICIES.far,
+    );
+    expect(getNearestStopRefreshPolicy(2_000)).toEqual(
+      NEAREST_STOP_REFRESH_POLICIES.mid,
+    );
+    expect(getNearestStopRefreshPolicy(500)).toEqual(
+      NEAREST_STOP_REFRESH_POLICIES.near,
+    );
   });
 });

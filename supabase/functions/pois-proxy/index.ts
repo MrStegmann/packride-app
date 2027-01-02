@@ -542,7 +542,7 @@ export async function handlePoisProxy(
           return { snapshot: stale, status: "stale_fallback" };
         }
       }
-      return { snapshot: null, status: "unavailable" };
+      return { snapshot: null, status: "stale_fallback" };
     }
   }
 

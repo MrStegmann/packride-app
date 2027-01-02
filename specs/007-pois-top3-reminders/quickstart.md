@@ -1,6 +1,6 @@
-# Quickstart Validation Guide: POIs, Top 3 Anti-Desvío y Recordatorios
+# Quickstart Validation Guide: POIs, Próxima Parada Más Cercana Anti-Desvío y Recordatorios
 
-**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-01 | **Spec**: [spec.md](./spec.md)
+**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-02 | **Spec**: [spec.md](./spec.md)
 
 ## Prerequisites
 
@@ -39,11 +39,12 @@ deno test --allow-env --allow-net supabase/functions/pois-proxy/pois-proxy.test.
 1. **Capas y destacado de gasolineras (`US-1`)**:
    - Abrir Modo Conducción (`P-06`) en un grupo con `default_poi_categories = ["fuel", "rest_area"]`.
    - Verificar herencia inicial, activar *override* local añadiendo `restaurant` y confirmar que `fuel` se renderiza a `1.25x` con mayor contraste y el resto a `0.85x` / `65%` opacidad.
-2. **Widget *Top 3* anti-desvío (`US-2`)**:
-   - Con candidatos sintéticos (uno `oneway_opposite = true`, uno con `Δd = 1800 m`, uno con `Δt = 240 s`, y cuatro válidos), verificar que solo aparecen los 3 válidos en orden de salida.
-   - Comprobar formato `650 m` (`< 1 km`, múltiplo de `50 m`) y `4.2 km` (`>= 1 km`, 1 decimal).
+2. **Widget Próxima Parada Más Cercana anti-desvío (`US-2`)**:
+   - Con candidatos sintéticos (uno `oneway_opposite = true`, uno con `Δd = 1800 m`, uno con `Δt = 240 s`, y varios válidos), verificar que muestra únicamente **1 parada válida más cercana** por tipo (`fuel`, `restaurant`, `rest_area` solo si es pura) y que `lodging`/`tourism` solo aparecen en el mapa.
+   - Verificar unificación de iconos en un único botón cuando dos tipos están a `<= 250 m` (o comparten salida en ruta), proponiendo el de mayor prioridad (`fuel` > `restaurant` > `rest_area`).
+   - Comprobar formato `650 m` (`< 975 m`, múltiplo de `50 m`) y `4.2 km` (`>= 975 m`, 1 decimal).
    - Avanzar `s_usuario > s_salida + 30 m` y comprobar expulsión inmediata del POI superado.
-   - Alternar entre `separated` (2 secciones de hasta 3) y `unified` (1 lista mezclada de hasta 3).
+   - Acercarse a `<= 5.0 km` (o `ETA <= 4 min`) de la 1.ª gasolinera → aparece el 2.º botón `next_fuel` con distancia absoluta desde el conductor (resaltado ámbar obligatorio si `remainingRangeKm` conocida y `distancia > remainingRangeKm`), histéresis de ocultación (`> 5.5 km` y `ETA > 4.5 min`) y pre-calentamiento desde `<= 6.0 km`.
 3. **Proxy seguro, caché y cobertura España (`US-3`)**:
    - Invocar `GET /functions/v1/pois-proxy` (ver [contracts/pois-proxy.md](./contracts/pois-proxy.md)) dentro de España → devuelve POIs y precios (`12 h` caché precios, `7 d` caché OSM por celda `0.1°`).
    - Invocar con coordenadas fuera de España (`prices_only=true`) → `422 GEO_OUT_OF_COVERAGE`.
@@ -55,5 +56,6 @@ deno test --allow-env --allow-net supabase/functions/pois-proxy/pois-proxy.test.
    - Verificar timeout de `30 s` (se oculta sin consumir snooze ni modificar ruta).
    - Pulsar/decir **Posponer** 3 veces (`+15 km` o `+15 min`); al 4.º aviso confirmar que **Posponer** está deshabilitado.
    - Pulsar **No** → descarta, reinicia ciclo y `snoozes = 0`.
-   - Pulsar **Sí** → propone candidato n.º 1 válido del *Top 3* al flujo de propuestas de grupo.
-   - Simular estancia `<= 100 m` de gasolinera a `< 10 km/h` durante `>= 15 s` tras parada aceptada → aparece «¿Has repostado?» (aviso y Lobby) con **Tanque lleno**, **Litros** y **Precio total** opcional, persistiendo en `refuel_logs` local (SQLite).
+   - Pulsar/decir **Sí** → propone la parada principal válida (`fuel` en avisos de combustible o consolidados; **nunca** `next_fuel` automáticamente) al flujo de propuestas de grupo.
+   - Probar comandos de voz offline de `@packride/voice-intents` para `fuel`, `next_fuel`, `restaurant`, `rest_area` y `Sí`/`No`/`Posponer` (`< 100 ms`).
+   - Simular estancia `<= 100 m` de gasolinera a `< 10 km/h` durante `>= 15 s` tras parada aceptada → aparece «¿Has repostado?» (aviso y Lobby) con **Tanque lleno**, **Litros** y **Precio total** opcional, persistiendo en `refuel_logs` local (SQLite). Con vehículo sin capacidad/consumo configurados, verificar que guarda el log sin modificar `remainingRangeKm`.

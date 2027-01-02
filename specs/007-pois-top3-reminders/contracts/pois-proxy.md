@@ -54,6 +54,12 @@ Validada con `PoiProxyResponseDTOSchema` (`@packride/shared-types`):
 }
 ```
 
+Valores válidos de `prices_status`:
+- `"ok"`: precios oficiales incluidos desde caché vigente o respuesta upstream.
+- `"stale_fallback"`: precios oficiales reutilizados desde snapshot caducado tras fallo temporal upstream.
+- `"out_of_coverage"`: consulta mixta fuera de España (`fuel_prices: null`, POIs estáticos devueltos con `200 OK`).
+- `"not_requested"`: consulta con `include_prices=false` o sin la categoría `fuel`.
+
 ## Error Responses
 
 Todos los errores usan el formato normalizado `{ error: { code, message, details } }` (`CONST-CTR-002`):

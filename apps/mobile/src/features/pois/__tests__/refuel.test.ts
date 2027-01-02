@@ -140,7 +140,7 @@ describe("refuel-repository and store persistence", () => {
     expect(parseDecimalInput("abc")).toBeNull();
   });
 
-  it("persists local-first refuel logs and updates vehicle fuel % when tank capacity is known", async () => {
+  it("persists local-first refuel logs and updates vehicle fuel % only when tank capacity AND consumption are known", async () => {
     const rows: unknown[][] = [];
     const repo = createRefuelRepository({
       runAsync: async (_sql, params) => {
@@ -161,16 +161,30 @@ describe("refuel-repository and store persistence", () => {
       now: () => Date.parse("2027-01-01T13:00:00.000Z"),
     });
 
+    // Without avgConsumptionL100km, saves log without changing remainingRangeKm / fuel %
+    const withoutConsumption = await store.getState().confirmRefuel({
+      isFullTank: false,
+      litersRaw: "8,0",
+      tankCapacityL: 20,
+      avgConsumptionL100km: null,
+      currentFuelPct: 20,
+    });
+    expect(withoutConsumption.ok).toBe(true);
+    expect(rows.length).toBe(1);
+    expect(onUpdateVehicleFuel).not.toHaveBeenCalled();
+
+    // With both tankCapacityL and avgConsumptionL100km, updates fuel %
     const res = await store.getState().confirmRefuel({
       isFullTank: false,
       litersRaw: "10,5",
       totalPriceRaw: "16,80",
       tankCapacityL: 20,
+      avgConsumptionL100km: 4.8,
       currentFuelPct: 20,
     });
 
     expect(res.ok).toBe(true);
-    expect(rows.length).toBe(1);
+    expect(rows.length).toBe(2);
     expect(onUpdateVehicleFuel).toHaveBeenCalledWith(72.5);
     expect(store.getState().lastRefuelLog?.liters).toBe(10.5);
     expect(store.getState().lastRefuelLog?.total_price_eur).toBe(16.8);

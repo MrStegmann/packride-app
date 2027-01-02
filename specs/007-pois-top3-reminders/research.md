@@ -1,6 +1,6 @@
-# Phase 0 Research: POIs, Top 3 Anti-Desvío y Recordatorios
+# Phase 0 Research: POIs, Próxima Parada Más Cercana Anti-Desvío y Recordatorios
 
-**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-01 | **Spec**: [spec.md](./spec.md)
+**Feature**: `007-pois-top3-reminders` | **Date**: 2027-01-02 | **Spec**: [spec.md](./spec.md)
 
 ## Research Decisions
 
@@ -36,24 +36,27 @@
   - *Caché en memoria de Deno*: efímera entre cold starts y no compartida entre instancias Edge.
   - *Tabla separada `pois_cache`*: duplica lógica existente y jobs `pg_cron` de purga.
 
-### 4. Algoritmo Anti-Desvío, Formateo y Expulsión del Widget *Top 3*
+### 4. Algoritmo Anti-Desvío, Formateo, Unificación y Expulsión de Próxima Parada Más Cercana
 
-- **Decision**: Implementar funciones puras deterministas en `@packride/geo-core` (`src/pois.ts`) y sincronizarlas hacia `supabase/functions/_shared/geo-core` con `pnpm sync:edge-shared`:
+- **Decision**: Implementar funciones puras deterministas en `@packride/geo-core` (`src/pois.ts`) y sincronizarlas hacia `supabase/functions/_shared/geo-core` con `pnpm sync:edge-shared`, **eliminando el modelo *Top 3* y las disposiciones `separated` | `unified`**:
   - `isWithinSpainFuelCoverage(lat, lng): boolean`
   - `formatPoiDistance(distanceM: number): string`:
-    - Si `< 1000 m`: redondear al múltiplo de `50 m` más cercano (`Math.round(d / 50) * 50`, mínimo `0 m`, con caso borde `975..999 m` -> `1.0 km` para coherencia visual) → ej. `650 m`.
-    - Si `>= 1000 m`: `((d / 1000).toFixed(1)) + " km"` → ej. `4.2 km`.
-  - `evaluateTop3Candidates(candidates, userProgressM, activeCategories, layout)`:
-    1. Filtra por categorías activas.
-    2. Descarta `oneway_opposite === true`.
-    3. Descarta `detour_distance_m > 1500` (`Δd > 1.5 km`).
-    4. Descarta `detour_duration_sec > 180` (`Δt > 3 min`).
-    5. Expulsa automáticamente si `userProgressM > exit_s_m + 30`.
-    6. Ordena ascendente por `exit_s_m` (desempate por `detour_distance_m`).
-    7. Si `layout === 'separated'`: `{ fuel: top3(fuel), other: top3(nonFuel) }`.
-    8. Si `layout === 'unified'`: `{ layout: 'unified', items: top3(allActive) }`.
-- **Rationale**: Cumple `CONST-ARCH-001` (fuente única de verdad) y permite alcanzar fácilmente cobertura `≥ 85%` con `Vitest` (`CONST-QA-002`). El cálculo de expulsión `+30 m` en el cliente opera de forma instantánea con la posición longitudinal `s_usuario` sin llamadas de red.
+    - Si `< 975 m`: redondear al múltiplo de `50 m` más cercano (`Math.round(d / 50) * 50`, mínimo `0 m`) → ej. `650 m`.
+    - Si `>= 975 m`: `((d / 1000).toFixed(1)) + " km"` → ej. `1.0 km`, `4.2 km`.
+  - `evaluateNearestStops(candidates, userProgressM, activeCategories, options)`:
+    1. Filtra únicamente categorías de widget: `fuel`, `restaurant`, `rest_area` (`lodging` y `tourism` son exclusivas del mapa).
+    2. Descarta `oneway_opposite === true`, `detour_distance_m > 1500` (`Δd > 1.5 km`) y `detour_duration_sec > 180` (`Δt > 3 min`).
+    3. Expulsa automáticamente si `userProgressM > exit_s_m + 30`.
+    4. Ordena ascendente por `exit_s_m` (desempate por `detour_distance_m`).
+    5. **Unificación por proximidad**: agrupa POIs de distinto tipo si su distancia mutua (haversine o diferencia en ruta) es **`<= 250 m`** o comparten la misma salida (`exit_s_m` coincidente), mostrando todos sus iconos juntos (`combined_categories`) y eligiendo como destino la parada de mayor prioridad (`fuel` > `restaurant` > `rest_area`).
+    6. **Selección por tipo**:
+       - `fuel`: 1.ª gasolinera válida más cercana.
+       - `next_fuel`: 2.ª gasolinera válida más cercana (mismo filtro anti-desvío), siempre con distancia absoluta desde el conductor. Visible si `fuel.distance_to_exit_m <= 5000` o `ETA <= 240 s`; histéresis de ocultación (`wasNextFuelVisible = true`) hasta `> 5500 m` y `ETA > 270 s` (o al rebasar la 1.ª gasolinera); pre-calentamiento de matriz desde `<= 6000 m`. Marca `exceeds_remaining_range = true` (resaltado ámbar obligatorio) cuando `remainingRangeKm != null && distance_to_exit_m > remainingRangeKm * 1000`.
+       - `restaurant`: restaurante válido más cercano.
+       - `rest_area`: solo se activa cuando la parada más cercana es **puramente de descanso** (no tiene prioridad sobre paradas específicas).
+- **Rationale**: Reduce coste de renderizado y llamadas de matriz frente al antiguo *Top 3*, evita botones duplicados en áreas de servicio mixtas y cumple `CONST-ARCH-001` con cobertura `≥ 85%` en `Vitest` (`CONST-QA-002`).
 - **Alternatives considered**:
+  - *Mantener Top 3 con layouts `separated` | `unified`*: mayor consumo visual/CPU y redundancia en conducción (descartado en sesión `2027-01-02`).
   - *Filtrar exclusivamente en `pois-proxy`*: no permite expulsión instantánea en marcha cuando `s_usuario > s_salida + 30 m` sin red o con latencia.
 
 ### 5. Máquina de Estados de Recordatorios, Consolidación y *Snooze*
@@ -66,8 +69,8 @@
   - Timeout: `30 s` sin respuesta oculta el aviso (`status = 'idle'`) sin modificar ruta ni incrementar `snoozes`.
   - Acción **Posponer**: si `snoozes < 3`, incrementa `snoozes` y aplaza `+15 km` (disparo por distancia o autonomía en km) o `+15 min` (disparo temporal o criterio temporal activo). Cuando `snoozes === 3`, la acción queda deshabilitada.
   - Acción **No**: descarta aviso, reinicia ciclo completo (`lastStopDistanceKm = currentDistanceKm`, o marca umbral de autonomía como descartado hasta el siguiente cruce) y `snoozes = 0`.
-  - Acción **Sí**: reinicia `snoozes = 0` y enruta la propuesta del candidato n.º 1 válido del *Top 3* (`fuel` si `reason` es `fuel` o `consolidated`) hacia el flujo de propuesta de parada del grupo (sin editar `group_routes` directamente). Si no hay candidatos válidos, muestra aviso informativo sin crear propuesta.
-  - **Copiloto** (`is_copilot === true`): recibe POIs y *Top 3* y puede proponer paradas, pero NO dispara avisos personales de autonomía ni «¿Has repostado?».
+  - Acción **Sí**: reinicia `snoozes = 0` y enruta la propuesta de la parada principal válida (`fuel` si `reason` es `'fuel_limit'` o `'consolidated'`; **nunca** `next_fuel` automáticamente) hacia el flujo de propuesta de parada del grupo (sin editar `group_routes` directamente). Si no hay candidatos válidos, muestra aviso informativo sin crear propuesta.
+  - **Copiloto** (`is_copilot === true`): recibe POIs y el widget de Próxima Parada y puede proponer paradas, pero NO dispara avisos personales de autonomía ni «¿Has repostado?».
 - **Rationale**: Satisface íntegramente `FR-012`, `FR-013`, `FR-014`, `FR-015` y todas las aclaraciones de la sesión `2027-01-01`.
 
 ### 6. Detección de Gasolinera y Confirmación «¿Has repostado?» (Local-First)
@@ -77,15 +80,18 @@
   - Condición: distancia haversine a cualquier POI `fuel` conocido `<= 100 m` **y** velocidad `< 10 km/h` mantenida durante `>= 15 s` continuos.
   - Al cumplirse, presenta «¿Has repostado?» en un aviso y también en el Lobby (`GroupLobbyScreen`), con:
     - Botón **Tanque lleno** (establece `initial_fuel_pct = 100`, resetea `distanceRiddenKm` para el ciclo de combustible).
-    - Campo numérico de **Litros** (suma `(liters / tank_capacity_l) * 100`, acotado a `[0, 100]`).
+    - Campo numérico de **Litros** (si el vehículo tiene capacidad y consumo configurados, suma `(liters / tank_capacity_l) * 100`, acotado a `[0, 100]`; si no están configurados, guarda litros y precio opcional en `refuel_logs` sin modificar `remainingRangeKm`).
     - Campo opcional **Precio total (€)**.
   - Persistencia *local-first* en SQLite (`refuel_logs` table local, `CONST-ARCH-003`), sin depender de red ni sobrescribir datos en nube de forma silenciosa.
 - **Rationale**: Reutiliza `haversineDistanceMeters` de `@packride/geo-core` y la infraestructura SQLite existente de `apps/mobile/src/features/sync/db/`.
 
 ### 7. Paridad de Voz Offline (`@packride/voice-intents`) y TTS
 
-- **Decision**: Añadir un matcher determinista offline mínimo en `@packride/voice-intents` para las 3 acciones de recordatorio (`VOTE_YES` / "sí", `VOTE_NO` / "no", `SNOOZE_REMINDER` / "posponer" / "más tarde") con normalización de tildes y latencia `< 10 ms` (muy por debajo del límite constitucional `< 100 ms` de `CONST-AI-001`). El feedback hablado (TTS) en móvil usará un puerto `ReminderSpeaker` (`speak(text: string): void`) desacoplado, listo para conectar `expo-speech` sin bloquear tests ni simulación.
-- **Rationale**: `@packride/voice-intents` es actualmente un *stub* de 1 línea. Implementar el matcher mínimo en esta feature garantiza paridad 1:1 táctil/voz para FR-013 sin adelantarse a todo `FEAT-009` (pipeline de audio/BT HFP completo).
+- **Decision**: Implementar matchers deterministas offline en `@packride/voice-intents` con normalización de tildes y latencia `< 10 ms` (muy por debajo del límite constitucional `< 100 ms` de `CONST-AI-001`), garantizando paridad exacta 1:1 con todos los botones críticos en conducción:
+  - Recordatorios (`matchReminderIntent`): `VOTE_YES` ("sí"), `VOTE_NO` ("no"), `SNOOZE_REMINDER` ("posponer" / "más tarde").
+  - Widget de Próxima Parada (`matchNearestStopIntent`): `PROPOSE_FUEL` (gasolinera principal), `PROPOSE_NEXT_FUEL` (siguiente gasolinera), `PROPOSE_RESTAURANT` (restaurante), `PROPOSE_REST_AREA` (área de descanso).
+  El feedback hablado (TTS) en móvil usará un puerto `ReminderSpeaker` (`speak(text: string): void`) desacoplado, listo para conectar `expo-speech` sin bloquear tests ni simulación.
+- **Rationale**: Satisface `CONST-AI-001` y `FR-013`/`FR-015` con paridad 1:1 táctil/voz sin adelantarse a todo `FEAT-009` (pipeline de audio/BT HFP completo).
 
 ### 8. Renderizado de POIs en MapLibre GL Native
 

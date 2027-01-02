@@ -5,6 +5,12 @@ export type ReminderVoiceIntent =
   | "VOTE_NO"
   | "SNOOZE_REMINDER";
 
+export type NearestStopVoiceIntent =
+  | "PROPOSE_FUEL"
+  | "PROPOSE_NEXT_FUEL"
+  | "PROPOSE_RESTAURANT"
+  | "PROPOSE_REST_AREA";
+
 /**
  * Lowercases, strips diacritics, and collapses whitespace/punctuation
  * for deterministic offline voice matching (< 100 ms, CONST-AI-001).
@@ -96,6 +102,81 @@ export function matchReminderIntent(utterance: string): ReminderVoiceIntent | nu
   }
   if (/^(no|cancelar|descartar|omitir)\b/.test(normalized)) {
     return "VOTE_NO";
+  }
+
+  return null;
+}
+
+const NEXT_FUEL_PATTERNS = [
+  "siguiente gasolinera",
+  "proxima gasolinera",
+  "segunda gasolinera",
+  "otra gasolinera",
+  "gasolinera siguiente",
+  "gasolinera alternativa",
+  "next fuel",
+  "second fuel",
+  "siguiente estacion",
+  "otra estacion",
+];
+
+const FUEL_PATTERNS = [
+  "gasolinera",
+  "repostar",
+  "combustible",
+  "gasolina",
+  "diesel",
+  "estacion de servicio",
+  "fuel",
+];
+
+const RESTAURANT_PATTERNS = [
+  "restaurante",
+  "comer",
+  "comida",
+  "cenar",
+  "almorzar",
+  "bar",
+  "cafeteria",
+  "cafe",
+  "restaurant",
+];
+
+const REST_AREA_PATTERNS = [
+  "area de descanso",
+  "descanso",
+  "descansar",
+  "parar a descansar",
+  "area descanso",
+  "rest area",
+  "merendero",
+];
+
+/**
+ * Deterministic offline matcher for the **Próxima Parada Más Cercana** widget
+ * (`fuel`, `next_fuel`, `restaurant`, `rest_area`).
+ * Guarantees 1:1 parity with widget touch buttons (`CONST-AI-001`, `< 100 ms`).
+ */
+export function matchNearestStopIntent(
+  utterance: string,
+): NearestStopVoiceIntent | null {
+  const normalized = normalizeVoiceUtterance(utterance);
+  if (!normalized) {
+    return null;
+  }
+
+  // Check `next_fuel` BEFORE `fuel` so "siguiente gasolinera" never maps to `PROPOSE_FUEL`.
+  if (NEXT_FUEL_PATTERNS.some((phrase) => normalized.includes(phrase))) {
+    return "PROPOSE_NEXT_FUEL";
+  }
+  if (FUEL_PATTERNS.some((phrase) => normalized.includes(phrase))) {
+    return "PROPOSE_FUEL";
+  }
+  if (RESTAURANT_PATTERNS.some((phrase) => normalized.includes(phrase))) {
+    return "PROPOSE_RESTAURANT";
+  }
+  if (REST_AREA_PATTERNS.some((phrase) => normalized.includes(phrase))) {
+    return "PROPOSE_REST_AREA";
   }
 
   return null;

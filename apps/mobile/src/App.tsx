@@ -16,11 +16,11 @@ import {
   computeCumulativeDistances,
   decodePolyline6,
   evaluatePassedWaypoints,
+  getNearestStopRefreshPolicy,
   getOsmCellKey,
-  getTop3RefreshPolicy,
   haversineDistanceMeters,
   type LatLng,
-  type Top3RefreshBand,
+  type NearestStopRefreshBand,
 } from "@packride/geo-core";
 import {
   parseGroupInviteUrl,
@@ -550,7 +550,7 @@ function DrivingLifecycleHost({
   const lastPoiAttemptAtRef = useRef<number>(0);
   const lastPoiMatrixAtRef = useRef<number>(0);
   const lastPoiMatrixOriginRef = useRef<LatLng | null>(null);
-  const lastPoiMatrixBandRef = useRef<Top3RefreshBand>("unknown");
+  const lastPoiMatrixBandRef = useRef<NearestStopRefreshBand>("unknown");
 
   const activeVehicle = useVehicleStore((s) => s.activeVehicle);
   const groups = useGroupStore((s) => s.groups);
@@ -640,7 +640,6 @@ function DrivingLifecycleHost({
       usePoisStore.getState().initializeForGroup(
         activeDrivingGroupId,
         ["fuel"],
-        useVehicleStore.getState().preferences.top3_layout,
         activeGroupRow.settings.stop_frequency_km,
       );
     }
@@ -755,8 +754,8 @@ function DrivingLifecycleHost({
                         lat: frame.lat,
                         lng: frame.lng,
                       };
-                      lastPoiMatrixBandRef.current = getTop3RefreshPolicy(
-                        poisState.getNearestTop3DistanceM(),
+                      lastPoiMatrixBandRef.current = getNearestStopRefreshPolicy(
+                        poisState.getNearestStopDistanceM(),
                       ).band;
                       void poisState.refreshPoiRouteDistances(
                         { lat: frame.lat, lng: frame.lng },
@@ -766,10 +765,10 @@ function DrivingLifecycleHost({
                   });
               } else {
                 const poisState = usePoisStore.getState();
-                const policy = getTop3RefreshPolicy(
-                  poisState.getNearestTop3DistanceM(),
+                const policy = getNearestStopRefreshPolicy(
+                  poisState.getNearestStopDistanceM(),
                 );
-                const bandRank: Record<Top3RefreshBand, number> = {
+                const bandRank: Record<NearestStopRefreshBand, number> = {
                   very_far: 4,
                   far: 3,
                   mid: 2,
@@ -1293,6 +1292,7 @@ function LobbyRouteContainer({
         ...payload,
         vehicleId: activeVehicle?.id ?? null,
         tankCapacityL: activeVehicle?.tank_capacity_l ?? null,
+        avgConsumptionL100km: activeVehicle?.avg_consumption_l_100km ?? null,
         currentFuelPct,
       });
     },

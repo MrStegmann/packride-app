@@ -1,19 +1,21 @@
 import { create } from "zustand";
 import {
-  evaluateTop3Candidates,
-  getTop3RefreshPolicy,
+  evaluateNearestStops,
+  getNearestStopRefreshPolicy,
   projectPoisOntoRoute,
   type LatLng,
-  type Top3Result,
+  type NearestStopsResult,
 } from "@packride/geo-core";
-import { matchReminderIntent } from "@packride/voice-intents";
+import {
+  matchNearestStopIntent,
+  matchReminderIntent,
+} from "@packride/voice-intents";
 import type {
   PoiCategory,
   PoiDTO,
   RefuelLogLocal,
   RoutingMatrixRequest,
   RoutingMatrixResponse,
-  Top3Layout,
 } from "@packride/shared-types";
 import type { PoisProxyClient } from "../services/pois-proxy-client.ts";
 import {
@@ -78,7 +80,7 @@ export interface PoisStoreState {
   routePolyline: LatLng[];
   cumulativeDistances: number[];
   userProgressM: number;
-  top3Layout: Top3Layout;
+  wasNextFuelVisible: boolean;
   isLoadingPois: boolean;
   fromCorridorCache: boolean;
   pricesOutOfCoverage: boolean;
@@ -94,7 +96,6 @@ export interface PoisStoreState {
   initializeForGroup: (
     groupId: string,
     defaultCategories: PoiCategory[],
-    layout?: Top3Layout,
     stopFrequencyKm?: number,
   ) => void;
   syncStopFrequency: (stopFrequencyKm: number) => void;
@@ -107,12 +108,14 @@ export interface PoisStoreState {
     cumulativeDistances?: readonly number[],
   ) => void;
   setUserProgressM: (progressM: number) => void;
-  setTop3Layout: (layout: Top3Layout) => void;
   setAcceptedStopPoi: (poi: PoiDTO | null) => void;
   getEffectiveCategories: () => PoiCategory[];
   getVisiblePois: () => PoiDTO[];
-  getTop3: () => Top3Result;
-  getNearestTop3DistanceM: () => number | null;
+  getNearestStops: (
+    remainingRangeKm?: number | null,
+  ) => NearestStopsResult<PoiDTO>;
+  getNearestStopDistanceM: () => number | null;
+  shouldPrewarmNextFuel: (remainingRangeKm?: number | null) => boolean;
 
   fetchPoisForLocation: (
     lat: number,
@@ -125,13 +128,22 @@ export interface PoisStoreState {
   ) => Promise<boolean>;
 
   tickReminder: (input: ReminderEvaluationInput) => void;
-  handleReminderYes: (currentDistanceKm: number, stopFrequencyKm?: number) => Promise<void>;
+  handleReminderYes: (
+    currentDistanceKm: number,
+    stopFrequencyKm?: number,
+    remainingRangeKm?: number | null,
+  ) => Promise<void>;
   handleReminderNo: (currentDistanceKm: number, stopFrequencyKm?: number) => void;
   handleReminderSnooze: (currentDistanceKm: number) => boolean;
   handleReminderVoice: (
     utterance: string,
     currentDistanceKm: number,
     stopFrequencyKm?: number,
+    remainingRangeKm?: number | null,
+  ) => Promise<boolean>;
+  handleNearestStopVoice: (
+    utterance: string,
+    remainingRangeKm?: number | null,
   ) => Promise<boolean>;
   dismissNoCandidateNotice: () => void;
 
@@ -152,6 +164,7 @@ export interface PoisStoreState {
     totalPriceRaw?: string;
     vehicleId?: string | null;
     tankCapacityL?: number | null;
+    avgConsumptionL100km?: number | null;
     currentFuelPct?: number | null;
   }) => Promise<{ ok: boolean; error?: string }>;
 }
@@ -207,7 +220,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     routePolyline: [],
     cumulativeDistances: [],
     userProgressM: 0,
-    top3Layout: "separated",
+    wasNextFuelVisible: false,
     isLoadingPois: false,
     fromCorridorCache: false,
     pricesOutOfCoverage: false,
@@ -220,7 +233,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
     noCandidateNotice: false,
     lastRefuelLog: null,
 
-    initializeForGroup(groupId, defaultCategories, layout, stopFrequencyKm) {
+    initializeForGroup(groupId, defaultCategories, stopFrequencyKm) {
       const override = prefs.getPoiCategoryOverride(groupId);
       const isSwitchingGroup = get().groupId !== groupId;
       const currentReminder = get().reminder;
@@ -247,7 +260,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         groupDefaultCategories:
           defaultCategories.length > 0 ? [...defaultCategories] : [...DEFAULT_CATEGORIES],
         localCategoryOverride: override,
-        ...(layout ? { top3Layout: layout } : {}),
+        ...(isSwitchingGroup ? { wasNextFuelVisible: false } : {}),
         noCandidateNotice: false,
         reminder: nextReminder,
       });
@@ -337,17 +350,39 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
 
     setUserProgressM(progressM) {
       const safeProgressM = Math.max(0, progressM);
-      const nearestM = get().getNearestTop3DistanceM();
-      const stepM = getTop3RefreshPolicy(nearestM).localStepM;
+      const nearestM = get().getNearestStopDistanceM();
+      const stepM = getNearestStopRefreshPolicy(nearestM).localStepM;
       const quantized = Math.round(safeProgressM / stepM) * stepM;
       if (quantized === get().userProgressM) {
         return;
       }
-      set({ userProgressM: quantized });
-    },
-
-    setTop3Layout(layout) {
-      set({ top3Layout: layout });
+      const prevWasVisible = get().wasNextFuelVisible;
+      const { pois, routeMetricsByPoiId } = get();
+      const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
+      const poisForEval = hasMetrics
+        ? pois.map((poi) => {
+            const metrics = routeMetricsByPoiId[poi.id];
+            return metrics
+              ? {
+                  ...poi,
+                  route_distance_m: metrics.distance_m,
+                  route_duration_sec: metrics.duration_sec,
+                }
+              : poi;
+          })
+        : pois;
+      const nextStops = evaluateNearestStops(
+        poisForEval,
+        quantized,
+        get().getEffectiveCategories(),
+        { wasNextFuelVisible: prevWasVisible },
+      );
+      set({
+        userProgressM: quantized,
+        ...(nextStops.next_fuel_visible !== prevWasVisible
+          ? { wasNextFuelVisible: nextStops.next_fuel_visible }
+          : {}),
+      });
     },
 
     setAcceptedStopPoi(poi) {
@@ -367,8 +402,9 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
       return get().pois.filter((poi) => activeSet.has(poi.category));
     },
 
-    getTop3() {
-      const { pois, routeMetricsByPoiId, userProgressM, top3Layout } = get();
+    getNearestStops(remainingRangeKm) {
+      const { pois, routeMetricsByPoiId, userProgressM, wasNextFuelVisible } =
+        get();
       const hasMetrics = Object.keys(routeMetricsByPoiId).length > 0;
       const poisForRanking = hasMetrics
         ? pois.map((poi) => {
@@ -383,15 +419,22 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
             };
           })
         : pois;
-      return evaluateTop3Candidates(
+      return evaluateNearestStops(
         poisForRanking,
         userProgressM,
         get().getEffectiveCategories(),
-        top3Layout,
+        {
+          remainingRangeKm,
+          wasNextFuelVisible,
+        },
       );
     },
 
-    getNearestTop3DistanceM() {
+    shouldPrewarmNextFuel(remainingRangeKm) {
+      return get().getNearestStops(remainingRangeKm).should_prewarm_next_fuel;
+    },
+
+    getNearestStopDistanceM() {
       const { pois, routeMetricsByPoiId, userProgressM } = get();
       if (pois.length === 0) {
         return null;
@@ -557,12 +600,12 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
       }
     },
 
-    async handleReminderYes(currentDistanceKm, stopFrequencyKm) {
-      const top3 = get().getTop3();
+    async handleReminderYes(currentDistanceKm, stopFrequencyKm, remainingRangeKm) {
+      const nearestStops = get().getNearestStops(remainingRangeKm);
       const { state, proposedPoi } = acceptReminder(
         get().reminder,
         currentDistanceKm,
-        top3,
+        nearestStops,
         stopFrequencyKm,
       );
       set({
@@ -597,13 +640,22 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
       return res.accepted;
     },
 
-    async handleReminderVoice(utterance, currentDistanceKm, stopFrequencyKm) {
+    async handleReminderVoice(
+      utterance,
+      currentDistanceKm,
+      stopFrequencyKm,
+      remainingRangeKm,
+    ) {
       const intent = matchReminderIntent(utterance);
       if (!intent) {
         return false;
       }
       if (intent === "VOTE_YES") {
-        await get().handleReminderYes(currentDistanceKm, stopFrequencyKm);
+        await get().handleReminderYes(
+          currentDistanceKm,
+          stopFrequencyKm,
+          remainingRangeKm,
+        );
         return true;
       }
       if (intent === "VOTE_NO") {
@@ -611,6 +663,33 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         return true;
       }
       return get().handleReminderSnooze(currentDistanceKm);
+    },
+
+    async handleNearestStopVoice(utterance, remainingRangeKm) {
+      const intent = matchNearestStopIntent(utterance);
+      if (!intent) {
+        return false;
+      }
+      const nearestStops = get().getNearestStops(remainingRangeKm);
+      let selected: PoiDTO | null = null;
+      if (intent === "PROPOSE_FUEL") {
+        selected = nearestStops.fuel?.poi ?? null;
+      } else if (intent === "PROPOSE_NEXT_FUEL") {
+        selected = nearestStops.next_fuel?.poi ?? null;
+      } else if (intent === "PROPOSE_RESTAURANT") {
+        selected = nearestStops.restaurant?.poi ?? null;
+      } else if (intent === "PROPOSE_REST_AREA") {
+        selected = nearestStops.rest_area?.poi ?? null;
+      }
+      if (!selected) {
+        set({ noCandidateNotice: true });
+        return false;
+      }
+      set({ noCandidateNotice: false });
+      if (deps.onProposeStop) {
+        await deps.onProposeStop(selected);
+      }
+      return true;
     },
 
     processDwellSample(input) {
@@ -694,11 +773,11 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
         await deps.refuelRepo.save(log);
       }
 
-      if (
-        deps.onUpdateVehicleFuel &&
-        input.tankCapacityL &&
-        input.tankCapacityL > 0
-      ) {
+      const hasRangeModel =
+        Boolean(input.tankCapacityL && input.tankCapacityL > 0) &&
+        Boolean(input.avgConsumptionL100km && input.avgConsumptionL100km > 0);
+
+      if (deps.onUpdateVehicleFuel && hasRangeModel) {
         const nextPct = input.isFullTank
           ? 100
           : Math.min(
@@ -706,7 +785,7 @@ export function createPoisStore(deps: PoisStoreDeps = {}) {
               Math.max(
                 0,
                 (input.currentFuelPct ?? 0) +
-                  ((liters ?? 0) / input.tankCapacityL) * 100,
+                  ((liters ?? 0) / input.tankCapacityL!) * 100,
               ),
             );
         await deps.onUpdateVehicleFuel(nextPct);

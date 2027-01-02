@@ -1,18 +1,16 @@
 import { memo } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Path, Rect } from "react-native-svg";
-import type { Top3Result } from "@packride/geo-core";
+import type { NearestStopsResult } from "@packride/geo-core";
 import type {
+  NearestStopCandidateDTO,
   PoiCategory,
   PoiDTO,
-  Top3CandidateDTO,
-  Top3Layout,
 } from "@packride/shared-types";
 import { POI_LAYER_VISUAL_STYLE } from "./PoiMapLayer.tsx";
 
-export interface Top3WidgetProps {
-  top3: Top3Result;
-  onToggleLayout?: (next: Top3Layout) => void;
+export interface NearestStopsWidgetProps {
+  nearestStops: NearestStopsResult<PoiDTO>;
   onSelectCandidate: (poi: PoiDTO) => void;
   pricesOutOfCoverage?: boolean;
 }
@@ -39,14 +37,7 @@ export function PoiCategoryIcon({
             strokeLinecap="round"
             strokeLinejoin="round"
           />
-          <Rect
-            x={7}
-            y={6}
-            width={5}
-            height={4}
-            rx={0.5}
-            fill={stroke}
-          />
+          <Rect x={7} y={6} width={5} height={4} rx={0.5} fill={stroke} />
           <Path
             d="M15 8h2a2 2 0 0 1 2 2v5a1.5 1.5 0 0 0 3 0V8l-3-3"
             stroke={stroke}
@@ -141,23 +132,49 @@ export function PoiCategoryIcon({
   }
 }
 
-function CandidateRow({
+function NearestStopButton({
   candidate,
+  isNextFuel = false,
   onPress,
 }: {
-  candidate: Top3CandidateDTO;
+  candidate: NearestStopCandidateDTO;
+  isNextFuel?: boolean;
   onPress: () => void;
 }) {
+  const showAmberWarning = isNextFuel && candidate.exceeds_remaining_range;
+  const labelPrefix = isNextFuel ? "Siguiente gasolinera" : "Proponer parada";
+  const categoriesLabel = candidate.combined_categories.join(", ");
+
   return (
     <Pressable
-      style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
+      style={({ pressed }) => [
+        styles.button,
+        isNextFuel && styles.buttonSecondary,
+        showAmberWarning && styles.buttonAmberWarning,
+        pressed && styles.buttonPressed,
+      ]}
       onPress={onPress}
       hitSlop={4}
       accessibilityRole="button"
-      accessibilityLabel={`Proponer parada ${candidate.poi.name} a ${candidate.formatted_distance}`}
+      accessibilityLabel={`${labelPrefix} ${candidate.poi.name} (${categoriesLabel}) a ${candidate.formatted_distance}${showAmberWarning ? ", supera autonomía restante" : ""}`}
     >
-      <PoiCategoryIcon category={candidate.poi.category} size={20} />
-      <Text style={styles.distance} numberOfLines={1}>
+      <View style={styles.iconsRow}>
+        {candidate.combined_categories.map((cat) => (
+          <PoiCategoryIcon
+            key={`${candidate.poi.id}-${cat}`}
+            category={cat}
+            size={18}
+            color={showAmberWarning && cat === "fuel" ? "#F59E0B" : undefined}
+          />
+        ))}
+      </View>
+      <Text
+        style={[
+          styles.distance,
+          showAmberWarning && styles.distanceAmberWarning,
+        ]}
+        numberOfLines={1}
+      >
         {candidate.formatted_distance}
       </Text>
     </Pressable>
@@ -170,55 +187,27 @@ function EmptyRow() {
       style={[styles.button, styles.buttonEmpty]}
       accessibilityLabel="Sin paradas cercanas en ruta"
     >
-      <PoiCategoryIcon category="fuel" size={20} color="#64748B" />
+      <PoiCategoryIcon category="fuel" size={18} color="#64748B" />
       <Text style={styles.emptyDistance}>—</Text>
     </View>
   );
 }
 
-const REQUIRED_FUEL_SLOTS = 3;
-
 /**
- * Glove-friendly Top 3 anti-detour widget.
- * Renders each candidate as an individual pressable button displaying
- * the category icon and remaining distance.
- * In `separated` layout, always renders 3 gas station slots (using placeholder
- * buttons when fewer than 3 candidates are currently available).
+ * Glove-friendly **Próxima Parada Más Cercana** widget.
+ * - Shows 1 closest valid stop per active type (`fuel`, `restaurant`, pure `rest_area`).
+ * - Unifies icons in a single button when POIs are within `<= 250 m` or share an exit.
+ * - Shows a 2nd `next_fuel` button at `<= 5.0 km` / `<= 4 min` with absolute distance
+ *   and mandatory amber highlight when `exceeds_remaining_range === true`.
  */
-export const Top3Widget = memo(function Top3Widget({
-  top3,
+export const NearestStopsWidget = memo(function NearestStopsWidget({
+  nearestStops,
   onSelectCandidate,
-}: Top3WidgetProps) {
-  if (top3.layout === "separated") {
-    const fuelItems = top3.fuel.slice(0, REQUIRED_FUEL_SLOTS);
-    const missingFuelSlots = Math.max(0, REQUIRED_FUEL_SLOTS - fuelItems.length);
-    const hasOther = top3.other.length > 0;
+}: NearestStopsWidgetProps) {
+  const { fuel, next_fuel, restaurant, rest_area } = nearestStops;
+  const hasAny = Boolean(fuel || next_fuel || restaurant || rest_area);
 
-    return (
-      <View style={styles.container}>
-        {fuelItems.map((c) => (
-          <CandidateRow
-            key={c.poi.id}
-            candidate={c}
-            onPress={() => onSelectCandidate(c.poi)}
-          />
-        ))}
-        {Array.from({ length: missingFuelSlots }, (_, index) => (
-          <EmptyRow key={`fuel-placeholder-${index}`} />
-        ))}
-        {hasOther ? <View style={styles.divider} /> : null}
-        {top3.other.map((c) => (
-          <CandidateRow
-            key={c.poi.id}
-            candidate={c}
-            onPress={() => onSelectCandidate(c.poi)}
-          />
-        ))}
-      </View>
-    );
-  }
-
-  if (top3.items.length === 0) {
+  if (!hasAny) {
     return (
       <View style={styles.container}>
         <EmptyRow />
@@ -228,13 +217,34 @@ export const Top3Widget = memo(function Top3Widget({
 
   return (
     <View style={styles.container}>
-      {top3.items.map((c) => (
-        <CandidateRow
-          key={c.poi.id}
-          candidate={c}
-          onPress={() => onSelectCandidate(c.poi)}
+      {fuel ? (
+        <NearestStopButton
+          candidate={fuel}
+          onPress={() => onSelectCandidate(fuel.poi)}
         />
-      ))}
+      ) : null}
+      {next_fuel ? (
+        <NearestStopButton
+          candidate={next_fuel}
+          isNextFuel
+          onPress={() => onSelectCandidate(next_fuel.poi)}
+        />
+      ) : null}
+      {(fuel || next_fuel) && (restaurant || rest_area) ? (
+        <View style={styles.divider} />
+      ) : null}
+      {restaurant ? (
+        <NearestStopButton
+          candidate={restaurant}
+          onPress={() => onSelectCandidate(restaurant.poi)}
+        />
+      ) : null}
+      {rest_area ? (
+        <NearestStopButton
+          candidate={rest_area}
+          onPress={() => onSelectCandidate(rest_area.poi)}
+        />
+      ) : null}
     </View>
   );
 });
@@ -255,7 +265,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "space-between",
     minHeight: 42,
-    minWidth: 96,
+    minWidth: 100,
     gap: 8,
     paddingVertical: 8,
     paddingHorizontal: 12,
@@ -269,6 +279,15 @@ const styles = StyleSheet.create({
     shadowOffset: { width: 0, height: 2 },
     elevation: 6,
   },
+  buttonSecondary: {
+    borderColor: "rgba(234, 88, 12, 0.55)",
+    backgroundColor: "rgba(30, 41, 59, 0.82)",
+  },
+  buttonAmberWarning: {
+    borderColor: "#F59E0B",
+    backgroundColor: "rgba(120, 53, 15, 0.88)",
+    borderWidth: 1.5,
+  },
   buttonPressed: {
     backgroundColor: "rgba(51, 65, 85, 0.95)",
     borderColor: "#60A5FA",
@@ -277,11 +296,19 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(15, 23, 42, 0.65)",
     borderColor: "rgba(148, 163, 184, 0.25)",
   },
+  iconsRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
   distance: {
     color: "#F8FAFC",
     fontSize: 14,
     fontWeight: "700",
     fontVariant: ["tabular-nums"],
+  },
+  distanceAmberWarning: {
+    color: "#FDE68A",
   },
   emptyDistance: {
     color: "#94A3B8",
