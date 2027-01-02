@@ -838,6 +838,7 @@ export function DrivingScreen({
         cameraMode: state.cameraMode,
       })
     ) {
+      setFocusRequest((prev) => (prev === null ? prev : null));
       return;
     }
     isFollowingRef.current = false;
@@ -1376,20 +1377,22 @@ export function DrivingScreen({
           }
         }}
       >
-        <MapLibreGL.Camera
-          ref={cameraRef}
-          defaultSettings={
-            !hasInitialCameraMountedRef.current
-              ? {
-                  centerCoordinate: routePolyline[0]
-                    ? [routePolyline[0].lng, routePolyline[0].lat]
-                    : DEFAULT_CENTER,
-                  zoomLevel: isPlanningFallback ? 12 : 16,
-                  pitch: isPlanningFallback ? 0 : TELEMETRY_DEFAULTS.cameraPitchDeg,
-                }
-              : undefined
-          }
-        />
+        {cameraMode === "follow" || focusRequest !== null ? (
+          <MapLibreGL.Camera
+            ref={cameraRef}
+            defaultSettings={
+              !hasInitialCameraMountedRef.current
+                ? {
+                    centerCoordinate: routePolyline[0]
+                      ? [routePolyline[0].lng, routePolyline[0].lat]
+                      : DEFAULT_CENTER,
+                    zoomLevel: isPlanningFallback ? 12 : 16,
+                    pitch: isPlanningFallback ? 0 : TELEMETRY_DEFAULTS.cameraPitchDeg,
+                  }
+                : undefined
+            }
+          />
+        ) : null}
 
         <MapLibreGL.Images
           images={{
