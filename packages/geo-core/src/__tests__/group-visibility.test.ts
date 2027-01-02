@@ -20,7 +20,7 @@ describe("group-visibility", () => {
     expect(visible.map((p) => p.memberId)).toEqual(["peer-ahead", "peer-off-route-behind"]);
   });
 
-  it("computes lagging alert by distance, stopped, both, and excludes copilots/hidden", () => {
+  it("computes lagging alert by distance and excludes copilots/hidden/self", () => {
     const baseMembers = [
       {
         memberId: "l",
@@ -55,10 +55,10 @@ describe("group-visibility", () => {
     ];
 
     expect(
-      computeLaggingAlert({ members: baseMembers, thresholdKm: 2, thresholdMin: 2 }),
+      computeLaggingAlert({ members: baseMembers, thresholdKm: 2 }),
     ).toBeNull();
 
-    // Distance only
+    // Distance beyond threshold
     const distAlert = computeLaggingAlert({
       members: [
         ...baseMembers,
@@ -74,34 +74,32 @@ describe("group-visibility", () => {
         },
       ],
       thresholdKm: 2,
-      thresholdMin: 2,
     });
     expect(distAlert?.memberId).toBe("p1");
     expect(distAlert?.reason).toBe("distance");
     expect(distAlert?.distanceBehindLeaderM).toBe(2_500);
 
-    // Both on same member
-    const bothAlert = computeLaggingAlert({
+    // Within threshold: no alert even if stopped
+    const withinDistStopped = computeLaggingAlert({
       members: [
         ...baseMembers,
         {
-          memberId: "p1",
-          displayName: "Ana",
+          memberId: "p-stop",
+          displayName: "Bea",
           role: "member",
           isCopilot: false,
           isHiddenOnMap: false,
           isOffRoute: false,
-          progressSM: 7_500,
+          progressSM: 9_500,
           stoppedDurationSec: 180,
         },
       ],
       thresholdKm: 2,
-      thresholdMin: 2,
     });
-    expect(bothAlert?.reason).toBe("both");
+    expect(withinDistStopped).toBeNull();
 
-    // Stopped prioritized over another member's distance
-    const prioAlert = computeLaggingAlert({
+    // Trailing member selected by furthest distance behind leader
+    const trailingAlert = computeLaggingAlert({
       members: [
         ...baseMembers,
         {
@@ -115,21 +113,20 @@ describe("group-visibility", () => {
           stoppedDurationSec: 0,
         },
         {
-          memberId: "p-stop",
+          memberId: "p-mid",
           displayName: "Bea",
           role: "member",
           isCopilot: false,
           isHiddenOnMap: false,
           isOffRoute: false,
-          progressSM: 9_500,
+          progressSM: 7_000,
           stoppedDurationSec: 180,
         },
       ],
       thresholdKm: 2,
-      thresholdMin: 2,
     });
-    expect(prioAlert?.memberId).toBe("p-stop");
-    expect(prioAlert?.reason).toBe("stopped");
+    expect(trailingAlert?.memberId).toBe("p-far");
+    expect(trailingAlert?.reason).toBe("distance");
 
     // Distance omitted when leader is off-route
     const leaderOff = computeLaggingAlert({
@@ -147,12 +144,11 @@ describe("group-visibility", () => {
         },
       ],
       thresholdKm: 2,
-      thresholdMin: 2,
     });
     expect(leaderOff).toBeNull();
   });
 
-  it("excludes selfMemberId from stopped and lagging alerts while keeping leader as distance reference", () => {
+  it("excludes selfMemberId from lagging alerts while keeping leader as distance reference", () => {
     const members = [
       {
         memberId: "fran",
@@ -176,35 +172,31 @@ describe("group-visibility", () => {
       },
     ];
 
-    // On Fran's device: Fran is excluded from stopped alert, Ana is still evaluated behind Fran (leader)
+    // On Fran's device: Ana is evaluated behind Fran (leader)
     const onFran = computeLaggingAlert({
       members,
       thresholdKm: 2,
-      thresholdMin: 2,
       selfMemberId: "fran",
     });
     expect(onFran?.memberId).toBe("ana");
     expect(onFran?.reason).toBe("distance");
     expect(onFran?.distanceBehindLeaderM).toBe(3_000);
 
-    // On Ana's device: Ana sees Fran stopped
+    // On Ana's device: Ana is excluded from lagging alerts against herself
     const onAna = computeLaggingAlert({
       members,
       thresholdKm: 2,
-      thresholdMin: 2,
       selfMemberId: "ana",
     });
-    expect(onAna?.memberId).toBe("fran");
-    expect(onAna?.reason).toBe("stopped");
+    expect(onAna).toBeNull();
 
-    // When only self is stopped, no alert is emitted
-    const onlySelfStopped = computeLaggingAlert({
+    // When only self is present, no alert is emitted
+    const onlySelf = computeLaggingAlert({
       members: [members[0]!],
       thresholdKm: 2,
-      thresholdMin: 2,
       selfMemberId: "fran",
     });
-    expect(onlySelfStopped).toBeNull();
+    expect(onlySelf).toBeNull();
   });
 
   it("computes deterministic anti-overlap offsets only when peers are within 15 m", () => {

@@ -82,7 +82,6 @@ export interface TelemetryMapControllerOptions {
   selfMemberId: string | null;
   peerOpacity?: number;
   laggingThresholdKm?: number;
-  laggingThresholdMin?: number;
   routePolyline?: readonly LatLng[];
   cumulativeDistances?: readonly number[];
   routeDistanceM?: number | null;
@@ -148,7 +147,6 @@ export class TelemetryMapController {
   private selfMemberId: string | null;
   private peerOpacity: number;
   private laggingThresholdKm: number;
-  private laggingThresholdMin: number;
   private routePolyline: readonly LatLng[];
   private cumulativeDistances: number[];
   private routeDistanceM: number | null;
@@ -178,7 +176,6 @@ export class TelemetryMapController {
     this.selfMemberId = options.selfMemberId;
     this.peerOpacity = options.peerOpacity ?? TELEMETRY_DEFAULTS.defaultPeerOpacity;
     this.laggingThresholdKm = options.laggingThresholdKm ?? 2;
-    this.laggingThresholdMin = options.laggingThresholdMin ?? 2;
     this.routePolyline = options.routePolyline ?? [];
     this.cumulativeDistances =
       options.cumulativeDistances &&
@@ -211,7 +208,6 @@ export class TelemetryMapController {
   public setGroupSettings(settings: {
     peerOpacity?: number;
     laggingThresholdKm?: number;
-    laggingThresholdMin?: number;
   }) {
     let changed = false;
     if (settings.peerOpacity !== undefined && settings.peerOpacity !== this.peerOpacity) {
@@ -223,13 +219,6 @@ export class TelemetryMapController {
       settings.laggingThresholdKm !== this.laggingThresholdKm
     ) {
       this.laggingThresholdKm = settings.laggingThresholdKm;
-      changed = true;
-    }
-    if (
-      settings.laggingThresholdMin !== undefined &&
-      settings.laggingThresholdMin !== this.laggingThresholdMin
-    ) {
-      this.laggingThresholdMin = settings.laggingThresholdMin;
       changed = true;
     }
     if (changed) {
@@ -676,7 +665,6 @@ export class TelemetryMapController {
       lagging = computeLaggingAlert({
         members: laggingMembers,
         thresholdKm: this.laggingThresholdKm,
-        thresholdMin: this.laggingThresholdMin,
         selfMemberId: this.selfMemberId,
       });
     }

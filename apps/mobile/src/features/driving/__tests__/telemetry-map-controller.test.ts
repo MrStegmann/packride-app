@@ -197,11 +197,11 @@ describe("TelemetryMapController", () => {
     expect(controller.getTrack(SELF_ID)?.recoveryTransition).toBeNull();
   });
 
-  it("excludes selfMemberId from stopped lagging alerts", () => {
+  it("excludes selfMemberId from distance lagging alerts and alerts when a peer falls behind leader", () => {
     let lastAlert: unknown = undefined;
     const controller = new TelemetryMapController({
       selfMemberId: SELF_ID,
-      laggingThresholdMin: 1,
+      laggingThresholdKm: 1,
       routePolyline: route,
       onLaggingAlertChange: (alert) => {
         lastAlert = alert;
@@ -213,7 +213,7 @@ describe("TelemetryMapController", () => {
       {
         memberId: SELF_ID,
         displayName: "Fran",
-        role: "member",
+        role: "leader",
         isCopilot: false,
         isHiddenOnMap: false,
         markerColor: "#1E88E5",
@@ -228,19 +228,19 @@ describe("TelemetryMapController", () => {
       },
     ]);
 
-    // Fran (self) stopped for 2 minutes
-    controller.ingestFrame(makeFrame({ member_id: SELF_ID, seq: 1, speed_kmh: 0 }), 0);
-    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 1, speed_kmh: 60 }), 0);
+    // Fran (self/leader) stopped for 2 minutes with Ana close behind -> no alert
+    controller.ingestFrame(makeFrame({ member_id: SELF_ID, seq: 1, speed_kmh: 0, progress_s_m: 1_500 }), 0);
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 1, speed_kmh: 60, progress_s_m: 1_000 }), 0);
     controller.tick(120_000);
     expect(lastAlert).toBeNull();
 
-    // Ana (peer) stopped for 2 minutes -> Fran sees Ana's alert
-    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 2, speed_kmh: 0 }), 120_000);
+    // Ana (peer) falls > 1 km behind leader -> Fran sees Ana's distance alert
+    controller.ingestFrame(makeFrame({ member_id: PEER_ID, seq: 2, speed_kmh: 0, progress_s_m: 200 }), 120_000);
     controller.tick(240_000);
     expect(lastAlert).toMatchObject({
       memberId: PEER_ID,
       displayName: "Ana",
-      reason: "stopped",
+      reason: "distance",
     });
   });
 

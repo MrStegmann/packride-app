@@ -9,15 +9,7 @@ import {
   TextInput,
   View,
 } from "react-native";
-import type { GroupDTO, GroupSettingsDTO, PoiCategory } from "@packride/shared-types";
-
-const POI_CATEGORY_OPTIONS: { value: PoiCategory; label: string }[] = [
-  { value: "fuel", label: "Gasolineras" },
-  { value: "rest_area", label: "Descanso" },
-  { value: "lodging", label: "Alojamiento" },
-  { value: "restaurant", label: "Restaurantes" },
-  { value: "tourism", label: "Turismo" },
-];
+import type { GroupDTO, GroupSettingsDTO } from "@packride/shared-types";
 
 export interface GroupSettingsSheetProps {
   visible: boolean;
@@ -41,44 +33,29 @@ export function GroupSettingsSheet({
   const [stopFreq, setStopFreq] = useState(String(group.settings.stop_frequency_km));
   const [autoFuel, setAutoFuel] = useState(group.settings.auto_suggest_fuel_on_limit);
   const [snoozeKm, setSnoozeKm] = useState(String(group.settings.snooze_interval_km));
-  const [snoozeMin, setSnoozeMin] = useState(String(group.settings.snooze_interval_min));
   const [maxSnoozes, setMaxSnoozes] = useState(String(group.settings.max_snoozes));
   const [lagKm, setLagKm] = useState(String(group.settings.lagging_threshold_km));
-  const [lagMin, setLagMin] = useState(String(group.settings.lagging_threshold_min));
   const [offRouteKm, setOffRouteKm] = useState(String(group.settings.off_route_leader_alert_km));
   const [voteTimeout, setVoteTimeout] = useState(String(group.settings.vote_timeout_sec));
-  const [defaultPoiCategories, setDefaultPoiCategories] = useState<PoiCategory[]>(
-    group.settings.default_poi_categories,
-  );
   const [budgetNote, setBudgetNote] = useState(group.budget_note ?? "");
   const [isSaving, setIsSaving] = useState(false);
+  const [autoFuelHelpVisible, setAutoFuelHelpVisible] = useState(false);
 
   useEffect(() => {
     if (visible) {
       setStopFreq(String(group.settings.stop_frequency_km));
       setAutoFuel(group.settings.auto_suggest_fuel_on_limit);
       setSnoozeKm(String(group.settings.snooze_interval_km));
-      setSnoozeMin(String(group.settings.snooze_interval_min));
       setMaxSnoozes(String(group.settings.max_snoozes));
       setLagKm(String(group.settings.lagging_threshold_km));
-      setLagMin(String(group.settings.lagging_threshold_min));
       setOffRouteKm(String(group.settings.off_route_leader_alert_km));
       setVoteTimeout(String(group.settings.vote_timeout_sec));
-      setDefaultPoiCategories(group.settings.default_poi_categories);
       setBudgetNote(group.budget_note ?? "");
+      setAutoFuelHelpVisible(false);
     }
   }, [visible, group]);
 
   const canEdit = isLeader && group.status !== "archived";
-
-  const togglePoiCategory = (category: PoiCategory) => {
-    if (!canEdit) {
-      return;
-    }
-    setDefaultPoiCategories((prev) =>
-      prev.includes(category) ? prev.filter((item) => item !== category) : [...prev, category],
-    );
-  };
 
   const handleSave = async () => {
     if (!canEdit || isSaving) {
@@ -90,13 +67,11 @@ export function GroupSettingsSheet({
       stop_frequency_km: Math.max(1, parseInt(stopFreq, 10) || 100),
       auto_suggest_fuel_on_limit: autoFuel,
       snooze_interval_km: Math.max(1, parseInt(snoozeKm, 10) || 15),
-      snooze_interval_min: Math.max(1, parseInt(snoozeMin, 10) || 15),
       max_snoozes: Math.max(0, parseInt(maxSnoozes, 10) || 0),
       lagging_threshold_km: Math.max(0.1, parseFloat(lagKm) || 2),
-      lagging_threshold_min: Math.max(0.1, parseFloat(lagMin) || 2),
       off_route_leader_alert_km: Math.max(0.1, parseFloat(offRouteKm) || 3),
       vote_timeout_sec: Math.max(1, parseInt(voteTimeout, 10) || 10),
-      default_poi_categories: defaultPoiCategories,
+      default_poi_categories: ["fuel"],
     };
     const ok = await onSave({
       settings: nextSettings,
@@ -113,7 +88,7 @@ export function GroupSettingsSheet({
       <View style={styles.overlay}>
         <View style={styles.card}>
           <View style={styles.header}>
-            <Text style={styles.title}>Reglas del grupo</Text>
+            <Text style={styles.title}>Preferencias del grupo</Text>
             <Pressable onPress={onClose} accessibilityRole="button">
               <Text style={styles.closeText}>Cerrar</Text>
             </Pressable>
@@ -121,121 +96,120 @@ export function GroupSettingsSheet({
 
           {!canEdit ? (
             <Text style={styles.readOnlyNote}>
-              Solo el líder puede editar las reglas de un grupo activo.
+              Solo el líder puede editar las preferencias de un grupo activo.
             </Text>
           ) : null}
 
-          <ScrollView style={styles.scroll}>
-            <Text style={styles.label}>Presupuesto orientativo (opcional, máx. 60 caracteres)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              value={budgetNote}
-              onChangeText={setBudgetNote}
-              maxLength={60}
-              placeholder="Ej. 50 €/día aprox."
-            />
+          <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>General</Text>
+              <View style={styles.sectionDivider} />
 
-            <Text style={styles.label}>Frecuencia de paradas (km)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={stopFreq}
-              onChangeText={setStopFreq}
-            />
-
-            <View style={styles.switchRow}>
-              <Text style={styles.label}>Sugerir combustible automáticamente al límite</Text>
-              <Switch disabled={!canEdit} value={autoFuel} onValueChange={setAutoFuel} />
+              <Text style={styles.label}>
+                Presupuesto orientativo (opcional, máx. 60 caracteres)
+              </Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                value={budgetNote}
+                onChangeText={setBudgetNote}
+                maxLength={60}
+                placeholder="Ej. 50 €/día aprox."
+              />
             </View>
 
-            <Text style={styles.label}>Intervalo de aplazamiento (km)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={snoozeKm}
-              onChangeText={setSnoozeKm}
-            />
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>Alertas</Text>
+              <View style={styles.sectionDivider} />
 
-            <Text style={styles.label}>Intervalo de aplazamiento (min)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={snoozeMin}
-              onChangeText={setSnoozeMin}
-            />
+              <View style={styles.sectionNoteBox}>
+                <Text style={styles.sectionNoteText}>
+                  Los recordatorios de paradas siempre seleccionará la gasolinera más próxima en
+                  ruta.
+                </Text>
+              </View>
 
-            <Text style={styles.label}>Máximo de aplazamientos</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={maxSnoozes}
-              onChangeText={setMaxSnoozes}
-            />
+              <Text style={styles.label}>Frecuencia de paradas (km)</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={stopFreq}
+                onChangeText={setStopFreq}
+              />
 
-            <Text style={styles.label}>Umbral de rezago (km)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={lagKm}
-              onChangeText={setLagKm}
-            />
-
-            <Text style={styles.label}>Umbral de rezago (min)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={lagMin}
-              onChangeText={setLagMin}
-            />
-
-            <Text style={styles.label}>Alerta de desvío al líder (km)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={offRouteKm}
-              onChangeText={setOffRouteKm}
-            />
-
-            <Text style={styles.label}>Tiempo límite de votación (s)</Text>
-            <TextInput
-              style={styles.input}
-              editable={canEdit}
-              keyboardType="numeric"
-              value={voteTimeout}
-              onChangeText={setVoteTimeout}
-            />
-
-            <Text style={styles.label}>Categorías de parada predeterminadas</Text>
-            <View style={styles.chipGroup}>
-              {POI_CATEGORY_OPTIONS.map((option) => {
-                const selected = defaultPoiCategories.includes(option.value);
-                return (
+              <View style={styles.switchRow}>
+                <View style={styles.switchLabelGroup}>
+                  <Text style={styles.switchLabel}>
+                    Sugerir combustible automáticamente al límite
+                  </Text>
                   <Pressable
-                    key={option.value}
-                    style={[
-                      styles.chip,
-                      selected && styles.chipSelected,
-                      !canEdit && styles.disabled,
-                    ]}
-                    disabled={!canEdit}
-                    onPress={() => togglePoiCategory(option.value)}
+                    style={styles.helpButton}
+                    onPress={() => setAutoFuelHelpVisible(true)}
                     accessibilityRole="button"
-                    accessibilityState={{ selected }}
+                    accessibilityLabel="Ayuda sobre sugerir combustible automáticamente al límite"
+                    hitSlop={8}
                   >
-                    <Text style={[styles.chipText, selected && styles.chipTextSelected]}>
-                      {option.label}
-                    </Text>
+                    <Text style={styles.helpButtonText}>?</Text>
                   </Pressable>
-                );
-              })}
+                </View>
+                <Switch disabled={!canEdit} value={autoFuel} onValueChange={setAutoFuel} />
+              </View>
+
+              <Text style={styles.label}>Intervalo de aplazamiento (km)</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={snoozeKm}
+                onChangeText={setSnoozeKm}
+              />
+
+              <Text style={styles.label}>Máximo de aplazamientos</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={maxSnoozes}
+                onChangeText={setMaxSnoozes}
+              />
+            </View>
+
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>Seguimiento del grupo</Text>
+              <View style={styles.sectionDivider} />
+
+              <Text style={styles.label}>Umbral de rezago (km)</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={lagKm}
+                onChangeText={setLagKm}
+              />
+
+              <Text style={styles.label}>Alerta de desvío al líder (km)</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={offRouteKm}
+                onChangeText={setOffRouteKm}
+              />
+            </View>
+
+            <View style={styles.section}>
+              <Text style={styles.sectionHeader}>Votaciones</Text>
+              <View style={styles.sectionDivider} />
+
+              <Text style={styles.label}>Tiempo límite de votación (s)</Text>
+              <TextInput
+                style={styles.input}
+                editable={canEdit}
+                keyboardType="numeric"
+                value={voteTimeout}
+                onChangeText={setVoteTimeout}
+              />
             </View>
           </ScrollView>
 
@@ -246,11 +220,43 @@ export function GroupSettingsSheet({
               onPress={() => void handleSave()}
               accessibilityRole="button"
             >
-              <Text style={styles.saveText}>{isSaving ? "Guardando..." : "Guardar reglas"}</Text>
+              <Text style={styles.saveText}>
+                {isSaving ? "Guardando..." : "Guardar preferencias"}
+              </Text>
             </Pressable>
           ) : null}
         </View>
       </View>
+
+      <Modal
+        visible={autoFuelHelpVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAutoFuelHelpVisible(false)}
+      >
+        <Pressable
+          style={styles.helpOverlay}
+          onPress={() => setAutoFuelHelpVisible(false)}
+          accessibilityRole="button"
+          accessibilityLabel="Cerrar ventana de ayuda"
+        >
+          <Pressable style={styles.helpCard} onPress={() => {}}>
+            <Text style={styles.helpTitle}>Sugerir combustible automáticamente al límite</Text>
+            <Text style={styles.helpBody}>
+              Es una alerta automática que se activa cuando la aplicación detecta que estás
+              llegando a la reserva de tu vehículo elegido, sugiriéndote la gasolinera más próxima
+              en ruta.
+            </Text>
+            <Pressable
+              style={styles.helpCloseButton}
+              onPress={() => setAutoFuelHelpVisible(false)}
+              accessibilityRole="button"
+            >
+              <Text style={styles.helpCloseText}>Entendido</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </Modal>
   );
 }
@@ -293,6 +299,45 @@ const styles = StyleSheet.create({
   scroll: {
     marginBottom: 16,
   },
+  scrollContent: {
+    gap: 14,
+    paddingBottom: 6,
+  },
+  section: {
+    backgroundColor: "#f9fafb",
+    borderWidth: 1,
+    borderColor: "#e5e7eb",
+    borderRadius: 12,
+    padding: 14,
+  },
+  sectionHeader: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#111827",
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
+  },
+  sectionDivider: {
+    height: 1,
+    backgroundColor: "#e5e7eb",
+    marginTop: 8,
+    marginBottom: 6,
+  },
+  sectionNoteBox: {
+    backgroundColor: "#eff6ff",
+    borderColor: "#bfdbfe",
+    borderWidth: 1,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    marginTop: 4,
+    marginBottom: 4,
+  },
+  sectionNoteText: {
+    fontSize: 12,
+    color: "#1e40af",
+    lineHeight: 17,
+  },
   label: {
     fontSize: 13,
     fontWeight: "600",
@@ -301,6 +346,7 @@ const styles = StyleSheet.create({
     marginBottom: 4,
   },
   input: {
+    backgroundColor: "#ffffff",
     borderWidth: 1,
     borderColor: "#d1d5db",
     borderRadius: 10,
@@ -313,7 +359,36 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginTop: 10,
+    marginTop: 12,
+    gap: 10,
+  },
+  switchLabelGroup: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  switchLabel: {
+    flexShrink: 1,
+    fontSize: 13,
+    fontWeight: "600",
+    color: "#374151",
+  },
+  helpButton: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: "#e5e7eb",
+    borderWidth: 1,
+    borderColor: "#9ca3af",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  helpButtonText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#374151",
+    lineHeight: 14,
   },
   saveButton: {
     backgroundColor: "#111827",
@@ -329,30 +404,42 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.5,
   },
-  chipGroup: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    gap: 8,
+  helpOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  helpCard: {
+    width: "100%",
+    maxWidth: 360,
+    backgroundColor: "#ffffff",
+    borderRadius: 14,
+    padding: 20,
+    gap: 12,
+  },
+  helpTitle: {
+    fontSize: 16,
+    fontWeight: "700",
+    color: "#111827",
+  },
+  helpBody: {
+    fontSize: 14,
+    color: "#374151",
+    lineHeight: 20,
+  },
+  helpCloseButton: {
+    alignSelf: "flex-end",
+    backgroundColor: "#111827",
+    borderRadius: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 8,
     marginTop: 4,
   },
-  chip: {
-    borderWidth: 1,
-    borderColor: "#d1d5db",
-    borderRadius: 999,
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    backgroundColor: "#f9fafb",
-  },
-  chipSelected: {
-    borderColor: "#111827",
-    backgroundColor: "#111827",
-  },
-  chipText: {
-    fontSize: 13,
-    fontWeight: "500",
-    color: "#374151",
-  },
-  chipTextSelected: {
+  helpCloseText: {
     color: "#ffffff",
+    fontWeight: "600",
+    fontSize: 14,
   },
 });

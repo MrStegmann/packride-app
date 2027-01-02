@@ -625,12 +625,11 @@ export default function App() {
       telemetryMapController.setGroupSettings({
         peerOpacity: activeGroupRow.settings.peer_marker_opacity,
         laggingThresholdKm: activeGroupRow.settings.lagging_threshold_km,
-        laggingThresholdMin: activeGroupRow.settings.lagging_threshold_min,
       });
       if (activeDrivingGroupId) {
         usePoisStore.getState().initializeForGroup(
           activeDrivingGroupId,
-          activeGroupRow.settings.default_poi_categories,
+          ["fuel"],
           useVehicleStore.getState().preferences.top3_layout,
           activeGroupRow.settings.stop_frequency_km,
         );
